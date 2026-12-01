@@ -10,11 +10,11 @@
 
 本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData`，下次用同一命令即可继续使用已有测试家庭、账本和文件。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
 
-DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭测试错题分类、相似题和学习周报。该命令使用本机模型替身，模型费用为 0 元。家庭日常试用时 AI 默认关闭，两个同学家庭可以分别建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/startup-resilience-20261201/DELIVERY.md)
+DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭测试错题分类、相似题和学习周报。该命令使用本机模型替身，模型费用为 0 元。家庭日常试用时 AI 默认关闭，两个同学家庭可以分别建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/reminder-delivery-20261201/ai-local.log)
 
 孩子或家长打开今日复习时，应用会刷新到期题目。孩子首次开始后，题目、顺序和标准答案随本次复习固定。离线开始时如果题目已更新，应用保留原作答供核对，孩子可采用新题单重新作答。孩子自行录入的错题需由家长确认标准答案后才会进入奖励复习。[复习规则与验收](docs/REVIEW_AUTO_COMPLETION.md)
 
-本机双孩子场景已核对断网打卡、离线重开和重新联网后的奖励归属。PostgREST 16.2 和 16.5 各通过 12 项接口测试，覆盖离线答题冲突和奖励核账。89 份迁移通过 433 项数据库检查，覆盖 13 个历史节点的 30 项升级检查。独立的备份恢复演练通过 9 项检查。[双孩子验收](docs/CURRENT_STATUS.md#双孩子共用设备) · [数据库及升级结果](build/startup-resilience-20261201/DELIVERY.md) · [当前分支 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
+本机双孩子场景已核对断网打卡、离线重开和重新联网后的奖励归属。PostgREST 16.2 和 16.5 各通过 12 项接口测试，覆盖离线答题冲突和奖励核账。当前 90 份迁移通过 436 项数据库检查，覆盖 14 个带数据历史节点的 32 项升级检查。独立的备份恢复演练通过 9 项检查。[双孩子验收](docs/CURRENT_STATUS.md#双孩子共用设备) · [数据库及升级结果](build/reminder-delivery-20261201/backend/verification.json) · [当前分支 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
 
 - [当前需求覆盖与逐项验收](docs/CURRENT_STATUS.md)：ACC、TSK、ERR、AC-01至AC-11、非功能要求及剩余依赖。
 - 常规 CI 覆盖 Flutter、Android 构建、iOS 未签名构建与模拟器、数据库升级和备份恢复。同一家庭的 Android 与 iPhone 同步另设独立验收。[当前分支检查](https://github.com/Alina-qiu/learning_planet/pull/1/checks) · [历史测试记录](docs/TESTING.md)

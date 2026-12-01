@@ -4,6 +4,8 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
+Android 16 模拟器上，「稍后提醒」遇到 60 个本机提醒已排满时会显示同步失败。腾出位置后重试，原预约进入系统闹钟，服务器没有重复创建预约。再取消时，同一任务的两个常规时点仍保留。最终客户端通过 982 项 Flutter 测试。[预约规则](REVIEW_REMINDERS.md) · [本机验收](../build/reminder-delivery-20261201/DELIVERY.md)
+
 首页收到同一孩子当天的同步回执后，会继续显示已核验的余额和任务，直到读出新值。跨家庭午夜、孩子删除或权限收回时，页面及时收起旧数据。已用故意延迟的本机读取复现并验证，覆盖任务早于家庭日期返回的情况。[首页回归](../test/home_sync_refresh_test.dart) · [Android 冷启动逐次记录](../build/startup-resilience-20261201/DELIVERY.md)
 
 「稍后提醒」按照服务端实际受理的时间判断是否已到安静时段或跨过家庭午夜。旧版预约升级后可以继续查看、重试和取消。[提醒规则](REVIEW_REMINDERS.md) · [本机验收](../build/startup-resilience-20261201/DELIVERY.md)
@@ -181,7 +183,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | `66dced7` 的 Android 16 模拟器 3/3 次、Android 10 模拟器 10/12 次在 6 秒内显示完整首页。Android 10 另外两次发生原生渲染崩溃。此前 `eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 最终提交 `d36d6f8` 在 Android 16 模拟器 3/3 次于 5.515 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
@@ -204,7 +206,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | AC-06 调账明细可追溯 | [实际界面报告](../build/wallet_details_results/walkthrough-20261106.json)记录 300 金币调账、操作者、时间和原因，重查时两条账本 ID 相同 | API 36 模拟器连接本机服务的场景通过 |
 | AC-07 PDF顺序/答案开关/预览一致 | [实际 PDF 联调](PDF_INTEGRATION.md)核对题目顺序和答案页，客户端比较预览与导出的文件字节 | Android API 36 已完成应用预览、系统打印和另存 PDF。[文件与逐页核对](../build/demo-20261127/android-print/verification.json) |
 | AC-08 多孩子隔离 | 两名孩子使用独立任务、余额和错题。Android 重连时停留在第二个孩子的首页，第一个孩子的离线操作仍只为本人结算一次。[界面回归](../test/child_switch_isolation_test.dart) · [设备与服务记录](../build/child-isolation-20261127/DELIVERY.md) | Android 和 iPhone 模拟器均通过。iOS 18.5 在线和断网时从小星切到小月再切回，六次界面核对通过。Android 完成任务后，iPhone 重连取得小星的 7 金币、5 XP，小月保有原来的 23 金币、11 XP。目标真机待验收。[配对作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45886513966) |
-| AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) | 同一提交的独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
+| AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。新增的本机 Swift 回归覆盖写入去重记录时进入安静时段，以及系统受理通知期间取消或改期。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) · [本机 Swift 检查](../build/reminder-delivery-20261201/native/REPORT.md) | 此前独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
 | AC-10 清楚说明并在承诺期限内注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。另以 48 小时前签发的凭据验证 74 个 S3 对象、过期租约、分页续办及其他家庭文件。[真实注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |
 | AC-11 三题唯一复习、全部作答自动结算 | API 36 与 API 29 对同一家庭独立登录。生成器重跑、零题孩子、系统拨快和拨慢 48 小时、离线冷启与逐题账本均有[同一家庭的验收记录](../build/ac11-device-acceptance/summary.json) | 两台 Android 模拟器连接本机服务通过。新版覆盖安装后保留三道答案和五项待同步操作，重放后任务及账本 ID 均相同 |
 
