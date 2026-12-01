@@ -4,6 +4,8 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
+提交 `d606bcc` 的家长日报、周报、月报可查看本期通过第 30 天复测的原错题数和今天题库的掌握分布。校对错题时可单独采纳 AI 建议的语文、数学或英语，保存后生效。离线打卡遇到数据库连接池暂忙也会自动重试。本机通过 1,051 项 Flutter 测试和 442 项数据库检查，真实模型调用 0 次。[本轮试用与验证](../build/family-report-mastery-20261201/DELIVERY.md) · [报告口径](LEARNING_REPORTS.md) · [AI 设置](AI_ANALYSIS.md)
+
 提交 `28e2394` 支持从错题本或拼音词库按当前筛选直接组卷。可分批加载、跨页选题并拖动排序，每卷最多 100 题。自动复习任务会分别显示预计最高奖励、离线待确认或服务端结算金额。此版已通过 1,040 项 Flutter 测试及静态分析。[组卷与样张](PDF_INTEGRATION.md) · [任务奖励](TASK_SYSTEM.md) · [本机安装包与验收记录](../build/worksheet-picking-20261201/DELIVERY.md)
 
 小范围家庭试用可先保持 AI 关闭，并把每户每月的请求上限设为 1 次、预估预算设为 1 元。错题分类、相似题及周报均经过本机模型模拟服务验证，真实供应商费用为 0 元。家长授权变更后，旧的 AI 审核页面会收起内容，迟到的分类建议也不会填进另一个孩子的草稿。提交 `8cc5a2f` 通过 1,019 项 Flutter 测试和静态分析。[AI 设置与计费](AI_ANALYSIS.md) · [该版验证记录](../build/ai-family-scope-20261201/DELIVERY.md)
@@ -162,7 +164,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | TSK-07 每日自动复习 | 每个孩子每天最多一项，首次开始前更新到期清单，开始后冻结。本机持续运行的服务在家庭当地 00:05:58 自动生成任务，零题兄弟及另一时区的孩子按各自资格处理。[空闲调度与选题](REVIEW_AUTO_COMPLETION.md) · [逐题结算](../build/ac11-device-acceptance/summary.json) | 托管环境家庭时区调度及真机运行待验证 |
 | ERR-01 拍照/多图/裁剪 | [OCR管理](OCR_MANAGEMENT.md)、[原生多选报告](../build/integration_results/image-import-native.json)、[中断草稿](OCR_INTERRUPTION.md) | 真机相机权限、系统回收期间选择恢复及真实图片 |
 | ERR-02 逐字段校对 | 多图中每张错题可先在本机校对，重新打开可接着修改。提交时逐张征得同意，孩子录入的标准答案由家长确认。[操作说明](OCR_FIELD_CORRECTION.md) · [更换图片后重新校对](OCR_SOURCE_CHANGES.md) | 真实教材的复杂版式与识别质量仍待评测 |
-| ERR-03 学科/知识点 | [题目目录](QUESTION_CATALOG_PAGINATION.md)、`lib/features/wrong_questions/presentation/review_question_editor.dart` | 双设备编辑与真实数据规模 |
+| ERR-03 学科/知识点 | 家长可手动更改学科，也可在 AI 审核时单独采纳学科。保存草稿后按新学科检索。[本机分类验收](../build/family-report-mastery-20261201/model/verification.json) · [题目目录](QUESTION_CATALOG_PAGINATION.md) | 真实模型分类质量、双设备编辑与真实数据规模 |
 | ERR-04 错误原因 | 六类人工标签，`test/error_reason_tags_test.dart`、迁移035 | 真机输入与家庭使用 |
 | ERR-05 相似题检索/生成 | [相似题](SIMILAR_QUESTIONS.md)，AI标识、隐藏答案、审核采纳 | 真实模型、复杂题意、答案质量和费用评测 |
 | ERR-06 掌握/复测/稍后提醒 | [提醒](REVIEW_REMINDERS.md)、[把握程度](REVIEW_ANSWER_CONFIDENCE.md)、[阶段奖励](REVIEW_MILESTONE_REWARDS.md) | 真实1/3/7/30天周期、两设备与后台提醒 |
@@ -191,7 +193,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `28e2394` 在 Android 16 模拟器 3/3 次于 5.50 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `d606bcc` 在 Android 16 模拟器 3/3 次于 5.52 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
