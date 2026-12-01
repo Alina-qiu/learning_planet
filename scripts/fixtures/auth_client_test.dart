@@ -3,13 +3,41 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/auth_family/data/auth_repository.dart';
 import 'package:learning_planet/features/auth_family/data/email_otp.dart';
 import 'package:learning_planet/features/auth_family/data/family_repository.dart';
+import 'package:learning_planet/features/tasks/data/offline_task_repository.dart';
+import 'package:learning_planet/features/tasks/data/task_repository.dart';
+import 'package:learning_planet/features/tasks/data/task_sync_remote.dart';
+import 'package:learning_planet/features/tasks/domain/task.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+
+class _HeldWalletRead extends OfflineStore {
+  _HeldWalletRead() : super(NativeDatabase.memory());
+
+  final started = Completer<void>();
+  final release = Completer<void>();
+  bool holdNextRead = false;
+
+  @override
+  Future<Map<String, dynamic>?> readTaskSummary(
+    String owner,
+    String childId,
+  ) async {
+    final summary = await super.readTaskSummary(owner, childId);
+    if (holdNextRead) {
+      holdNextRead = false;
+      started.complete();
+      await release.future;
+    }
+    return summary;
+  }
+}
 
 class HoldVerification extends http.BaseClient {
   final inner = http.Client();
@@ -113,6 +141,26 @@ void main() {
       grade: 2,
     );
     return (await families.loadFamilies()).single.id;
+  }
+
+  Future<void> inviteParent(
+    SupabaseClient owner,
+    String familyId,
+    SupabaseClient member,
+  ) async {
+    final families = SupabaseFamilyRepository(owner);
+    await families.setParentPin(familyId: familyId, pin: '2468');
+    expect(
+      (await families.verifyParentPin(
+        familyId: familyId,
+        pin: '2468',
+      )).verified,
+      isTrue,
+    );
+    await families.inviteParent(
+      familyId: familyId,
+      email: member.auth.currentUser!.email!,
+    );
   }
 
   tearDown(() async {
@@ -266,21 +314,143 @@ void main() {
         first.repository.currentSession!.userId,
         isNot(second.repository.currentSession!.userId),
       );
-      final owner = SupabaseFamilyRepository(first.client);
-      await owner.setParentPin(familyId: familyId, pin: '2468');
-      expect(
-        (await owner.verifyParentPin(familyId: familyId, pin: '2468')).verified,
-        isTrue,
-      );
-      await owner.inviteParent(
-        familyId: familyId,
-        email: second.client.auth.currentUser!.email!,
-      );
+      await inviteParent(first.client, familyId, second.client);
       final joined = await SupabaseFamilyRepository(
         second.client,
       ).loadFamilies();
       expect(joined.map((f) => f.id), [secondFamily, familyId]);
       expect(joined.last.children.single.id, childId);
+    },
+  );
+
+  test(
+    'a shared device rejects the previous parent’s queued start and awards the child once after an explicit completion',
+    () async {
+      final owner = account();
+      final member = account();
+      final device = account().client;
+      await login(owner.repository, email());
+      await login(member.repository, email());
+      final familyId = await family(owner.client);
+      await inviteParent(owner.client, familyId, member.client);
+      final sharedFamily = (await SupabaseFamilyRepository(
+        member.client,
+      ).loadFamilies()).single;
+      expect(sharedFamily.id, familyId);
+      final child = sharedFamily.children.single.id;
+      final today = await owner.client.rpc<String>(
+        'family_today',
+        params: {'target_child_id': child},
+      );
+      final ownerTasks = SupabaseTaskRepository(owner.client);
+      await ownerTasks.createOneTimeTask(
+        childId: child,
+        title: '共享设备阅读',
+        dueDate: DateTime.parse(today),
+        coinReward: 12,
+        xpReward: 17,
+      );
+      final task = (await ownerTasks.loadTasks(child)).single;
+      final memberTasks = SupabaseTaskRepository(member.client);
+      final memberId = member.client.auth.currentUser!.id;
+      final ownerId = owner.client.auth.currentUser!.id;
+      final store = _HeldWalletRead();
+      final offline = OfflineTaskRepository(
+        store: store,
+        remote: SupabaseTaskSyncRemote(device),
+        live: SupabaseTaskRepository(device),
+        accountId: () => device.auth.currentUser?.id,
+        autoSync: false,
+      )..setForeground(false);
+      final changes = device.auth.onAuthStateChange.listen(
+        (_) => offline.scopeChanged(),
+      );
+      Future<void> restore(Session session) async {
+        await device.auth.recoverSession(jsonEncode(session.toJson()));
+        offline.scopeChanged();
+        expect(device.auth.currentUser!.id, session.user.id);
+      }
+
+      Future<List<Map<String, dynamic>>> ledger() => member.client
+          .from('ledger_entries')
+          .select('asset_type,amount')
+          .eq('source_id', task.id);
+
+      try {
+        // Both parents have legitimately cached the same task on this device.
+        await restore(member.client.auth.currentSession!);
+        expect((await offline.loadTasks(child)).single.id, task.id);
+        await restore(owner.client.auth.currentSession!);
+        expect(
+          (await offline.loadTasks(child)).single.status,
+          TaskStatus.ready,
+        );
+
+        // Keep a wallet read inside the SQLite transaction so the earlier tap
+        // reaches the outbox only after the next parent has signed in.
+        final accountChanged = throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('登录账号已变化'),
+          ),
+        );
+        store.holdNextRead = true;
+        final interruptedRead = expectLater(
+          offline.loadWallet(child),
+          accountChanged,
+        );
+        await store.started.future.timeout(const Duration(seconds: 5));
+        final rejectedStart = expectLater(
+          offline.start(task.id),
+          accountChanged,
+        );
+        await device.auth.signOut(scope: SignOutScope.local);
+        expect(device.auth.currentSession, isNull);
+        offline.scopeChanged();
+        await restore(member.client.auth.currentSession!);
+        final incomingSync = offline.synchronize(child);
+        store.release.complete();
+        await interruptedRead;
+        await rejectedStart;
+        await incomingSync;
+
+        expect(
+          (await memberTasks.loadTasks(child)).single.status,
+          TaskStatus.ready,
+        );
+        expect(await store.commands(ownerId), isEmpty);
+        expect(await store.commands(memberId), isEmpty);
+        expect(await ledger(), isEmpty);
+
+        await offline.start(task.id);
+        await offline.complete(task.id);
+        final queued = await store.commands(memberId);
+        expect(queued.map((row) => row['command']['kind']), [
+          'start',
+          'complete',
+        ]);
+        expect(await store.commands(ownerId), isEmpty);
+        await offline.synchronize(child);
+        await offline.synchronize(child);
+        expect(await store.commands(memberId), isEmpty);
+        expect(
+          (await memberTasks.loadTasks(child)).single.status,
+          TaskStatus.completed,
+        );
+        expect(
+          await ledger(),
+          unorderedEquals([
+            {'asset_type': 'coin', 'amount': 12},
+            {'asset_type': 'xp', 'amount': 17},
+          ]),
+        );
+      } finally {
+        if (!store.release.isCompleted) store.release.complete();
+        await changes.cancel();
+        await offline.dispose();
+        await store.close();
+      }
     },
   );
 
