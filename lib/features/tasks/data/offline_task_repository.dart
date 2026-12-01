@@ -66,6 +66,13 @@ class _TaskClockAnchor {
   }
 }
 
+typedef _TaskActionScope = ({
+  String? owner,
+  int loginRevision,
+  String? child,
+  int? childRevision,
+});
+
 /// All child transitions use a write-ahead outbox, online and offline alike.
 class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   OfflineTaskRepository({
@@ -110,6 +117,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   bool _syncAgain = false;
   Timer? _timer;
   String? _owner, _activeChild;
+  int _loginRevision = 0, _childRevision = 0;
   bool _foreground = true, _disposed = false;
   int _resumeGeneration = 0;
   TaskSyncState _state = const TaskSyncState();
@@ -125,19 +133,38 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     return result;
   }
 
+  void _setActiveChild(String? childId) {
+    if (_activeChild == childId) return;
+    _activeChild = childId;
+    _childRevision++;
+  }
+
+  _TaskActionScope _actionScope({bool review = false}) {
+    scopeChanged();
+    return (
+      owner: _owner,
+      loginRevision: _loginRevision,
+      child: _activeChild,
+      // A review identifies its child through the saved task, including when
+      // opened by a parent who is viewing another child on the home screen.
+      childRevision: review ? null : _childRevision,
+    );
+  }
+
   void scopeChanged() {
     if (_owner == accountId()) return;
     _owner = accountId();
+    _loginRevision++;
     _homeReads = Expando<_HomeReadScope>();
     _homeRefresh = null;
-    _activeChild = null;
+    _setActiveChild(null);
     _lastAttempt.clear();
     _displayClocks.clear();
     _emit(TaskSyncState(dataRevision: _state.dataRevision + 1));
   }
 
   Future<void> forgetAccount(String owner, String jobId) async {
-    _activeChild = null;
+    _setActiveChild(null);
     _syncAgain = false;
     await store.removeAccountData(owner, jobId);
     _lastAttempt.clear();
@@ -146,7 +173,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   }
 
   Future<void> forgetChild(String childId, {bool notifyUi = false}) async {
-    if (_activeChild == childId) _activeChild = null;
+    if (_activeChild == childId) _setActiveChild(null);
     _syncAgain = false;
     _lastAttempt.remove(childId);
     _displayClocks.remove(childId);
@@ -304,7 +331,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       _syncAgain = true;
     }
     unawaited(
-      synchronize(childId).catchError((Object error) {
+      _scheduleSync(_account(), childId).catchError((Object error) {
         // synchronize publishes transport and business failures before rethrowing.
       }),
     );
@@ -411,6 +438,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
 
   Future<_TaskRead> _prepare(String childId, {bool includeTasks = false}) {
     final owner = _account();
+    // Selecting the next child takes effect before either child's SQLite read
+    // returns. A late reply or a background retry cannot retarget a click.
+    _setActiveChild(childId);
     final key = (owner, childId, store.privacyGeneration);
     final existing = _preparing[key];
     if (existing != null && (!includeTasks || !existing.readingSummary)) {
@@ -472,12 +502,10 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
           _ => '家庭访问权限已撤销',
         });
       }
-      _activeChild = childId;
-      await synchronize(childId);
+      await _scheduleSync(owner, childId);
       return await read() ?? (throw TaskSnapshotMissing('此孩子尚未缓存，请先联网打开一次任务'));
     }
     _checkRead(owner, cached.privacy);
-    _activeChild = childId;
     final last = _lastAttempt[childId];
     if (_foreground &&
         (last == null || clock().difference(last).inSeconds >= 10)) {
@@ -648,9 +676,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     TaskStartOrigin? startOrigin,
     ReviewConfidence? confidence,
   }) => _queue(
+    _actionScope(review: true),
     taskId,
     'review_$operation',
-    reviewOwner: accountId(),
     questionId: questionId,
     questionVersion: questionVersion,
     answer: answer,
@@ -660,9 +688,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   );
 
   Future<void> _queue(
+    _TaskActionScope action,
     String taskId,
     String kind, {
-    String? reviewOwner,
     String? questionId,
     int? questionVersion,
     String? answer,
@@ -677,9 +705,18 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       throw ArgumentError('开始来源只能记录在首次开始命令中');
     }
     final owner = _account();
-    if (kind.startsWith('review_') && owner != reviewOwner) {
-      throw StateError('登录账号已变化，请重新打开任务');
+    void checkAction() {
+      _check(owner);
+      if (owner != action.owner || _loginRevision != action.loginRevision) {
+        throw StateError('登录账号已变化，请重新打开任务');
+      }
+      if (action.childRevision != null &&
+          _childRevision != action.childRevision) {
+        throw StateError('当前孩子已变化，请重新打开任务');
+      }
     }
+
+    checkAction();
     final generation = store.reviewGeneration(owner);
     final privacy = store.privacyGeneration;
     final appended = await store.transaction(() async {
@@ -691,10 +728,10 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       }
       final operation = kind.replaceFirst('review_', '');
       final childId = review == null
-          ? _activeChild
+          ? action.child
           : (review['task'] as Map)['child_id'] as String;
       if (childId == null) throw StateError('请先打开任务列表');
-      _activeChild = childId;
+      if (_activeChild == null && review != null) _setActiveChild(childId);
       final cache = await _cache(owner, childId);
       // One ordered account snapshot supplies the child chain, the global limit
       // and, once committed, the pending/conflict summary for all children.
@@ -853,7 +890,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
           if (confidence != null) 'answer_confidence': confidence.wire,
         },
       };
-      _check(owner);
+      checkAction();
       if (review != null && store.reviewGeneration(owner) != generation) {
         throw StateError('复习缓存已清理，请重新加载');
       }
@@ -871,14 +908,14 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
           'occurred_at': command['occurred_at'],
         });
       }
-      _check(owner);
+      checkAction();
       final pending = {'task_id': task.id, 'state': 'pending'};
       return (
         childId: childId,
         rows: [...all, pending, if (automaticComplete) pending],
       );
     });
-    _check(owner);
+    checkAction();
     if (appended == null) return;
     final phase = _state.phase == TaskSyncPhase.offline
         ? TaskSyncPhase.offline
@@ -892,22 +929,26 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     } else {
       _publishRows(owner, appended.rows, phase);
     }
+    checkAction();
     if (_foreground) _backgroundSync(appended.childId, followUp: true);
   });
 
   @override
-  Future<void> start(String taskId) => _queue(taskId, 'start');
+  Future<void> start(String taskId) => _queue(_actionScope(), taskId, 'start');
   @override
   Future<void> startWithOrigin(String taskId, TaskStartOrigin origin) =>
-      _queue(taskId, 'start', startOrigin: origin);
+      _queue(_actionScope(), taskId, 'start', startOrigin: origin);
   @override
-  Future<void> pause(String taskId) => _queue(taskId, 'pause');
+  Future<void> pause(String taskId) => _queue(_actionScope(), taskId, 'pause');
   @override
-  Future<void> resume(String taskId) => _queue(taskId, 'resume');
+  Future<void> resume(String taskId) =>
+      _queue(_actionScope(), taskId, 'resume');
   @override
-  Future<void> complete(String taskId) => _queue(taskId, 'complete');
+  Future<void> complete(String taskId) =>
+      _queue(_actionScope(), taskId, 'complete');
   @override
-  Future<void> abandon(String taskId) => _queue(taskId, 'abandon');
+  Future<void> abandon(String taskId) =>
+      _queue(_actionScope(), taskId, 'abandon');
 
   /// Parent privileges are deliberately not replayed offline after PIN expiry.
   @override
@@ -948,19 +989,27 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
 
   Future<void> synchronize(String childId, {bool freshSnapshot = false}) {
     final owner = _account();
-    _activeChild = childId;
+    _setActiveChild(childId);
+    return _scheduleSync(owner, childId, freshSnapshot: freshSnapshot);
+  }
+
+  Future<void> _scheduleSync(
+    String owner,
+    String childId, {
+    bool freshSnapshot = false,
+  }) {
     final existing = _inFlight;
     if (existing != null) {
       if (_syncOwner == owner && _syncChild == childId) {
         if (!freshSnapshot) return existing;
         return existing.then((_) {
           _check(owner);
-          return synchronize(childId);
+          return _scheduleSync(owner, childId);
         });
       }
       Future<void> next() {
         _check(owner);
-        return synchronize(childId);
+        return _scheduleSync(owner, childId);
       }
 
       return existing.then(
@@ -977,7 +1026,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       if (again && !_disposed && _foreground && accountId() == owner) {
         // Callers waiting for their first cached snapshot must also await the
         // replacement when the pre-suspension response has been discarded.
-        return synchronize(_activeChild ?? childId);
+        return _scheduleSync(owner, _activeChild ?? childId);
       }
     });
     _inFlight = work;
@@ -995,11 +1044,11 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     }
 
     if (await store.accountDeletionJob(owner) != null) {
-      _activeChild = null;
+      _setActiveChild(null);
       return;
     }
     if (await store.isChildDeleted(childId)) {
-      if (_activeChild == childId) _activeChild = null;
+      if (_activeChild == childId) _setActiveChild(null);
       return;
     }
     // A persisted retry deadline uses the previous process's device clock.
@@ -1021,7 +1070,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       _check(owner);
       accessGeneration = store.familyAccessGeneration(owner);
       if (await store.familyAccessRevoked(owner, childId: childId)) {
-        if (_activeChild == childId) _activeChild = null;
+        if (_activeChild == childId) _setActiveChild(null);
         await _publish(owner, TaskSyncPhase.synced);
         return;
       }
@@ -1220,7 +1269,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         return;
       }
       if (await store.isChildDeleted(childId)) {
-        if (_activeChild == childId) _activeChild = null;
+        if (_activeChild == childId) _setActiveChild(null);
         await _publish(owner, TaskSyncPhase.synced);
         return;
       }

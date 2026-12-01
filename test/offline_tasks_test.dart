@@ -18,6 +18,7 @@ import 'package:learning_planet/features/tasks/data/offline_task_repository.dart
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
 import 'package:learning_planet/features/tasks/data/task_sync_remote.dart';
 import 'package:learning_planet/features/tasks/domain/task.dart';
+import 'package:learning_planet/features/tasks/domain/task_start_origin.dart';
 import 'package:learning_planet/features/tasks/domain/task_sync_state.dart';
 import 'package:learning_planet/features/tasks/presentation/task_sync_banner.dart';
 
@@ -176,6 +177,7 @@ class _MeasuredTaskStore extends OfflineStore {
   int fullReads = 0, summaries = 0;
   final queues = <String?>[];
   Future<void> Function()? afterSummary;
+  Future<void> Function()? afterEnqueue;
   void Function()? afterTasks;
 
   void resetCounts() {
@@ -208,6 +210,16 @@ class _MeasuredTaskStore extends OfflineStore {
   Future<List<Map<String, dynamic>>> commands(String owner, {String? childId}) {
     queues.add(childId);
     return super.commands(owner, childId: childId);
+  }
+
+  @override
+  Future<void> enqueue(
+    String owner,
+    String childId,
+    Map<String, dynamic> command,
+  ) async {
+    await super.enqueue(owner, childId, command);
+    await afterEnqueue?.call();
   }
 }
 
@@ -736,6 +748,138 @@ void main() {
       expect(await store.commands('user-a'), isEmpty);
     },
   );
+
+  for (final switchBack in [false, true]) {
+    test(
+      'a waiting check-in cannot transfer to a new login, same account: $switchBack',
+      () async {
+        remote.seed('sibling');
+        await repository.loadTasks('sibling');
+        owner = 'user-b';
+        repository.scopeChanged();
+        await repository.loadTasks('child');
+        await repository.loadTasks('sibling');
+        owner = 'user-a';
+        repository.scopeChanged();
+        await repository.loadTasks('child');
+        remote.online = false;
+        final reading = Completer<void>(), release = Completer<void>();
+        measured.afterSummary = () async {
+          reading.complete();
+          await release.future;
+        };
+        final wallet = repository
+            .loadWallet('child')
+            .then<void>((_) {}, onError: (Object _) {});
+        await reading.future;
+        final click = expectLater(
+          repository.startWithOrigin('task-child', TaskStartOrigin.childMode),
+          throwsStateError,
+        );
+        owner = null;
+        repository.scopeChanged();
+        owner = switchBack ? 'user-a' : 'user-b';
+        repository.scopeChanged();
+        final newHome = repository.synchronize('child');
+        measured.afterSummary = null;
+        release.complete();
+        await wallet;
+        await newHome;
+        await click;
+        expect(await store.commands('user-a'), isEmpty);
+        expect(await store.commands('user-b'), isEmpty);
+        await repository.start('task-child');
+        expect((await store.commands(owner!)).single['child_id'], 'child');
+      },
+    );
+  }
+
+  test(
+    'a waiting action stays cancelled after switching away and back to the same child',
+    () async {
+      remote.seed('sibling');
+      await repository.loadTasks('sibling');
+      await repository.loadTasks('child');
+      remote.online = false;
+      final reading = Completer<void>(), release = Completer<void>();
+      measured.afterSummary = () async {
+        reading.complete();
+        await release.future;
+      };
+      final wallet = repository.loadWallet('child');
+      await reading.future;
+      final click = expectLater(
+        repository.start('task-child'),
+        throwsStateError,
+      );
+      final sibling = repository.loadTasks('sibling');
+      final back = repository.loadTasks('child');
+      measured.afterSummary = null;
+      release.complete();
+      await wallet;
+      await sibling;
+      await back;
+      await click;
+      expect(await store.commands(owner!), isEmpty);
+      await repository.start('task-child');
+      expect((await store.commands(owner!)).single['task_id'], 'task-child');
+    },
+  );
+
+  for (final operation in ['start', 'pause', 'resume', 'complete', 'abandon']) {
+    test(
+      'a child switch during the SQLite write rolls back only the pending $operation',
+      () async {
+        remote.seed('sibling');
+        await repository.loadTasks('sibling');
+        await repository.loadTasks('child');
+        await offline();
+        final task = 'task-child';
+        if (operation == 'pause' ||
+            operation == 'resume' ||
+            operation == 'complete') {
+          await repository.start(task);
+        }
+        if (operation == 'resume') await repository.pause(task);
+        final before = await store.commands(owner!);
+        final inserted = Completer<void>(), release = Completer<void>();
+        measured.afterEnqueue = () async {
+          inserted.complete();
+          await release.future;
+        };
+        final click = expectLater(switch (operation) {
+          'start' => repository.start(task),
+          'pause' => repository.pause(task),
+          'resume' => repository.resume(task),
+          'complete' => repository.complete(task),
+          _ => repository.abandon(task),
+        }, throwsStateError);
+        await inserted.future;
+        final newHome = repository.loadTasks('sibling');
+        measured.afterEnqueue = null;
+        release.complete();
+        await click;
+        await newHome;
+        expect(await store.commands(owner!), before);
+        await repository.start('task-sibling');
+        expect(
+          (await store.commands(owner!, childId: 'sibling')).single['task_id'],
+          'task-sibling',
+        );
+        remote.online = true;
+        await repository.synchronize('sibling');
+        expect(await store.commands(owner!), isEmpty);
+        for (final command in before) {
+          expect(
+            remote.requests.where(
+              (r) => r['command_id'] == command['command_id'],
+            ),
+            hasLength(1),
+          );
+        }
+      },
+    );
+  }
 
   test(
     'late snapshot after account switch cannot populate either account cache',

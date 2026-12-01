@@ -167,6 +167,21 @@ void main() {
     await reviews.answer('task-child', 'question', '4', 'answer-command');
   }
 
+  test(
+    'an explicitly opened review keeps its child while the home shows a sibling',
+    () async {
+      remote.online = true;
+      remote.seed('sibling');
+      await tasks.loadTasks('sibling');
+      remote.online = false;
+      await reviews.transition('task-child', 'start');
+      await tasks.start('task-sibling');
+      final rows = await store.commands('parent');
+      expect(rows.map((row) => row['child_id']), ['child', 'sibling']);
+      expect(rows.map((row) => row['task_id']), ['task-child', 'task-sibling']);
+    },
+  );
+
   Future<void> restoreAfterHiddenSnapshot() async {
     remote.online = true;
     final original = remote.tasks.remove('task-child')!;
