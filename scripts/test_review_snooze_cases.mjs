@@ -55,22 +55,87 @@ export async function reviewSnoozeCases({client,scalar,login,denied,check}) {
     await assert.rejects(set(15,0,originalKey),{code:'40001'});
     assert.equal((await reminders()).rows.length,0);
   });
-  await check('snooze rejects disabled reminders, quiet hours, invalid delays and crossing the family day',async()=>{
+  await check('snooze rejects disabled reminders, quiet hours and invalid delays',async()=>{
     for(const delay of [-1,1,120,null]) await assert.rejects(set(delay,3));
     await client.query("insert into public.reminder_settings(child_id,enabled,quiet_start,quiet_end) values($1,false,'00:00','00:00')",[child]);
     await assert.rejects(set(15,3),/家长已关闭/);
     await client.query("update public.reminder_settings set enabled=true,quiet_start='00:00',quiet_end='23:59' where child_id=$1",[child]);
     await assert.rejects(set(15,3),/安静时段/);
     await client.query("update public.reminder_settings set quiet_start='00:00',quiet_end='00:00' where child_id=$1",[child]);
-    const night=await scalar("select name from pg_timezone_names where name like 'Etc/GMT%' and extract(hour from now() at time zone name)=23 limit 1");
-    await client.query('reset role');
-    await client.query('update public.families set timezone=$1 where id=$2',[night,family]);
-    await client.query('update public.task_instances set due_date=(now() at time zone $1)::date where id=$2',[night,task]);
-    await auth();await assert.rejects(set(60,3),/跨到次日/);
-    await client.query('reset role');
-    await client.query('update public.families set timezone=$1 where id=$2',[zone,family]);
-    await client.query('update public.task_instances set due_date=(now() at time zone $1)::date where id=$2',[zone,task]);
-    await auth();assert.equal((await state()).revision,3);
+    assert.equal((await state()).revision,3);
+  });
+  await check('snooze enforces family day and quiet hours at acceptance and preserves the original receipt on replay', async () => {
+    await client.query('begin');
+    try {
+      await client.query('reset role');
+      await client.query("update public.families set timezone='Asia/Shanghai' where id=$1", [family]);
+      await client.query("update public.task_instances set due_date='2030-01-01' where id=$1", [task]);
+      // The rolled-back clocks can coincide, or model a request waiting for a task lock.
+      await client.query(`create or replace function pg_catalog.now() returns timestamptz language sql stable
+          as $$select current_setting('fixture.snooze_began')::timestamptz$$;
+        create or replace function pg_catalog.clock_timestamp() returns timestamptz language sql volatile
+          as $$select current_setting('fixture.snooze_at')::timestamptz$$;
+        discard plans`);
+      const setTimes = (began, accepted = began) => client.query(
+        "select set_config('fixture.snooze_began',$1,true), set_config('fixture.snooze_at',$2,true)",
+        [began, accepted],
+      );
+      await setTimes('2030-01-01 12:00:00+08');
+      await auth();
+      await client.query('savepoint reminder');
+      for (const [acceptedAt, error] of [
+        ['2030-01-01 22:58:59+08', null],
+        ['2030-01-01 22:59:00+08', /跨到次日/],
+        ['2030-01-01 23:59:59+08', /跨到次日/],
+        ['2030-01-02 00:00:00+08', /已结束/],
+      ]) {
+        await setTimes(acceptedAt);
+        if (error) {
+          await assert.rejects(set(60,3), error);
+        } else {
+          const receipt = await set(60,3);
+          assert.equal(Date.parse(receipt.remind_at), Date.parse('2030-01-01T23:59:00+08:00'));
+        }
+        await client.query('rollback to savepoint reminder');
+      }
+      await client.query('reset role');
+      const settings = await client.query("update public.reminder_settings set quiet_start='21:00',quiet_end='07:00' where child_id=$1", [child]);
+      assert.equal(settings.rowCount,1);
+      await auth();
+      await client.query('savepoint quiet');
+      await setTimes('2030-01-01 20:43:29+08', '2030-01-01 20:44:01+08');
+      await assert.rejects(set(15,3), /安静时段/);
+      await client.query('rollback to savepoint quiet');
+      await setTimes('2030-01-01 23:59:59+08', '2030-01-02 00:00:00+08');
+      await assert.rejects(set(15,3), /已结束/);
+      await client.query('rollback to savepoint quiet');
+
+      const began = '2030-01-01T06:43:29+08:00', accepted = '2030-01-01T06:44:01+08:00';
+      await setTimes(began, accepted);
+      const key = randomUUID();
+      const scheduled = await set(15,3,key);
+      assert.equal(scheduled.revision,4);
+      assert.equal(Date.parse(scheduled.remind_at), Date.parse('2030-01-01T07:00:00+08:00'));
+      await setTimes(began, '2030-01-01T07:00:01+08:00');
+      const replay = await set(15,3,key);
+      assert.equal(replay.revision,4);
+      assert.equal(replay.remind_at,null);
+      assert.deepEqual(await state(),replay);
+      await client.query('reset role');
+      const stored = (await client.query(`select requested_at,remind_at from public.review_reminder_requests
+        where task_id=$1 and command_id=$2`, [task,key])).rows;
+      assert.equal(stored.length,1);
+      assert.equal(stored[0].requested_at.getTime(),Date.parse(accepted));
+      assert.equal(stored[0].remind_at.getTime(),Date.parse(scheduled.remind_at));
+      const audit = (await client.query(`select created_at from public.audit_logs where target_id=$1
+        and action='review_reminder_changed' and details->>'revision'='4'`, [task])).rows;
+      assert.equal(audit.length,1);
+      assert.equal(audit[0].created_at.getTime(),Date.parse(accepted));
+    } finally {
+      await client.query('rollback');
+      // Invalidate any PL/pgSQL plan that inlined a fixture clock on this connection.
+      await client.query('discard plans');
+    }
   });
   await check('snooze merges with normal reminders and respects current quiet policy and terminal cancellation',async()=>{
     saved=await set(15,3);

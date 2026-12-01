@@ -15,7 +15,7 @@ const report = {runId, passed: false, status: 'running', scope: 'Populated local
 const saveReport = () => writeFile(`${output}/results.json`, JSON.stringify(report, null, 2) + '\n');
 await saveReport();
 const owner = randomUUID(), outsider = randomUUID(), session = randomUUID();
-const raceOwner = randomUUID(), pendingOwner = randomUUID();
+const raceOwner = randomUUID(), pendingOwner = randomUUID(), snoozeOwner = randomUUID();
 const data = {}, saved = [];
 let database, client;
 const scalar = async (sql, args = []) => Object.values((await client.query(sql, args)).rows[0])[0];
@@ -299,12 +299,28 @@ const checkpoints = new Map([
     data.zeroWindow = {title:'Historical reward', cost:80, available_from:'2028-02-29T09:00Z', available_until:'2028-02-29T17:00+08:00'};
     data.zeroReward = await scalar('select public.save_reward($1,$2)', [data.pendingFamily, data.zeroWindow]);
   }]],
+  ['202612010086_reward_request_time.sql', ['086: an existing snooze for the daily review', async () => {
+    await login(snoozeOwner);
+    data.snoozeFamily = await scalar("select public.onboard_family('Reminder upgrade',$1,'Review child',2::smallint)", [await daytimeReviewZone(scalar)]);
+    const child = await scalar('select id from public.children where family_id=$1', [data.snoozeFamily]);
+    await scalar("select public.set_parent_pin($1,'2468')", [data.snoozeFamily]);
+    await scalar("select public.verify_parent_pin($1,'2468')", [data.snoozeFamily]);
+    await scalar('select public.save_review_question($1,$2)', [child, {kind:'question', subject:'math', prompt:'8 + 2', answers:['10'], ocr_confirmed:true}]);
+    data.snoozeTask = (await scalar('select public.review_overview($1)', [child])).task_id;
+    data.snoozeKey = randomUUID();
+    data.snooze = await scalar('select public.set_review_reminder($1,30,$2,0)', [data.snoozeTask, data.snoozeKey]);
+    assert.equal(data.snooze.revision, 1);
+    assert.ok(data.snooze.remind_at);
+    await capture('review_reminder_requests', 'task_id=$1', [data.snoozeTask]);
+    await capture('audit_logs', "action='review_reminder_changed' and target_id=$1", [data.snoozeTask]);
+  }]],
 ]);
 
 try {
   database = await startTestDatabase({port: await freePort(),
     users: [{id: owner, email: 'upgrade@example.test'}, {id: outsider, email: 'outsider@example.test'},
-      {id: raceOwner, email: 'review-generation@example.test'}, {id: pendingOwner, email: 'pending-review@example.test'}],
+      {id: raceOwner, email: 'review-generation@example.test'}, {id: pendingOwner, email: 'pending-review@example.test'},
+      {id: snoozeOwner, email: 'review-reminder@example.test'}],
     onMigration: async (name, context) => {
       client = context.client;
       report.migrations.push({name, sha256: createHash('sha256').update(await readFile(`supabase/migrations/${name}`)).digest('hex')});
@@ -425,6 +441,19 @@ try {
     }
     report.historicalRowComparisons = compared;
     report.historicalTables = [...new Set(saved.map(snapshot => snapshot.table))].sort();
+    await authorize();
+  });
+  await check('an older client can inspect, retry and cancel its original review reminder after upgrade', async () => {
+    await login(snoozeOwner);
+    assert.deepEqual(await scalar('select public.review_reminder_state($1)', [data.snoozeTask]), data.snooze);
+    assert.deepEqual(await scalar('select public.set_review_reminder($1,30,$2,0)', [data.snoozeTask, data.snoozeKey]), data.snooze);
+    const cancelKey = randomUUID();
+    const cancel = () => scalar('select public.set_review_reminder($1,0,$2,1)', [data.snoozeTask, cancelKey]);
+    const cancelled = await cancel();
+    assert.equal(cancelled.revision, 2);
+    assert.equal(cancelled.remind_at, null);
+    assert.deepEqual(await cancel(), cancelled);
+    assert.equal(await scalar("select count(*)::int from public.audit_logs where action='review_reminder_changed' and target_id=$1", [data.snoozeTask]), 2);
     await authorize();
   });
   await check('replaying a task completed before migration 009 adds no reward', async () => {
