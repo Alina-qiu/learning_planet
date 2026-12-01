@@ -2,7 +2,9 @@
 
 根据 2026-11-26 更新的 PRD 第 9 节，首页需在冷启动后 6 秒内显示孩子、任务和余额。主要列表首屏 <1.5 秒，任务完成反馈 <500 毫秒。页面应适应系统字号，儿童正文不小于 14sp。
 
-最终提交 `d36d6f8` 在 Android 16 模拟器上测试了 3 次已登录家庭的 Release 冷启动。从启动应用计时，分别在约 5.514、5.499、5.505 秒看到孩子、余额、当日任务及可点击入口，持续观察至至少 7.65 秒，三次都保持可见。测试家庭有 75 道错题和 7 项普通任务。上一个预约修复版 `7895c15` 也在相同条件下 3/3 次达标。首次截图从 5.30 秒起，这些时间是完整首页已经出现的观测上界。[最终逐次测量](../build/reminder-delivery-20261201/performance-final/verified-results.json) · [上版对照](../build/reminder-delivery-20261201/performance/verified-results.json)
+提交 `28e2394` 的 Android Release 在 Android 16 模拟器上进行了三次已登录家庭的强停冷启动。孩子、余额、当天任务和可操作按钮均在 6 秒内同时出现，三次观测上界分别为 5.498、5.460、5.451 秒。测试家庭有 75 道题和 7 项普通任务，首次安装和 iPhone 真机耗时仍待测量。[本版逐次测量](../build/worksheet-picking-20261201/performance/verified-results.json)
+
+提交 `d36d6f8` 在 Android 16 模拟器上测试了 3 次已登录家庭的 Release 冷启动。从启动应用计时，分别在约 5.514、5.499、5.505 秒看到孩子、余额、当日任务及可点击入口，持续观察至至少 7.65 秒，三次都保持可见。测试家庭有 75 道错题和 7 项普通任务。上一个预约修复版 `7895c15` 也在相同条件下 3/3 次达标。首次截图从 5.30 秒起，这些时间是完整首页已经出现的观测上界。[逐次测量](../build/reminder-delivery-20261201/performance-final/verified-results.json) · [上版对照](../build/reminder-delivery-20261201/performance/verified-results.json)
 
 此前的 `66dced7` 修复同一孩子当天同步时的首页闪烁。正式 Release 在 Android 16（API 36）模拟器上 3/3 次达标，在 Android 10（API 29）模拟器上 10/12 次达标。两组成功样本均在 5.524 秒内观察到孩子、余额、当天任务和可操作按钮，持续观察至至少 7.5 秒，未见内容消失。其余两次均在 Android 10 系统渲染线程发生原生崩溃。两组均从 5.30 秒起截图，测得时间为实际出现时刻的上界。真机表现待验。[两端逐次测量和测试条件](../build/startup-resilience-20261201/DELIVERY.md)
 

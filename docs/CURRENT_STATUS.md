@@ -4,9 +4,11 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
-小范围家庭试用可先保持 AI 关闭，并把每户每月的请求上限设为 1 次、预估预算设为 1 元。错题分类、相似题及周报均经过本机模型模拟服务验证，真实供应商费用为 0 元。家长授权变更后，旧的 AI 审核页面会收起内容，迟到的分类建议也不会填进另一个孩子的草稿。当前客户端通过 1,019 项 Flutter 测试和静态分析。[AI 设置与计费](AI_ANALYSIS.md) · [本轮验证记录](../build/ai-family-scope-20261201/DELIVERY.md)
+提交 `28e2394` 支持从错题本或拼音词库按当前筛选直接组卷。可分批加载、跨页选题并拖动排序，每卷最多 100 题。自动复习任务会分别显示预计最高奖励、离线待确认或服务端结算金额。此版已通过 1,040 项 Flutter 测试及静态分析。[组卷与样张](PDF_INTEGRATION.md) · [任务奖励](TASK_SYSTEM.md) · [本机安装包与验收记录](../build/worksheet-picking-20261201/DELIVERY.md)
 
-Android 16 模拟器以已登录家庭强停冷启动当前 Release 版本，完整首页和可操作的任务按钮三次均在 6 秒内出现，最慢一次约 5.50 秒。[逐次冷启动记录](../build/ai-family-scope-20261201/performance-final/verified-results.json)
+小范围家庭试用可先保持 AI 关闭，并把每户每月的请求上限设为 1 次、预估预算设为 1 元。错题分类、相似题及周报均经过本机模型模拟服务验证，真实供应商费用为 0 元。家长授权变更后，旧的 AI 审核页面会收起内容，迟到的分类建议也不会填进另一个孩子的草稿。提交 `8cc5a2f` 通过 1,019 项 Flutter 测试和静态分析。[AI 设置与计费](AI_ANALYSIS.md) · [该版验证记录](../build/ai-family-scope-20261201/DELIVERY.md)
+
+Android 16 模拟器以已登录家庭强停冷启动提交 `28e2394` 的 Release 版本，完整首页和可操作的任务按钮三次均在 6 秒内出现，最慢一次约 5.50 秒。[本版逐次冷启动](../build/worksheet-picking-20261201/performance/verified-results.json) · [此前 AI 版本对照](../build/ai-family-scope-20261201/performance-final/verified-results.json)
 
 本机试用服务遇到错题图片存储启动较慢时，会在第 60 秒提示继续等待。首次建库若在最后登记时中断，可在原目录用 `-KeepData` 重启，启动器会校验并恢复已完成迁移的原库。[安装与恢复步骤](LOCAL_DEBUG.md) · [本机验收](../build/local-storage-startup-20261201/DELIVERY.md)
 
@@ -164,7 +166,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | ERR-04 错误原因 | 六类人工标签，`test/error_reason_tags_test.dart`、迁移035 | 真机输入与家庭使用 |
 | ERR-05 相似题检索/生成 | [相似题](SIMILAR_QUESTIONS.md)，AI标识、隐藏答案、审核采纳 | 真实模型、复杂题意、答案质量和费用评测 |
 | ERR-06 掌握/复测/稍后提醒 | [提醒](REVIEW_REMINDERS.md)、[把握程度](REVIEW_ANSWER_CONFIDENCE.md)、[阶段奖励](REVIEW_MILESTONE_REWARDS.md) | 真实1/3/7/30天周期、两设备与后台提醒 |
-| ERR-07 混合组卷/排序/开关 | [PDF集成](PDF_INTEGRATION.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，冻结顺序与同请求重试 | 两端实际操作、打印与分享 |
+| ERR-07 混合组卷/排序/开关 | 从错题或拼音筛选进入，按页获取、跨标签保留选择并排序。混合卷与关闭答案的横版拼音卷已逐页核对。[PDF 集成与操作](PDF_INTEGRATION.md) · [组卷适配](WORKSHEET_ACCESSIBILITY.md) | iPhone 组卷和导出、两端真机打印与分享 |
 | ERR-08 A4预览导出 | [真实PDF集成](PDF_INTEGRATION.md)、`scripts/fixtures/worksheet_client_test.dart` | iPhone 系统导出、实物打印与真实教材字体质量 |
 
 ## 其余明确范围
@@ -189,7 +191,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 最终提交 `d36d6f8` 在 Android 16 模拟器 3/3 次于 5.515 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `28e2394` 在 Android 16 模拟器 3/3 次于 5.50 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
@@ -210,7 +212,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | AC-04 离线打卡、上线余额一致 | API 29 实际应用在服务已记账而手机丢失回执时重发同一命令。第二次断网打卡后重开，联网自动补传，两项任务合计 50 金币、40 XP。后续同步的四条账本 ID 及金额均一致。[API 29 记录](../build/acceptance-20261124/android-reconnect.json) · [API 36 记录](../build/auto_sync_device_results/walkthrough.json) | 两个 Android 模拟器版本分别连接本机服务通过 |
 | AC-05 拒绝兑换退回冻结金币 | [奖励 HTTP 报告](../build/economy_integration/results.json)及[并发退款](../build/concurrency_integration/results.json)，八次并发退款只入账一次 | 本机服务场景通过 |
 | AC-06 调账明细可追溯 | [实际界面报告](../build/wallet_details_results/walkthrough-20261106.json)记录 300 金币调账、操作者、时间和原因，重查时两条账本 ID 相同 | API 36 模拟器连接本机服务的场景通过 |
-| AC-07 PDF顺序/答案开关/预览一致 | [实际 PDF 联调](PDF_INTEGRATION.md)核对题目顺序和答案页，客户端比较预览与导出的文件字节 | Android API 36 已完成应用预览、系统打印和另存 PDF。[文件与逐页核对](../build/demo-20261127/android-print/verification.json) |
+| AC-07 PDF顺序/答案开关/预览一致 | [实际 PDF 联调](PDF_INTEGRATION.md)核对题目顺序和答案页，客户端比较预览与导出的文件字节 | `28e2394` 在 Android 16 模拟器从错题本筛选数学题，加入拼音，预览后经系统保存，文件与服务器 SHA-256 一致。[本版系统保存](../build/worksheet-picking-20261201/device/result.json) · [此前系统打印](../build/demo-20261127/android-print/verification.json) |
 | AC-08 多孩子隔离 | 两名孩子使用独立任务、余额和错题。Android 重连时停留在第二个孩子的首页，第一个孩子的离线操作仍只为本人结算一次。[界面回归](../test/child_switch_isolation_test.dart) · [设备与服务记录](../build/child-isolation-20261127/DELIVERY.md) | Android 和 iPhone 模拟器均通过。iOS 18.5 在线和断网时从小星切到小月再切回，六次界面核对通过。Android 完成任务后，iPhone 重连取得小星的 7 金币、5 XP，小月保有原来的 23 金币、11 XP。目标真机待验收。[配对作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45886513966) |
 | AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。新增的本机 Swift 回归覆盖写入去重记录时进入安静时段，以及系统受理通知期间取消或改期。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) · [本机 Swift 检查](../build/reminder-delivery-20261201/native/REPORT.md) | 此前独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
 | AC-10 清楚说明并在承诺期限内注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。另以 48 小时前签发的凭据验证 74 个 S3 对象、过期租约、分页续办及其他家庭文件。[真实注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |
