@@ -93,6 +93,13 @@ export async function similarQuestionCases({client,scalar,login,denied,check,oth
     await scalar('select public.save_review_question($1,$2,$3)',[child,{...config,kind:'question',prompt:'10+5=?'},saved.question_id]);
     const edited=await scalar('select public.review_question_editor($1)',[saved.question_id]);
     assert.equal(edited.ai_generated,true);assert.equal(edited.ai_origin.last_reviewed_version,edited.content_version);
+    await scalar('select public.save_manual_review_question($1,$2,$3,$4)', [child, {
+      kind: 'question', subject: edited.subject, prompt: edited.final_text, answers: edited.answers,
+      context: edited.pronunciation_context, knowledge_point: edited.knowledge_point ?? '',
+      explanation: edited.explanation, error_reason: edited.error_reason, error_reason_tags: edited.error_reason_tags,
+      pronunciation_confirmed: false, expected_version: edited.content_version,
+    }, randomUUID(), saved.question_id]);
+    assert.deepEqual(await scalar('select public.review_question_editor($1)', [saved.question_id]), edited);
     await scalar('select public.generate_daily_wrong_review_task($1,public.family_today($1)::date)',[child]);
     await admin();
     assert.match(await scalar('select prompt from public.task_review_items where wrong_question_id=$1 limit 1',[saved.question_id]),/^【AI生成·家长已审核】/);

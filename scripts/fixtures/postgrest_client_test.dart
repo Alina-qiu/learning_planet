@@ -303,6 +303,65 @@ void main() {
   );
 
   test(
+    'a parent resaving a corrected question keeps the next review and original reward after a lost reply',
+    () async {
+      final id = await child('错题保存与复习');
+      final transport = FaultTransport();
+      final client = await connect('parent', transport: transport);
+      final reviews = SupabaseReviewRepository(client);
+      await reviews.save(id, {
+        'kind': 'question',
+        'subject': 'math',
+        'prompt': '25 + 17 = ?',
+        'answers': ['42'],
+        'error_reason_tags': ['calculation'],
+      }, requestId: uuid.v4());
+      final question = (await reviews.questions(id)).single['id'] as String;
+      final task = (await reviews.overview(id))['task_id'] as String;
+      await reviews.transition(task, 'start');
+      final graded = await reviews.answer(
+        task,
+        question,
+        '42',
+        uuid.v4(),
+        confidence: ReviewConfidence.confident,
+      );
+      expect(graded['task']['status'], 'completed');
+      final before = await reviews.editor(question);
+      expect(before['review_step'], 1);
+      expect(before['last_answer_confidence'], 3);
+
+      final form = {
+        'kind': before['review_kind'],
+        'subject': before['subject'],
+        'prompt': before['final_text'],
+        'answers': before['answers'],
+        'context': before['pronunciation_context'] ?? '',
+        'knowledge_point': before['knowledge_point'] ?? '',
+        'explanation': before['explanation'] ?? '',
+        'error_reason': before['error_reason'] ?? '',
+        'error_reason_tags': before['error_reason_tags'],
+        'pronunciation_confirmed': false,
+        'expected_version': before['content_version'],
+      };
+      final key = uuid.v4();
+      Future<void> save() =>
+          reviews.save(id, form, questionId: question, requestId: key);
+      transport.loseManualSaveReply = true;
+      await expectLater(save(), throwsA(isA<http.ClientException>()));
+      expect(transport.lostReplies, 1);
+      await save();
+      expect(await reviews.editor(question), before);
+      final history = await reviews.task(task);
+      expect(history['task']['status'], 'completed');
+      expect(history['items'], graded['items']);
+      final wallet = await SupabaseTaskRepository(client).loadWallet(id);
+      expect(wallet.coins, 15);
+      expect(wallet.xp, 15);
+    },
+  );
+
+  test(
     'another session can change the daily preview up to first start',
     () async {
       final id = await child('双端复习清单');

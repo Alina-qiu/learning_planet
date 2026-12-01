@@ -15,6 +15,16 @@ export async function reviewMilestoneCases({client,scalar,login,denied,check,oth
   const row=id=>scalar('select public.load_review_task($1)',[id]);
   const wallet=child=>scalar('select to_jsonb(w) from public.wallets w where child_id=$1',[child]);
   const finish=id=>scalar('select to_jsonb(public.complete_task($1,$2))',[id,'milestone:'+id]);
+  const editor = id => scalar('select public.review_question_editor($1)', [id]);
+  const manual = (child, question, payload, request = randomUUID()) =>
+    scalar('select public.save_manual_review_question($1,$2,$3,$4)', [child, payload, request, question]);
+  // These are the fields ReviewQuestionEditor sends after opening a saved question.
+  const editorPayload = item => ({
+    kind: item.review_kind, subject: item.subject, prompt: item.final_text, answers: item.answers,
+    context: item.pronunciation_context, knowledge_point: item.knowledge_point ?? '',
+    explanation: item.explanation, error_reason: item.error_reason, error_reason_tags: item.error_reason_tags,
+    pronunciation_confirmed: false, expected_version: item.content_version,
+  });
   const answer=async(id,value='4')=>{
     await scalar('select public.start_task($1)',[id]);
     for(const item of (await row(id)).items) await scalar('select public.submit_review_answer($1,$2,$3,$4)',[id,item.wrong_question_id,value,randomUUID()]);
@@ -84,6 +94,56 @@ export async function reviewMilestoneCases({client,scalar,login,denied,check,oth
     assert.equal(await scalar('select mastery_status::text from public.wrong_questions where id=$1',[f.questions[0]]),'mastered');
     assert.equal(await scalar('select review_attempts from public.wrong_questions where id=$1',[f.questions[0]]),5);
   });
+  await check('opening and saving the unchanged editor retains a started review and all 1/3/7/30-day mastery history', async () => {
+    const f = await fixture();
+    const question = f.questions[0];
+    const tasks = [];
+    for (let step = 0; step <= 4; step++) {
+      const task = step === 0 ? f.task : await backlog(f, {resetDue: true});
+      tasks.push(task);
+      await scalar('select public.start_task($1)', [task]);
+      const opened = await editor(question);
+      const taskBefore = await row(task);
+      assert.equal(taskBefore.items[0].review_step_snapshot, step);
+      const request = randomUUID();
+      const payload = editorPayload(opened);
+      assert.equal(await manual(f.child, question, payload, request), question);
+      assert.deepEqual(await editor(question), opened, 'saving the unchanged form changed the review question');
+      assert.equal(await manual(f.child, question, payload, request), question);
+      assert.deepEqual(await row(task), taskBefore);
+      const result = await scalar('select public.submit_review_answer($1,$2,$3,$4,3::smallint)', [task, question, '4', randomUUID()]);
+      assert.equal(result.items[0].reward_status, [0,3,4].includes(step) ? 'eligible' : 'practice');
+      await finish(task);
+    }
+    const mastered = await editor(question);
+    assert.equal(mastered.mastery_status, 'mastered');
+    assert.equal(mastered.last_answer_confidence, 3);
+    assert.equal(mastered.review_attempts, 5);
+    const history = [];
+    for (const task of tasks) history.push(await row(task));
+    const balance = await wallet(f.child);
+    assert.equal(balance.coin_balance, 80);
+    assert.equal(balance.xp, 65);
+    assert.equal(await claims(f.child), 3);
+    const payload = editorPayload(mastered);
+    const request = randomUUID();
+    assert.equal(await manual(f.child, question, payload, request), question);
+    assert.equal(await manual(f.child, question, payload, request), question);
+    assert.equal(await manual(f.child, question, payload), question);
+    assert.deepEqual(await editor(question), mastered);
+    assert.deepEqual(await wallet(f.child), balance);
+    for (const [index, task] of tasks.entries()) assert.deepEqual(await row(task), history[index]);
+    assert.equal(await claims(f.child), 3);
+    await client.query('reset role');
+    assert.equal(await scalar('select count(*)::int from public.manual_review_save_receipts where question_id=$1', [question]), 7);
+    await auth();
+    await assert.rejects(manual(f.child, question, {...payload, explanation: 'changed'}, request), {code: '22023'});
+    await assert.rejects(manual(f.child, question, {...payload, expected_version: mastered.content_version - 1}), /错题已被修改/);
+    await login(user, 'no-pin');
+    await assert.rejects(manual(f.child, question, payload, request), {code: '42501'});
+    await auth();
+    assert.deepEqual(await editor(question), mastered);
+  });
   await check('wrong answers reset progress without paying coins or XP at any milestone',async()=>{
     for(const step of [0,3,4]) {
       const f=await fixture([step]),graded=await answer(f.task,'wrong');assert.equal(graded.items[0].reward_status,'wrong');
@@ -110,7 +170,7 @@ export async function reviewMilestoneCases({client,scalar,login,denied,check,oth
     for(const mode of ['due','version']) {
       const task=await backlog(f,{resetDue:true,step:3});
       if(mode==='due') {await client.query('reset role');await client.query("update public.wrong_questions set review_due_at=now()+interval '7 days' where id=$1",[f.questions[0]]);await auth();}
-      else {const v=await scalar('select content_version from public.wrong_questions where id=$1',[f.questions[0]]);await scalar('select public.save_review_question($1,$2,$3)',[f.child,{...config,expected_version:Number(v)},f.questions[0]]);}
+      else {const v=await scalar('select content_version from public.wrong_questions where id=$1',[f.questions[0]]);await scalar('select public.save_review_question($1,$2,$3)',[f.child,{...config,prompt:'Revised calculation',expected_version:Number(v)},f.questions[0]]);}
       const before=await scalar('select to_jsonb(w) from public.wrong_questions w where id=$1',[f.questions[0]]);
       assert.equal((await answer(task)).items[0].reward_status,'stale');assert.equal((await finish(task)).coin_reward,0);
       assert.deepEqual(await scalar('select to_jsonb(w) from public.wrong_questions w where id=$1',[f.questions[0]]),before);

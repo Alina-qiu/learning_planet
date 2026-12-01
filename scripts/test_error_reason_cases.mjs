@@ -47,6 +47,41 @@ export async function errorReasonCases({client,scalar,login,denied,check,otherUi
     await save(config,question);assert.deepEqual((await read(question)).error_reason_tags,tags);
     await save({...config,error_reason_tags:[]},question);assert.deepEqual((await read(question)).error_reason_tags,[]);
   });
+  await check('legacy and current editors compare the stored fields, including answer-only and metadata-only changes', async () => {
+    let payload = {...config, answers: ['5', 'five'], knowledge_point: '加法', difficulty: 'hard',
+      error_reason_tags: ['reading', 'calculation']};
+    const id = await save(payload);
+    const before = await read(id);
+    const legacy = {...config, answers: [' 5 ', 'five'], prompt: '  ' + config.prompt, knowledge_point: ' 加法 '};
+    await save(legacy, id);
+    await save({...payload, error_reason_tags: ['calculation','reading']}, id);
+    assert.deepEqual(await read(id), before);
+    let version = before.content_version;
+    for (const [field, value, stored] of [
+      ['subject', 'chinese', 'subject'], ['prompt', '新题干', 'final_text'],
+      ['answers', ['five', '5'], 'answers'], ['context', '新语境', 'pronunciation_context'],
+      ['knowledge_point', '', 'knowledge_point'], ['explanation', '新解析', 'explanation'],
+      ['error_reason', '新原因', 'error_reason'], ['error_reason_tags', [], 'error_reason_tags'],
+      ['difficulty', 'easy', 'difficulty'],
+    ]) {
+      payload = {...payload, [field]: value, expected_version: version};
+      await save(payload, id);
+      const changed = await read(id);
+      assert.equal(changed.content_version, ++version, field);
+      assert.deepEqual(changed[stored], field === 'knowledge_point' ? null : value);
+      await save({...payload, expected_version: version}, id);
+      assert.deepEqual(await read(id), changed);
+    }
+    const pinyin = {...payload, kind: 'pinyin', prompt: '重', answers: ['chóng'],
+      context: '重复', pronunciation_confirmed: true, expected_version: version};
+    await save(pinyin, id);
+    const converted = await read(id);
+    assert.equal(converted.content_version, version + 1);
+    const confirmed = {...pinyin, expected_version: converted.content_version};
+    await save(confirmed, id);
+    await assert.rejects(save({...confirmed, pronunciation_confirmed: false}, id), /确认标准读音/);
+    assert.deepEqual(await read(id), converted);
+  });
   await check('invalid labels and stale edits roll back atomically; PIN and family boundaries remain required',async()=>{
     const before=await read(question),count=await scalar('select count(*)::int from public.wrong_questions where child_id=$1',[child]);
     for(const invalid of [null,'reading',{},[null],[true],['method'],['memory','memory'],[...tags,'other']]) {
@@ -69,6 +104,17 @@ export async function errorReasonCases({client,scalar,login,denied,check,otherUi
     const ocrQuestion=await save(ocrConfig);
     assert.equal(await save({...ocrConfig,error_reason_tags:['memory']}),ocrQuestion);
     assert.deepEqual((await read(ocrQuestion)).error_reason_tags,['handwriting']);
+    const opened = await read(ocrQuestion);
+    const linkedDraft = () => scalar('select to_jsonb(d) from public.question_ocr_drafts d where id=$1', [draftId]);
+    const original = await linkedDraft();
+    await scalar('select public.save_manual_review_question($1,$2,$3,$4)', [child, {
+      ...config, expected_version: opened.content_version, error_reason_tags: opened.error_reason_tags,
+    }, randomUUID(), ocrQuestion]);
+    assert.deepEqual(await read(ocrQuestion), opened);
+    assert.deepEqual(await linkedDraft(), original);
+    assert.equal(original.question_id, ocrQuestion);
+    assert.equal(original.original_path, draft.original_path);
+    assert.equal(original.processed_path, draft.processed_path);
     await client.query('reset role');
     const exported=(await scalar('select public.child_export_source($1)',[child])).find(section=>section.name==='wrong_questions');
     assert.ok(exported.columns.includes('error_reason_tags'));
