@@ -1,7 +1,11 @@
+#if LP_PUSH_RECEIPT_HOST
+import Foundation
+#else
 import Flutter
 import UIKit
 import UserNotifications
 import Darwin
+#endif
 import CoreFoundation
 
 // Native-only background delivery: never opens Flutter's account database or
@@ -21,6 +25,8 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
   private let pendingTokens = PushTokenRequests()
   private var clockSample: PushDeliveryPolicy.ClockSample?
   private var pendingAdds = 0
+  private var taskOperations: [(@escaping () -> Void) -> Void] = []
+  private var runningTaskOperation = false
   private var disabledCallbacks: [(Int64, FlutterResult)] = []
   private var revision: Int64 { (store.object(forKey: revisionKey) as? NSNumber)?.int64Value ?? 0 }
 
@@ -51,6 +57,9 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
   }
 
   private func clock() -> (wall: Int64, elapsed: Int64, boot: String) {
+    #if LP_PUSH_RECEIPT_HOST
+    return PushReceiptTestClock.read()
+    #else
     var base = mach_timebase_info_data_t()
     mach_timebase_info(&base)
     let elapsed = Int64(Double(mach_continuous_time()) * Double(base.numer) / Double(base.denom) / 1_000_000)
@@ -59,6 +68,7 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
     var size = MemoryLayout<timeval>.size
     let success = sysctl(&mib, 2, &value, &size, nil, 0) == 0
     return (Int64(Date().timeIntervalSince1970 * 1000), elapsed, success ? "\(value.tv_sec):\(value.tv_usec)" : "")
+    #endif
   }
   private func cancelVisible() {
     let center = UNUserNotificationCenter.current()
@@ -86,13 +96,23 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
     case "plan" where taskReminders:
       let input = call.arguments as? [String: Any] ?? [:]
       guard number(input, "revision") == revision else { result(false); return }
-      guard let plan = PushDeliveryPolicy.plan(input["slots"]) else {
-        store.removeObject(forKey: planKey)
-        if store.synchronize() { result(false) } else { error(result) }
-        return
-      }
+      let old = taskPlan
+      let plan = PushDeliveryPolicy.plan(input["slots"])
       store.set(plan, forKey: planKey)
-      if store.synchronize() { result(true) } else { store.removeObject(forKey: planKey); error(result) }
+      let saved = store.synchronize()
+      if !saved { store.removeObject(forKey: planKey) }
+      let current = saved ? plan ?? [:] : [:]
+      let changed = Set(old.keys.filter { old[$0] != current[$0] })
+      let expected = revision
+      // Publish the new gate immediately. A previously submitted add can still
+      // complete later, so confirm retirement before acknowledging the plan.
+      withTaskNotificationCenter { done in
+        self.removeChangedTaskNotifications(changed, revision: expected) {
+          if saved { result(plan != nil && self.revision == expected && self.taskPlan == current) }
+          else { self.error(result) }
+          done()
+        }
+      }
     case "token": token(call.arguments as? [String: Any] ?? [:], result)
     default: result(FlutterMethodNotImplemented)
     }
@@ -168,7 +188,51 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
   }
   private func allowed(_ data: [String: String], _ row: [String: Any], allowSeen: Bool = false) -> Bool {
     PushDeliveryPolicy.allows(data, gate: row, clock: clock(), task: taskReminders,
-      plan: store.dictionary(forKey: planKey) as? [String: [String: String]] ?? [:], allowSeen: allowSeen)
+      plan: taskPlan, allowSeen: allowSeen)
+  }
+  private var taskPlan: [String: [String: String]] {
+    store.dictionary(forKey: planKey) as? [String: [String: String]] ?? [:]
+  }
+
+  // Task notifications share one system identifier. Serialize adds and
+  // inspection/removal so cleanup cannot erase a newer, valid notification.
+  private func withTaskNotificationCenter(_ operation: @escaping (@escaping () -> Void) -> Void) {
+    taskOperations.append(operation)
+    if !runningTaskOperation { runNextTaskOperation() }
+  }
+  private func runNextTaskOperation() {
+    guard !taskOperations.isEmpty else { runningTaskOperation = false; return }
+    runningTaskOperation = true
+    let operation = taskOperations.removeFirst()
+    operation { self.runNextTaskOperation() }
+  }
+  private func removeChangedTaskNotifications(_ changed: Set<String>, revision expected: Int64,
+    completion: @escaping () -> Void) {
+    guard !changed.isEmpty, expected == revision else { completion(); return }
+    let center = UNUserNotificationCenter.current()
+    func obsolete(_ request: UNNotificationRequest) -> Bool {
+      guard self.revision == expected, request.identifier == "task-remote-v1",
+        let data = request.content.userInfo["task_push"] as? [String: String],
+        let slot = data["scheduled_ms"], changed.contains(slot),
+        let requestRevision = request.content.userInfo["revision"] as? NSNumber,
+        requestRevision.int64Value == expected else { return false }
+      guard let row = self.store.dictionary(forKey: self.key) else { return true }
+      return !self.allowed(data, row, allowSeen: true)
+    }
+    center.getPendingNotificationRequests { pending in
+      DispatchQueue.main.async {
+        let ids = pending.filter(obsolete).map(\.identifier)
+        if !ids.isEmpty { center.removePendingNotificationRequests(withIdentifiers: ids) }
+        // A pending request may have moved to delivered during inspection.
+        center.getDeliveredNotifications { delivered in
+          DispatchQueue.main.async {
+            let ids = delivered.map(\.request).filter(obsolete).map(\.identifier)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+            completion()
+          }
+        }
+      }
+    }
   }
   func canPresent(_ content: UNNotificationContent) -> Bool {
     guard taskReminders, let data = content.userInfo["task_push"] as? [String: String],
@@ -189,6 +253,15 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
     }
     guard data.values.reduce(0, { $0 + $1.utf8.count }) <= 4096 else { completion(.noData); return }
     let copied = data
+    if taskReminders {
+      DispatchQueue.main.async {
+        self.withTaskNotificationCenter { done in
+          self.deliver(copied) { outcome in completion(outcome); done() }
+        }
+      }
+    } else { deliver(copied, completion: completion) }
+  }
+  private func deliver(_ copied: [String: String], completion: @escaping (UIBackgroundFetchResult) -> Void) {
     UNUserNotificationCenter.current().getNotificationSettings { settings in
       DispatchQueue.main.async {
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
@@ -203,6 +276,8 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
         content.sound = .default
         if self.taskReminders { content.userInfo = ["task_push": copied, "revision": expected] }
         let request = UNNotificationRequest(identifier: self.taskReminders ? "task-remote-v1" : "parent-remote-v1-\(copied["kind"]!)", content: content, trigger: nil)
+        // The durable deduplication write can cross a quiet or expiry boundary.
+        guard self.allowed(copied, row, allowSeen: true) else { completion(.noData); return }
         self.pendingAdds += 1
         UNUserNotificationCenter.current().add(request) { failure in
           DispatchQueue.main.async {
@@ -213,7 +288,13 @@ final class ParentPush: NSObject, FlutterApplicationLifeCycleDelegate {
               let callbacks = self.disabledCallbacks; self.disabledCallbacks.removeAll()
               callbacks.forEach { $0.1($0.0) }
             }
-            completion(failure == nil ? .newData : .failed)
+            guard failure == nil else { completion(.failed); return }
+            if self.taskReminders, expected == self.revision, let slot = copied["scheduled_ms"],
+              self.store.dictionary(forKey: self.key).map({ self.allowed(copied, $0, allowSeen: true) }) != true {
+              // The OS may have taken time to accept the add. Withdraw this
+              // slot if it is still present and has ceased to be eligible.
+              self.removeChangedTaskNotifications([slot], revision: expected) { completion(.noData) }
+            } else { completion(expected == self.revision ? .newData : .noData) }
           }
         }
       }

@@ -302,6 +302,9 @@ jobs:
           mkdir -p build/ios-push-policy
           xcrun swiftc ios/Runner/PushDeliveryPolicy.swift scripts/fixtures/push_delivery_policy.swift -o build/ios-push-policy/checks
           build/ios-push-policy/checks
+          xcrun swiftc -D LP_PUSH_RECEIPT_HOST ios/Runner/{PushDeliveryPolicy,ParentPush}.swift \
+            scripts/fixtures/push_receipt_{services,handler}.swift -o build/ios-push-policy/receipts
+          build/ios-push-policy/receipts
       - name: Check native diagnostic journal
         run: |
           mkdir -p build/ios-diagnostic-journal
