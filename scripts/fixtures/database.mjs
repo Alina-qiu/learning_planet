@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
-import {initializingTrialDatabase} from './local_trial.mjs';
+import {initializingTrialDatabase, readPendingTrialMarker} from './local_trial.mjs';
 
 const sqlHash = text => createHash('sha256').update(text).digest('hex');
 
@@ -45,10 +45,14 @@ async function trialCluster(path, compatibility, requireExisting) {
       await rename(pending, marker);
     }};
   }
-  if (!files.includes('learning-planet-cluster.json') || !(await lstat(marker)).isFile()) {
+  const published = files.includes('learning-planet-cluster.json');
+  let contents;
+  if (published && (await lstat(marker)).isFile()) contents = await readFile(marker, 'utf8');
+  if (!published && !requireExisting) contents = await readPendingTrialMarker(directory);
+  if (!contents || contents === initializingTrialDatabase) {
     throw new Error('Unrecognized or incomplete trial database; existing files were preserved');
   }
-  const record = JSON.parse(await readFile(marker, 'utf8'));
+  const record = JSON.parse(contents);
   if (typeof record?.systemIdentifier !== 'string' || !/^\d+$/.test(record.systemIdentifier) || Object.keys(compatibility).some(key => record[key] !== compatibility[key])) {
     throw new Error('Incompatible trial database; existing files were preserved');
   }
@@ -63,7 +67,17 @@ async function trialCluster(path, compatibility, requireExisting) {
     catch (error) { if (error.code !== 'ESRCH') throw error; }
     // PostgreSQL itself validates stale PID files and performs WAL crash recovery on startup.
   }
-  return {directory, reused: true, systemIdentifier: record.systemIdentifier};
+  const trial = {directory, reused: true, systemIdentifier: record.systemIdentifier};
+  if (!published) {
+    trial.finish = async () => {
+      if ((await readdir(directory)).includes('learning-planet-cluster.json') ||
+          !(await lstat(pending)).isFile() || await readFile(pending, 'utf8') !== contents) {
+        throw new Error('Trial marker changed during recovery; existing files were preserved');
+      }
+      await rename(pending, marker);
+    };
+  }
+  return trial;
 }
 
 export async function startTestDatabase({port, users = [], onMigration = () => {}, bootstrapAuth, bootstrapStorage,
@@ -299,7 +313,6 @@ export async function startTestDatabase({port, users = [], onMigration = () => {
       await bootstrapAuth?.({client, port, directory, restored: true});
       await bootstrapStorage?.({client, port, directory, restored: true});
     }
-    if (trial && !trial.reused) await trial.finish(systemIdentifier);
     const result = {...base, migrationCount: migrations.length};
     if (trial) {
       result.restored = trial.reused;
@@ -308,6 +321,8 @@ export async function startTestDatabase({port, users = [], onMigration = () => {
         from pg_roles where rolname='http_authenticator'`)).rows[0];
       if (role && !role.valid) throw new Error('Unexpected trial PostgREST role permissions');
       result.httpRoleExists = Boolean(role);
+      // Publish only after this live cluster, its migration history and the service roles have been checked.
+      await trial.finish?.(systemIdentifier);
     }
     return result;
   } catch (error) {

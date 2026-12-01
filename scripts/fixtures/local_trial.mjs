@@ -24,9 +24,9 @@ async function statIfPresent(path) {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-// The caller holds the loopback service port and has verified an unpublished profile.
-async function preserveInterruptedDatabase(trialRoot) {
-  const root = await realpath(trialRoot), database = join(root, 'database');
+// Read only recognized first-start files. A full identity in the pending file
+// means PostgreSQL finished bootstrapping but the final rename did not finish.
+export async function readPendingTrialMarker(database) {
   const directory = await statIfPresent(database);
   if (!directory) return;
   if (!directory.isDirectory()) throw new Error('Invalid local trial database directory');
@@ -37,8 +37,18 @@ async function preserveInterruptedDatabase(trialRoot) {
   const expectedFile = new Set([pending, 'postgres.log', 'initdb-password']);
   const recognized = entries.every(entry => entry.name === 'data' ? entry.isDirectory() :
     entry.isFile() && expectedFile.has(entry.name));
-  if (!recognized || await readFile(join(database, pending), 'utf8') !== initializingTrialDatabase) {
-    throw new Error('Unrecognized first trial initialization. Its files were preserved.');
+  const unrecognized = () => new Error('Unrecognized first trial initialization. Its files were preserved.');
+  if (!recognized) throw unrecognized();
+  const contents = await readFile(join(database, pending), 'utf8');
+  if (contents !== initializingTrialDatabase) {
+    let record;
+    try { record = JSON.parse(contents); } catch { throw unrecognized(); }
+    const fields = ['format', 'major', 'engine', 'platform', 'arch', 'auth', 'storage', 'systemIdentifier'];
+    if (record?.format !== 1 || typeof record.systemIdentifier !== 'string' ||
+        !/^\d+$/.test(record.systemIdentifier) || Object.keys(record).length !== fields.length ||
+        !fields.every(field => Object.hasOwn(record, field))) {
+      throw unrecognized();
+    }
   }
   const data = join(database, 'data');
   if (await statIfPresent(join(data, 'postmaster.pid'))) {
@@ -52,6 +62,13 @@ async function preserveInterruptedDatabase(trialRoot) {
       throw new Error('Unrecognized unfinished PostgreSQL data. Its files were preserved.');
     }
   }
+  return contents;
+}
+
+// The caller holds the loopback service port and has verified an unpublished profile.
+async function preserveInterruptedDatabase(trialRoot) {
+  const root = await realpath(trialRoot), database = join(root, 'database');
+  if (await readPendingTrialMarker(database) !== initializingTrialDatabase) return;
   const archive = join(root, 'database-interrupted-' + randomUUID());
   await rename(database, archive);
   console.log('Previous first trial initialization retained in ' + basename(archive));

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {access, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -279,6 +279,70 @@ test('retry preserves unfamiliar files, process locks and previously published f
   assert.equal((await open(true)).requireExisting, true);
   assert.deepEqual((await readdir(trial)).sort(), ['database', 'profile.json']);
   assert.equal(await readFile(marker, 'utf8'), initializingTrialDatabase);
+});
+
+test('a completed but unpublished first database reopens its original cluster and verifies its pending identity', async t => {
+  const build = join(await realpath(process.cwd()), 'build');
+  await mkdir(build, {recursive: true});
+  const scratch = await mkdtemp(join(build, 'trial-marker-'));
+  const root = join(scratch, 'trial'), config = join(scratch, 'config');
+  await mkdir(config);
+  const open = () => openLocalTrial(root, config, true);
+  const start = async trial => startTestDatabase({
+    port: await freePort(), persistentDirectory: trial.database, requireExisting: trial.requireExisting,
+  });
+  const first = await open();
+  const marker = join(first.database, 'learning-planet-cluster.json');
+  const pending = join(first.database, 'initializing-cluster');
+  let db;
+  async function stop() {
+    if (!db) return;
+    await db.client.end();
+    await db.postgres.stop();
+    db = undefined;
+  }
+  t.after(async () => {
+    await stop();
+    await rm(scratch, {recursive: true, force: true});
+  });
+  db = await start(first);
+  await db.client.query("insert into auth.users values ('30303030-0000-4000-8000-000000000003','marker@example.test')");
+  await stop();
+
+  // Recreate the precise state after writing the identity and before its final rename.
+  const original = await readFile(marker, 'utf8'), record = JSON.parse(original);
+  await rename(marker, pending);
+  assert.deepEqual((await open()).credentials, first.credentials);
+  const lock = join(first.database, 'data', 'postmaster.pid');
+  await writeFile(lock, 'unknown owner');
+  await assert.rejects(open(), /process lock/);
+  await unlink(lock);
+  await writeFile(pending, JSON.stringify({...record, extra: 'unknown'}));
+  await assert.rejects(open(), /Unrecognized/);
+  await writeFile(pending, JSON.stringify({...record, engine: 'different'}));
+  await assert.rejects(start(await open()), /Incompatible/);
+  const wrongIdentity = (BigInt(record.systemIdentifier) + 1n).toString();
+  await writeFile(pending, JSON.stringify({...record, systemIdentifier: wrongIdentity}));
+  await assert.rejects(start(await open()), /identity mismatch/);
+  await assert.rejects(access(marker), {code: 'ENOENT'});
+
+  await writeFile(pending, original);
+  const retry = await open();
+  db = await start(retry);
+  assert.equal(db.restored, true);
+  assert.equal((await db.client.query('select email from auth.users')).rows[0].email, 'marker@example.test');
+  assert.equal(await readFile(marker, 'utf8'), original);
+  await assert.rejects(access(pending), {code: 'ENOENT'});
+  assert.deepEqual((await readdir(root)).sort(), ['database', 'profile.json']);
+  await retry.markReady();
+  await stop();
+
+  // A published family missing its marker must not adopt a replacement.
+  await rename(marker, pending);
+  const published = await open();
+  assert.equal(published.requireExisting, true);
+  await assert.rejects(start(published), /Unrecognized or incomplete/);
+  assert.equal(await readFile(pending, 'utf8'), original);
 });
 
 async function withProbe(handler, check) {
