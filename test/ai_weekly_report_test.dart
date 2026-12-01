@@ -17,7 +17,7 @@ import 'package:learning_planet/features/reports/data/ai_weekly_report_repositor
 import 'package:learning_planet/features/reports/data/report_repository.dart';
 import 'package:learning_planet/features/reports/presentation/ai_weekly_report_screen.dart';
 import 'package:learning_planet/features/reports/presentation/learning_report_screen.dart';
-import 'ai_analysis_test.dart' show FakeAi;
+import 'ai_analysis_test.dart' show FakeAi, analysisEntryOverrides;
 import 'learning_report_test.dart' show FakeReports;
 
 Map<String, dynamic> weeklyInput() => {
@@ -131,10 +131,14 @@ void main() {
     WeeklyReports reports, {
     Widget home = weeklyScreen,
     double scale = 1,
+    DateTime Function()? now,
+    String? homeChild,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...analysisEntryOverrides(includeAccount: false, now: now),
+          selectedChildIdProvider.overrideWith((ref) => homeChild),
           aiRepositoryProvider.overrideWithValue(ai),
           aiWeeklyReportRepositoryProvider.overrideWithValue(reports),
           reportRepositoryProvider.overrideWithValue(FakeReports()),
@@ -216,6 +220,28 @@ void main() {
     },
   );
   testWidgets(
+    'a concurrent weekly draft for the same dates with different counts requires fresh consent',
+    (tester) async {
+      final ai = WeeklyAi();
+      await mount(tester, ai, WeeklyReports());
+      await tap(tester, '同意发送以上汇总数据，生成本次周报');
+      final other = weeklyInput();
+      other['snapshot']['tasks']['expected'] = 5;
+      await ai.prepare('family', 'child', other);
+      await tap(tester, '生成本次 AI 周报');
+      expect(ai.submits, 0);
+      await tap(tester, '核对原请求');
+      await tap(tester, '查看本次发送的汇总数据');
+      expect(find.textContaining('完成 1 / 5 项'), findsOneWidget);
+      await reveal(tester, find.text('同意发送以上汇总数据，生成本次周报'));
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        false,
+      );
+      expect(ai.submits, 0);
+    },
+  );
+  testWidgets(
     'each conclusion has explicit feedback and a lost feedback receipt never regenerates the report',
     (tester) async {
       final ai = WeeklyAi();
@@ -254,6 +280,57 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('和孩子一起安排一小段复习。'), findsNothing);
+    },
+  );
+  testWidgets(
+    'an exact PIN deadline during weekly inspection prevents model submission',
+    (tester) async {
+      var now = DateTime.utc(2026);
+      final ai = WeeklyAi();
+      final container = await mount(
+        tester,
+        ai,
+        WeeklyReports(),
+        now: () => now,
+      );
+      await tap(tester, '同意发送以上汇总数据，生成本次周报');
+      final generate = find.text('生成本次 AI 周报');
+      await reveal(tester, generate);
+      ai.inspectionHold = Completer<void>();
+      await tester.tap(generate);
+      await tester.pump();
+      expect(ai.draft, isNotNull);
+      now = container.read(parentAuthorizedUntilProvider)!;
+      ai.inspectionHold!.complete();
+      await tester.pumpAndSettle();
+      expect(ai.submits, 0);
+      expect(find.text('查看本次发送的汇总数据'), findsNothing);
+    },
+  );
+  testWidgets(
+    'family overview can review a sibling’s weekly report but a home switch during inspection cannot open old evidence',
+    (tester) async {
+      final ai = WeeklyAi();
+      await ready(ai);
+      final container = await mount(
+        tester,
+        ai,
+        WeeklyReports(),
+        homeChild: 'sibling',
+      );
+      final evidence = find.byKey(const ValueKey('evidence:recommendation'));
+      await reveal(tester, evidence);
+      ai.inspectionHold = Completer<void>();
+      await tester.tap(evidence);
+      await tester.pump();
+      container.read(selectedChildIdProvider.notifier).state = 'child';
+      await tester.pump();
+      container.read(selectedChildIdProvider.notifier).state = 'sibling';
+      ai.inspectionHold!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('这条结论的数据依据'), findsNothing);
+      expect(find.text('查看本次发送的汇总数据'), findsNothing);
+      expect(ai.submits, 0);
     },
   );
   testWidgets(
@@ -388,7 +465,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('到期未掌握题 1 道'), findsOneWidget);
       ai.draft = null;
-      child.value = 'second-child';
+      child.value = 'sibling';
       await tester.pumpAndSettle();
       expect(find.textContaining('到期未掌握题 1 道'), findsNothing);
       await tester.pageBack();

@@ -13,8 +13,9 @@ import 'package:learning_planet/features/ai/data/ai_repository.dart';
 import 'package:learning_planet/features/ai/data/similar_question_repository.dart';
 import 'package:learning_planet/features/ai/presentation/similar_questions_screen.dart';
 import 'package:learning_planet/features/ai/presentation/ai_analysis_screen.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
-import 'ai_analysis_test.dart' show FakeAi;
+import 'ai_analysis_test.dart' show FakeAi, analysisEntryOverrides;
 
 const sourceInput = {
   'kind': 'similar',
@@ -43,6 +44,13 @@ Map<String, dynamic> generated({List<String> flags = const []}) => {
 };
 
 class SimilarAi extends FakeAi {
+  int pendingReads = 0;
+  @override
+  Future<Map<String, dynamic>?> pending(String id) async {
+    pendingReads++;
+    return super.pending(id);
+  }
+
   @override
   Future<Map<String, dynamic>> resolve(
     String child,
@@ -74,12 +82,16 @@ class SimilarRepo implements SimilarQuestionRepository {
   final SimilarAi ai;
   int saves = 0, prepares = 0, checks = 0, feedbacks = 0;
   bool loseSave = false;
+  String sourceFamily = 'family';
+  String? returnedSource, returnedChild;
+  Object? inspectError;
+  Completer<void>? inspectHold;
   String state = 'unknown', checkState = 'passed';
   @override
   Future<Map<String, dynamic>> context(String child, String source) async => {
-    'child_id': child,
-    'family_id': 'family',
-    'input': sourceInput,
+    'child_id': returnedChild ?? child,
+    'family_id': sourceFamily,
+    'input': {...sourceInput, 'source_question_id': returnedSource ?? source},
   };
   @override
   Future<List<Map<String, dynamic>>> search(
@@ -139,11 +151,16 @@ class SimilarRepo implements SimilarQuestionRepository {
   }
 
   @override
-  Future<Map<String, dynamic>> inspect(String child, String request) async => {
-    'request_id': request,
-    'status': state,
-    if (state == 'saved') 'question_id': 'saved-question',
-  };
+  Future<Map<String, dynamic>> inspect(String child, String request) async {
+    await inspectHold?.future;
+    if (inspectError case final error?) throw error;
+    return {
+      'request_id': request,
+      'status': state,
+      if (state == 'saved') 'question_id': 'saved-question',
+    };
+  }
+
   @override
   Future<void> feedback(String child, String request, String reason) async {
     feedbacks++;
@@ -151,6 +168,7 @@ class SimilarRepo implements SimilarQuestionRepository {
 }
 
 final authorization = StateProvider<String?>((ref) => 'family');
+final account = StateProvider<String?>((ref) => 'parent');
 const screen = SimilarQuestionsScreen(
   familyId: 'family',
   childId: 'child',
@@ -165,10 +183,13 @@ void main() {
     SimilarRepo repo, {
     Widget home = screen,
     double scale = 1,
+    DateTime Function()? now,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...analysisEntryOverrides(includeAccount: false, now: now),
+          authAccountIdProvider.overrideWith((ref) => ref.watch(account)),
           aiRepositoryProvider.overrideWithValue(ai),
           similarQuestionRepositoryProvider.overrideWithValue(repo),
           activeParentFamilyProvider.overrideWith(
@@ -216,6 +237,212 @@ void main() {
     ai.result = generated();
   }
 
+  testWidgets(
+    'an inspection error preserves answers for retry but server denial closes the review',
+    (tester) async {
+      final ai = SimilarAi();
+      await ready(ai);
+      final repo = SimilarRepo(ai);
+      await mount(tester, ai, repo);
+      await tap(tester, '显示答案与解析，开始审核');
+      repo.inspectError = TimeoutException('inspection');
+      await tap(tester, '核对原请求');
+      await reveal(tester, '标准答案：15');
+      repo.inspectError = const PostgrestException(
+        code: '42501',
+        message: 'Parent authorization required or expired',
+      );
+      await tap(tester, '核对原请求');
+      expect(find.text('家长授权已到期，请返回首页重新验证 PIN'), findsOneWidget);
+      expect(find.text('核对原请求'), findsNothing);
+      expect(find.textContaining('题库候选题'), findsNothing);
+      expect(find.text('标准答案：15'), findsNothing);
+      expect(repo.saves, 0);
+      expect(ai.submits, 0);
+    },
+  );
+  for (final mismatch in ['family', 'child', 'source']) {
+    testWidgets(
+      'a mismatched source $mismatch is rejected before reading or inspecting a local draft',
+      (tester) async {
+        final ai = SimilarAi();
+        await ready(ai);
+        final repo = SimilarRepo(ai);
+        if (mismatch == 'family') repo.sourceFamily = 'other';
+        if (mismatch == 'child') repo.returnedChild = 'other';
+        if (mismatch == 'source') repo.returnedSource = 'other';
+        await mount(tester, ai, repo);
+        expect(ai.pendingReads, 0);
+        expect(ai.operations, isEmpty);
+        expect(ai.ends, 0);
+        expect(find.text('核对原请求'), findsNothing);
+        expect(find.text('家长授权已到期，请返回首页重新验证 PIN'), findsOneWidget);
+      },
+    );
+  }
+  testWidgets('a draft for another family is never inspected or dismissed', (
+    tester,
+  ) async {
+    final ai = SimilarAi();
+    await ready(ai);
+    ai.draft!['family_id'] = 'other';
+    ai.draft!['generation'] = 1;
+    await mount(tester, ai, SimilarRepo(ai));
+    expect(ai.ends, 0);
+    expect(ai.operations, isEmpty);
+    expect(find.text('家长授权已到期，请返回首页重新验证 PIN'), findsOneWidget);
+  });
+  testWidgets(
+    'a privacy generation change clears reviewed answers even if dismissing the old request fails',
+    (tester) async {
+      final ai = SimilarAi();
+      await ready(ai);
+      final repo = SimilarRepo(ai);
+      await mount(tester, ai, repo);
+      await tap(tester, '显示答案与解析，开始审核');
+      await reveal(tester, '标准答案：15');
+      await tap(tester, 'AI 与隐私设置');
+      ai.draft!['generation'] = -1;
+      ai.failEnd = true;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('核对原请求'), findsNothing);
+      expect(find.text('复算并确认采纳'), findsNothing);
+      expect(find.text('重新加载相似题'), findsOneWidget);
+      ai.failEnd = false;
+      await tap(tester, '重新加载相似题');
+      await reveal(tester, '生成本次练习');
+      expect(ai.ends, 1);
+      expect(ai.submits, 0);
+      expect(repo.saves, 0);
+    },
+  );
+  testWidgets(
+    'returning to the original selected child cannot revive an open candidate answer',
+    (tester) async {
+      final ai = SimilarAi();
+      final container = await mount(tester, ai, SimilarRepo(ai));
+      await tap(tester, '【AI生成·家长已审核】题库候选题');
+      await tester.tap(find.text('显示答案与解析'));
+      await tester.pumpAndSettle();
+      expect(find.text('标准答案：候选答案'), findsOneWidget);
+      container.read(selectedChildIdProvider.notifier).state = 'sibling';
+      await tester.pump();
+      container.read(selectedChildIdProvider.notifier).state = null;
+      await tester.pumpAndSettle();
+      expect(find.text('标准答案：候选答案'), findsNothing);
+      expect(find.text('家长授权已到期，请返回后重新验证'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('家长授权已到期，请返回首页重新验证 PIN'), findsOneWidget);
+    },
+  );
+  testWidgets('reauthorization does not revive an adoption confirmation', (
+    tester,
+  ) async {
+    final ai = SimilarAi();
+    await ready(ai);
+    final repo = SimilarRepo(ai);
+    final container = await mount(tester, ai, repo);
+    await tap(tester, '显示答案与解析，开始审核');
+    await tap(tester, '复算并确认采纳');
+    expect(find.text('我已逐项核对，确认保存'), findsOneWidget);
+    container.read(parentAuthorizationRevisionProvider.notifier).state++;
+    await tester.pumpAndSettle();
+    expect(find.text('我已逐项核对，确认保存'), findsNothing);
+    expect(repo.prepares, 0);
+    expect(repo.saves, 0);
+  });
+  testWidgets('replacing the source question closes its nested candidate', (
+    tester,
+  ) async {
+    final source = ValueNotifier('source');
+    addTearDown(source.dispose);
+    final ai = SimilarAi();
+    await mount(
+      tester,
+      ai,
+      SimilarRepo(ai),
+      home: ValueListenableBuilder<String>(
+        valueListenable: source,
+        builder: (_, id, _) => SimilarQuestionsScreen(
+          familyId: 'family',
+          childId: 'child',
+          sourceId: id,
+        ),
+      ),
+    );
+    await tap(tester, '【AI生成·家长已审核】题库候选题');
+    await tester.tap(find.text('显示答案与解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('标准答案：候选答案'), findsOneWidget);
+    source.value = 'second-source';
+    await tester.pumpAndSettle();
+    expect(find.text('标准答案：候选答案'), findsNothing);
+    expect(find.text('家长授权已到期，请返回后重新验证'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('查找题库'), findsOneWidget);
+  });
+  for (final change in ['account', 'deadline']) {
+    testWidgets(
+      'an interrupted $change cannot continue an in-flight adoption inspection',
+      (tester) async {
+        final ai = SimilarAi();
+        await ready(ai);
+        ai.draft!['approval'] = generated()['structured_output'];
+        final repo = SimilarRepo(ai);
+        var clock = DateTime.utc(2026);
+        final container = await mount(tester, ai, repo, now: () => clock);
+        await reveal(tester, '核对并继续原保存请求');
+        repo.inspectHold = Completer<void>();
+        await tester.tap(find.text('核对并继续原保存请求'));
+        await tester.pump();
+        if (change == 'account') {
+          container.read(account.notifier).state = 'second-parent';
+          await tester.pump();
+          container.read(account.notifier).state = 'parent';
+        } else {
+          clock = container.read(parentAuthorizedUntilProvider)!;
+        }
+        repo.inspectHold!.complete();
+        await tester.pumpAndSettle();
+        expect(repo.saves, 0);
+        expect(find.text('家长授权已到期，请返回首页重新验证 PIN'), findsOneWidget);
+      },
+    );
+  }
+  testWidgets(
+    'a new consent cannot submit a newly discovered request with a different practice target',
+    (tester) async {
+      final ai = SimilarAi();
+      await mount(tester, ai, SimilarRepo(ai));
+      await tap(tester, '已去除隐私信息，同意发送以上内容生成本次练习');
+      // Another entry stored this child’s pending request after the initial load.
+      await ai.prepare('family', 'child', {
+        ...sourceInput,
+        'difficulty': 'hard',
+        'knowledge_point': '连加',
+      });
+      await tap(tester, '生成本次练习');
+      expect(ai.submits, 0);
+      expect(ai.ends, 0);
+      await reveal(tester, '生成本次练习');
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '生成本次练习'))
+            .onPressed,
+        isNull,
+      );
+      expect(find.textContaining('连加'), findsOneWidget);
+      expect(find.textContaining('较难'), findsOneWidget);
+      await tap(tester, '已去除隐私信息，同意发送以上内容生成本次练习');
+      await tap(tester, '生成本次练习');
+      expect(ai.submits, 1);
+      expect(ai.draft!['input']['knowledge_point'], '连加');
+      expect(ai.draft!['input']['difficulty'], 'hard');
+    },
+  );
   testWidgets(
     'generation needs explicit consent and unknown response restores the same request without paying twice',
     (tester) async {
@@ -309,6 +536,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('9+6=?'), findsNothing);
       expect(find.text('家长授权已到期，请返回后重新验证'), findsOneWidget);
+      container.read(authorization.notifier).state = 'family';
+      await tester.pumpAndSettle();
+      expect(find.text('9+6=?'), findsNothing);
       expect(repo.saves, 0);
     },
   );

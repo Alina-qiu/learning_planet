@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../auth_family/application/family_providers.dart';
+import 'package:freezed_annotation/freezed_annotation.dart'
+    show DeepCollectionEquality;
 import '../../wrong_questions/data/review_repository.dart';
 import '../../wrong_questions/data/question_catalog.dart';
+import '../../wrong_questions/presentation/question_presentation.dart'
+    show questionSubjectLabel;
 import '../../wrong_questions/presentation/review_question_editor.dart';
+import '../application/ai_review_access.dart';
 import '../data/ai_repository.dart';
 import '../data/similar_question_repository.dart';
 import 'ai_analysis_screen.dart' show aiDifficultyLabels;
 import 'ai_settings_screen.dart';
 
-class SimilarQuestionsScreen extends ConsumerStatefulWidget {
+class SimilarQuestionsScreen extends StatelessWidget {
   const SimilarQuestionsScreen({
     required this.familyId,
     required this.childId,
@@ -18,12 +22,28 @@ class SimilarQuestionsScreen extends ConsumerStatefulWidget {
   });
   final String familyId, childId, sourceId;
   @override
-  ConsumerState<SimilarQuestionsScreen> createState() =>
+  Widget build(BuildContext context) => _SimilarQuestions(
+    key: ValueKey((familyId, childId, sourceId)),
+    familyId: familyId,
+    childId: childId,
+    sourceId: sourceId,
+  );
+}
+
+class _SimilarQuestions extends ConsumerStatefulWidget {
+  const _SimilarQuestions({
+    required this.familyId,
+    required this.childId,
+    required this.sourceId,
+    super.key,
+  });
+  final String familyId, childId, sourceId;
+  @override
+  ConsumerState<_SimilarQuestions> createState() =>
       _SimilarQuestionsScreenState();
 }
 
-class _SimilarQuestionsScreenState
-    extends ConsumerState<SimilarQuestionsScreen> {
+class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
   final _query = TextEditingController(), _knowledge = TextEditingController();
   String _difficulty = 'unknown', _feedback = 'wrong_answer';
   Map<String, dynamic>? _source,
@@ -39,10 +59,16 @@ class _SimilarQuestionsScreenState
       _showAnswers = false,
       _feedbackSent = false;
   String? _error;
+  bool _closed = false;
+  late final AiChildReviewAccess? _entryAccess;
+  ({String family, String child}) get _target =>
+      (family: widget.familyId, child: widget.childId);
+  ValueNotifier<bool>? _openReview;
   AiRepository get _ai => ref.read(aiRepositoryProvider);
   SimilarQuestionRepository get _repo =>
       ref.read(similarQuestionRepositoryProvider);
-  bool get _allowed => ref.read(activeParentFamilyProvider) == widget.familyId;
+  bool get _allowed =>
+      mounted && !_closed && hasAiChildReviewAccess(ref, _target, _entryAccess);
   bool get _same =>
       _draft == null ||
       ((_draft!['input'] as Map)['kind'] == 'similar' &&
@@ -63,14 +89,50 @@ class _SimilarQuestionsScreenState
   @override
   void initState() {
     super.initState();
+    _entryAccess = ref.read(aiChildReviewAccessProvider(_target));
     Future.microtask(_load);
   }
 
   @override
   void dispose() {
+    if (_openReview != null) {
+      // A pushed review may outlive the original child's screen.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _openReview?.value = false,
+      );
+    }
     _query.dispose();
     _knowledge.dispose();
     super.dispose();
+  }
+
+  void _clearReview() {
+    _source = _settings = _draft = _receipt = _adoption = _checked = _edited =
+        null;
+    _matches = [];
+    _showAnswers = _consent = _feedbackSent = false;
+    _knowledge.clear();
+  }
+
+  void _closeAccess() {
+    if (!mounted || _closed) return;
+    setState(() {
+      _closed = true;
+      _clearReview();
+      _error = null;
+      _query.clear();
+    });
+    _openReview?.value = false;
+  }
+
+  bool _acceptDraft(Map<String, dynamic>? draft) {
+    if (draft == null ||
+        (draft['family_id'] == widget.familyId &&
+            draft['child_id'] == widget.childId)) {
+      return true;
+    }
+    _closeAccess();
+    return false;
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -81,9 +143,15 @@ class _SimilarQuestionsScreenState
     });
     try {
       await action();
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = '未能确认结果。请检查网络、额度或家长授权，再核对原请求；不会自动重新生成或重复保存。');
+    } catch (error) {
+      if (isAiAccessDenied(error)) {
+        _closeAccess();
+      } else if (_allowed) {
+        setState(
+          () => _error = _source == null
+              ? '未能确认原题或当前隐私设置，请重新加载。'
+              : '未能确认结果。请检查网络、额度或家长授权，再核对原请求；不会自动重新生成或重复保存。',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -91,30 +159,36 @@ class _SimilarQuestionsScreenState
   }
 
   Future<void> _load() => _run(() async {
+    // Returning from privacy settings requires a fresh check before restoring answers.
+    setState(_clearReview);
+    final source = await _repo.context(widget.childId, widget.sourceId);
+    if (!_allowed) return;
+    final input = source['input'];
+    if (source['family_id'] != widget.familyId ||
+        source['child_id'] != widget.childId ||
+        input is! Map ||
+        input['source_question_id'] != widget.sourceId) {
+      _closeAccess();
+      return;
+    }
     final settings = await _ai.context(widget.childId);
+    if (!_allowed) return;
     var draft = await _ai.pending(widget.childId);
+    if (!_allowed || !_acceptDraft(draft)) return;
     if (draft != null && draft['generation'] != settings['generation']) {
       await _ai.dismiss(widget.childId, draft['request_id'] as String);
       draft = null;
     }
     if (!mounted || !_allowed) return;
     setState(() {
+      _source = source;
+      _knowledge.text = input['knowledge_point'] as String;
+      _difficulty = input['difficulty'] as String;
       _settings = settings;
       _draft = draft;
-      _receipt = null;
-      _adoption = null;
-      _edited = null;
-      _showAnswers = false;
     });
     if (draft != null && _same) await _inspect();
-    final source = await _repo.context(widget.childId, widget.sourceId);
-    if (!mounted || !_allowed) return;
-    if (source['family_id'] != widget.familyId) throw StateError('家庭不匹配');
-    setState(() {
-      _source = source;
-      _knowledge.text = source['input']['knowledge_point'] as String;
-      _difficulty = source['input']['difficulty'] as String;
-    });
+    if (!_allowed) return;
     await _search();
   });
   Future<void> _search() async {
@@ -128,6 +202,7 @@ class _SimilarQuestionsScreenState
 
   Future<void> _inspect() async {
     final adoption = await _repo.inspect(widget.childId, _request);
+    if (!_allowed) return;
     final receipt = await _ai.resolve(widget.childId, _request, 'inspect');
     if (mounted && _allowed) {
       setState(() {
@@ -149,15 +224,35 @@ class _SimilarQuestionsScreenState
       'knowledge_point': _knowledge.text.trim(),
       'difficulty': _difficulty,
     };
+    final visibleDraft = _draft;
     final draft =
-        _draft ??
+        visibleDraft ??
         await _ai.prepare(
           widget.familyId,
           widget.childId,
           input,
           generation: _settings!['generation'] as int,
         );
-    if (!mounted || !_allowed) return;
+    if (!_allowed || !_acceptDraft(draft)) return;
+    if (draft['generation'] != _settings!['generation']) {
+      setState(() {
+        _clearReview();
+        _error = '隐私设置已变化，请重新加载相似题。';
+      });
+      return;
+    }
+    final needsConsent =
+        visibleDraft == null &&
+        !const DeepCollectionEquality().equals(draft['input'], input);
+    if (needsConsent) {
+      setState(() {
+        _draft = draft;
+        _consent = false;
+        _error = '已恢复的原请求与刚才勾选的内容不同，请核对后重新同意。';
+      });
+      if (_same) await _inspect();
+      return;
+    }
     setState(() => _draft = draft);
     if (!_same) return;
     await _inspect();
@@ -167,6 +262,7 @@ class _SimilarQuestionsScreenState
   });
   Future<void> _saveOriginal() async {
     final status = await _repo.inspect(widget.childId, _request);
+    if (!_allowed) return;
     final result = status['status'] == 'unknown'
         ? await _repo.save(widget.childId, _request)
         : status;
@@ -178,7 +274,9 @@ class _SimilarQuestionsScreenState
   }
 
   Future<void> _approve(Map<String, dynamic> fields) async {
-    if (!_ready || !_showAnswers || _draft?['approval'] != null) return;
+    if (!_allowed || !_ready || !_showAnswers || _draft?['approval'] != null) {
+      return;
+    }
     if (fields['subject'] != _output!['subject']) {
       setState(() {
         _error = null;
@@ -204,7 +302,7 @@ class _SimilarQuestionsScreenState
     Map<String, dynamic>? checked;
     await _run(() async {
       await _inspect();
-      if (!_ready) return;
+      if (!_allowed || !_ready) return;
       checked = await _repo.check(widget.childId, config);
       if (mounted && _allowed) setState(() => _checked = checked);
     });
@@ -214,9 +312,8 @@ class _SimilarQuestionsScreenState
         checked!['status'] == 'failed') {
       return;
     }
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
+    final yes = await _reviewRoute<bool>(
+      (context) => AlertDialog(
         title: const Text('确认采纳 AI 练习题'),
         content: Text(
           '${checked!['message']}\n\n请确认已核对题干、全部标准答案和解析，包括低置信度内容。保存后进入错题库与复习队列，保留 AI 来源和版本；它作为已审核题目保存，不受临时 AI 结果保留期限制。录入不发奖。',
@@ -232,6 +329,7 @@ class _SimilarQuestionsScreenState
           ),
         ],
       ),
+      dialog: true,
     );
     if (yes != true || !mounted) return;
     await _run(() async {
@@ -240,16 +338,15 @@ class _SimilarQuestionsScreenState
         _request,
         config,
       );
-      if (!mounted || !_allowed) return;
+      if (!_allowed || !_acceptDraft(draft)) return;
       setState(() => _draft = draft);
       await _saveOriginal();
     });
   }
 
   Future<void> _end() async {
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
+    final yes = await _reviewRoute<bool>(
+      (context) => AlertDialog(
         title: const Text('结束原请求或重新生成'),
         content: const Text(
           '将清除本次临时结果及本机审核内容，并阻止尚未完成的采纳。已经保存到题库的题目会保留。已发送的请求无法撤回，额度不退还；再次生成计为新请求。',
@@ -265,11 +362,12 @@ class _SimilarQuestionsScreenState
           ),
         ],
       ),
+      dialog: true,
     );
     if (yes != true || !mounted) return;
     await _run(() async {
       await _ai.dismiss(widget.childId, _request);
-      if (mounted) {
+      if (_allowed) {
         setState(() {
           _draft = null;
           _receipt = null;
@@ -288,34 +386,21 @@ class _SimilarQuestionsScreenState
   Future<void> _view(Map<String, dynamic> row) => _run(() async {
     final question = await _repo.question(widget.childId, row['id'] as String);
     if (!mounted || !_allowed) return;
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            _CandidateScreen(familyId: widget.familyId, question: question),
-      ),
-    );
+    await _reviewRoute<void>((_) => _CandidateScreen(question: question));
   });
 
   Future<void> _edit() async {
+    if (!_allowed) return;
     final candidate = _edited ?? _output!;
-    final edited = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Consumer(
-          builder: (context, ref, _) =>
-              ref.watch(activeParentFamilyProvider) == widget.familyId
-              ? ReviewQuestionEditor(
-                  pinyin: false,
-                  collectErrorReasons: false,
-                  initial: {
-                    ...candidate,
-                    'final_text': candidate['prompt'],
-                    'ai_generated': true,
-                  },
-                )
-              : const Scaffold(body: Center(child: Text('家长授权已到期，请返回后重新验证'))),
-        ),
+    final edited = await _reviewRoute<Map<String, dynamic>>(
+      (_) => ReviewQuestionEditor(
+        pinyin: false,
+        collectErrorReasons: false,
+        initial: {
+          ...candidate,
+          'final_text': candidate['prompt'],
+          'ai_generated': true,
+        },
       ),
     );
     if (mounted && _allowed && edited != null) {
@@ -326,15 +411,60 @@ class _SimilarQuestionsScreenState
     }
   }
 
+  Future<T?> _reviewRoute<T>(
+    WidgetBuilder builder, {
+    bool dialog = false,
+  }) async {
+    if (!_allowed || _openReview != null) return null;
+    final access = ValueNotifier(true);
+    _openReview = access;
+    Widget guarded(BuildContext context) => ValueListenableBuilder<bool>(
+      valueListenable: access,
+      builder: (context, open, _) {
+        if (open && _allowed) return builder(context);
+        const message = Text('家长授权已到期，请返回后重新验证');
+        return dialog
+            ? AlertDialog(
+                content: message,
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('返回'),
+                  ),
+                ],
+              )
+            : Scaffold(
+                appBar: AppBar(),
+                body: const Center(child: message),
+              );
+      },
+    );
+    try {
+      return dialog
+          ? await showDialog<T>(context: context, builder: guarded)
+          : await Navigator.push<T>(
+              context,
+              MaterialPageRoute<T>(builder: guarded),
+            );
+    } finally {
+      _openReview = null;
+      access.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final allowed = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+      if (access != _entryAccess) _closeAccess();
+    });
+    final allowed = _allowed;
     final result = _receipt?['result'] as Map?;
     final flags = result?['safety_flags'] as List? ?? [];
     final approved = _adoption?['status'] == 'saved',
         removed = _adoption?['status'] == 'deleted';
     final frozen = _draft?['approval'] as Map?;
     final candidate = _edited ?? _output;
+    final frozenInput = _same ? (_draft?['input'] as Map?) : null;
     return Scaffold(
       appBar: AppBar(title: const Text('相似题与练习建议')),
       body: !allowed
@@ -344,6 +474,11 @@ class _SimilarQuestionsScreenState
               children: [
                 if (_busy) const LinearProgressIndicator(),
                 if (_error != null) Text(_error!),
+                if (_error != null && _source == null)
+                  TextButton(
+                    onPressed: _busy ? null : _load,
+                    child: const Text('重新加载相似题'),
+                  ),
                 Text(
                   '从当前孩子的题库查找',
                   style: Theme.of(context).textTheme.titleLarge,
@@ -355,7 +490,9 @@ class _SimilarQuestionsScreenState
                   decoration: const InputDecoration(labelText: '题干或知识点关键词'),
                 ),
                 TextButton(
-                  onPressed: _busy ? null : () => _run(_search),
+                  onPressed: _busy || _source == null
+                      ? null
+                      : () => _run(_search),
                   child: const Text('查找题库'),
                 ),
                 if (_matches.isEmpty && !_busy)
@@ -419,8 +556,12 @@ class _SimilarQuestionsScreenState
                         : (v) => setState(() => _difficulty = v!),
                   ),
                 ],
-                if (_draft != null && _same)
-                  Text('已冻结原题：${(_draft!['input'] as Map)['text']}'),
+                if (frozenInput != null) ...[
+                  Text('已冻结原题：${frozenInput['text']}'),
+                  Text(
+                    '学科：${questionSubjectLabel(frozenInput['subject'])} · 知识点：${frozenInput['knowledge_point']} · 目标难度：${aiDifficultyLabels[frozenInput['difficulty']]}',
+                  ),
+                ],
                 if (_same &&
                     (_draft == null || _receipt?['status'] == 'unknown')) ...[
                   CheckboxListTile(
@@ -543,7 +684,7 @@ class _SimilarQuestionsScreenState
                               _request,
                               _feedback,
                             );
-                            if (mounted) setState(() => _feedbackSent = true);
+                            if (_allowed) setState(() => _feedbackSent = true);
                           }),
                     child: Text(_feedbackSent ? '反馈已记录' : '提交反馈'),
                   ),
@@ -555,31 +696,26 @@ class _SimilarQuestionsScreenState
   }
 }
 
-class _CandidateScreen extends ConsumerWidget {
-  const _CandidateScreen({required this.familyId, required this.question});
-  final String familyId;
+class _CandidateScreen extends StatelessWidget {
+  const _CandidateScreen({required this.question});
   final Map<String, dynamic> question;
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
+  Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('题库候选')),
-    body: ref.watch(activeParentFamilyProvider) != familyId
-        ? const Center(child: Text('家长授权已到期，请返回后重新验证'))
-        : ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (question['ai_generated'] == true) const Text('【AI生成·家长已审核】'),
-              Text(question['final_text'] as String),
-              ExpansionTile(
-                title: const Text('显示答案与解析'),
-                children: [
-                  Text(
-                    '标准答案：${(question['answers'] as List? ?? []).join('；')}',
-                  ),
-                  Text(question['explanation'] as String? ?? ''),
-                ],
-              ),
-              const Text('可返回错题本将本题选入练习卷。'),
-            ],
-          ),
+    body: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (question['ai_generated'] == true) const Text('【AI生成·家长已审核】'),
+        Text(question['final_text'] as String),
+        ExpansionTile(
+          title: const Text('显示答案与解析'),
+          children: [
+            Text('标准答案：${(question['answers'] as List? ?? []).join('；')}'),
+            Text(question['explanation'] as String? ?? ''),
+          ],
+        ),
+        const Text('可返回错题本将本题选入练习卷。'),
+      ],
+    ),
   );
 }

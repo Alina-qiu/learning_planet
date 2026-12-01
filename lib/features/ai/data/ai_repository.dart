@@ -6,6 +6,23 @@ import '../../../core/offline/offline_store.dart';
 import '../../tasks/application/task_providers.dart';
 import '../../tasks/data/offline_task_repository.dart';
 
+bool isAiAccessDenied(Object error) =>
+    error is PostgrestException &&
+        const {
+          '42501',
+          '401',
+          '403',
+          'PGRST301',
+          'PGRST303',
+        }.contains(error.code) ||
+    error is AuthSessionMissingException ||
+    error is AuthException && const {'401', '403'}.contains(error.statusCode) ||
+    error is FunctionException &&
+        (error.status == 401 ||
+            error.status == 403 &&
+                error.details is Map &&
+                error.details['error'] == 'AI_ACCESS_DENIED');
+
 abstract interface class AiRepository {
   Future<Map<String, dynamic>> settings(String familyId);
   Future<Map<String, dynamic>> context(String childId);

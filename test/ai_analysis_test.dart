@@ -12,7 +12,10 @@ import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/ai/data/ai_repository.dart';
 import 'package:learning_planet/features/ai/presentation/ai_analysis_screen.dart';
 import 'package:learning_planet/features/ai/presentation/ai_settings_screen.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/domain/family.dart'
+    as domain;
 
 const question = {'text': '8 + 7 = ?', 'subject': 'math'};
 Map<String, dynamic> policy() => {
@@ -115,17 +118,82 @@ class FakeAi implements AiRepository {
   }
 }
 
+class _GatedAi extends FakeAi {
+  Completer<void>? inspectGate;
+  Completer<void>? dismissGate;
+  Object? inspectError;
+
+  @override
+  Future<Map<String, dynamic>> resolve(
+    String childId,
+    String id,
+    String operation,
+  ) async {
+    final receipt = await super.resolve(childId, id, operation);
+    if (operation == 'inspect') {
+      await inspectGate?.future;
+      if (inspectError case final error?) throw error;
+    }
+    return receipt;
+  }
+
+  @override
+  Future<void> dismiss(String childId, String id) async {
+    await super.dismiss(childId, id);
+    await dismissGate?.future;
+  }
+}
+
 final parent = StateProvider<String?>((ref) => 'family');
+final _account = StateProvider<String?>((ref) => 'parent');
+final _clock = StateProvider<DateTime>((ref) => DateTime.utc(2026));
+final _directory = StateProvider<List<domain.Family>>(
+  (ref) => const [
+    domain.Family(
+      id: 'family',
+      name: '测试家庭',
+      timezone: 'Asia/Shanghai',
+      children: [
+        domain.ChildProfile(
+          id: 'child',
+          familyId: 'family',
+          nickname: '大宝',
+          grade: 2,
+        ),
+        domain.ChildProfile(
+          id: 'sibling',
+          familyId: 'family',
+          nickname: '二宝',
+          grade: 1,
+        ),
+      ],
+    ),
+  ],
+);
+
+List<Override> analysisEntryOverrides({
+  bool includeAccount = true,
+  DateTime Function()? now,
+}) => [
+  if (includeAccount)
+    authAccountIdProvider.overrideWith((ref) => ref.watch(_account)),
+  familiesProvider.overrideWith((ref) => ref.watch(_directory)),
+  parentAuthorizedUntilProvider.overrideWith((ref) => DateTime.utc(2026, 1, 2)),
+  parentAuthorizationNowProvider.overrideWith(
+    (ref) => now ?? () => ref.read(_clock),
+  ),
+];
+
+List<Override> _overrides(FakeAi repo) => [
+  ...analysisEntryOverrides(),
+  aiRepositoryProvider.overrideWithValue(repo),
+  activeParentFamilyProvider.overrideWith((ref) => ref.watch(parent)),
+];
+
 Widget app(FakeAi repo, Widget home, {ProviderContainer? container}) {
   final child = MaterialApp(theme: buildAppTheme(), home: home);
   return container == null
-      ? ProviderScope(
-          overrides: [
-            aiRepositoryProvider.overrideWithValue(repo),
-            activeParentFamilyProvider.overrideWith((ref) => ref.watch(parent)),
-          ],
-          child: child,
-        )
+      ? ProviderScope(overrides: _overrides(repo), child: child)
       : UncontrolledProviderScope(container: container, child: child);
 }
 
@@ -139,6 +207,21 @@ Future<void> tap(WidgetTester tester, String text) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
   await tester.pumpAndSettle();
+}
+
+Future<void> startAction(WidgetTester tester, String label) async {
+  final button = find.text(label);
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pump();
+}
+
+Future<_GatedAi> _reviewable() async {
+  final repo = _GatedAi();
+  await repo.prepare('family', 'child', question);
+  repo.status = 'completed';
+  repo.result = output();
+  return repo;
 }
 
 void main() {
@@ -195,6 +278,28 @@ void main() {
     },
   );
   testWidgets(
+    'a concurrent classification draft cannot inherit consent for another question',
+    (tester) async {
+      final repo = FakeAi();
+      await tester.pumpWidget(app(repo, screen));
+      await tester.pumpAndSettle();
+      await tap(tester, '我已去除隐私信息，同意发送这些文字进行本次分析');
+      await repo.prepare('family', 'child', {
+        'text': '另一道待确认的题目',
+        'subject': 'math',
+      });
+      await tap(tester, '发送本次分析');
+      expect(repo.submits, 0);
+      expect(find.text('另一道待确认的题目'), findsOneWidget);
+      await tap(tester, '核对原请求');
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        false,
+      );
+      expect(repo.submits, 0);
+    },
+  );
+  testWidgets(
     'AI apply rechecks a remotely disabled result and never adopts stale suggestion',
     (tester) async {
       final repo = FakeAi();
@@ -219,12 +324,7 @@ void main() {
       await repo.prepare('family', 'child', question);
       repo.status = 'completed';
       repo.result = output(flags: ['bullying']);
-      final container = ProviderContainer(
-        overrides: [
-          aiRepositoryProvider.overrideWithValue(repo),
-          activeParentFamilyProvider.overrideWith((ref) => ref.watch(parent)),
-        ],
-      );
+      final container = ProviderContainer(overrides: _overrides(repo));
       addTearDown(container.dispose);
       await tester.pumpWidget(app(repo, screen, container: container));
       await tester.pumpAndSettle();
@@ -311,6 +411,161 @@ void main() {
       expect(repo.operations, ['inspect', 'inspect']);
     },
   );
+
+  testWidgets(
+    'classification from the family overview reviews its target child even when home shows a sibling',
+    (tester) async {
+      final repo = await _reviewable();
+      final container = ProviderContainer(overrides: _overrides(repo));
+      addTearDown(container.dispose);
+      container.read(selectedChildIdProvider.notifier).state = 'sibling';
+      await tester.pumpWidget(app(repo, screen, container: container));
+      await tester.pumpAndSettle();
+      expect(find.text('建议知识点：进位加法'), findsOneWidget);
+      expect(repo.operations, ['inspect']);
+    },
+  );
+
+  for (final change in ['孩子', '家庭目录', '帐号', '退出登录', 'PIN 到期', '重新授权']) {
+    testWidgets(
+      'classification interrupted by $change keeps the original draft and ignores its late adoption check',
+      (tester) async {
+        final repo = await _reviewable();
+        final container = ProviderContainer(overrides: _overrides(repo));
+        addTearDown(container.dispose);
+        await tester.pumpWidget(app(repo, screen, container: container));
+        await tester.pumpAndSettle();
+        expect(find.text('建议知识点：进位加法'), findsOneWidget);
+        await tap(tester, '我已逐项核对建议，并确认候选错因适用于这道题');
+        repo.inspectGate = Completer<void>();
+        await startAction(tester, '采纳到当前草稿');
+        expect(repo.operations, ['inspect', 'inspect']);
+        final directory = container.read(_directory);
+        final deadline = container.read(parentAuthorizedUntilProvider);
+        switch (change) {
+          case '孩子':
+            container.read(selectedChildIdProvider.notifier).state = 'sibling';
+          case '家庭目录':
+            container.read(_directory.notifier).state = [];
+          case '帐号':
+            container.read(_account.notifier).state = 'other-parent';
+          case '退出登录':
+            container.read(signingOutProvider.notifier).state = true;
+          case 'PIN 到期':
+            container.read(parent.notifier).state = null;
+          case '重新授权':
+            container.read(parentAuthorizedUntilProvider.notifier).state =
+                DateTime.utc(2026, 1, 3);
+        }
+        await tester.pump();
+        expect(find.text(question['text']!), findsNothing);
+        expect(find.text('建议知识点：进位加法'), findsNothing);
+        expect(find.text('采纳到当前草稿'), findsNothing);
+        container.read(selectedChildIdProvider.notifier).state = null;
+        container.read(_directory.notifier).state = directory;
+        container.read(_account.notifier).state = 'parent';
+        container.read(signingOutProvider.notifier).state = false;
+        container.read(parent.notifier).state = 'family';
+        container.read(parentAuthorizedUntilProvider.notifier).state = deadline;
+        repo.inspectGate!.complete();
+        await tester.pumpAndSettle();
+        expect(find.text(question['text']!), findsNothing);
+        expect(repo.ends, 0);
+        expect(repo.draft, isNotNull);
+        expect(repo.submits, 0);
+      },
+    );
+  }
+
+  testWidgets(
+    'classification checks the actual PIN deadline before starting a paid request',
+    (tester) async {
+      final repo = _GatedAi();
+      final container = ProviderContainer(overrides: _overrides(repo));
+      addTearDown(container.dispose);
+      await tester.pumpWidget(app(repo, screen, container: container));
+      await tester.pumpAndSettle();
+      await tap(tester, '我已去除隐私信息，同意发送这些文字进行本次分析');
+      repo.inspectGate = Completer<void>();
+      await startAction(tester, '发送本次分析');
+      expect(repo.operations, ['inspect']);
+      // The server-anchored clock can cross the deadline before the UI timer runs.
+      container.read(_clock.notifier).state = container.read(
+        parentAuthorizedUntilProvider,
+      )!;
+      repo.inspectGate!.complete();
+      await tester.pumpAndSettle();
+      expect(repo.submits, 0);
+      expect(repo.ends, 0);
+      expect(repo.draft, isNotNull);
+      expect(find.text(question['text']!), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a server denial during classification adoption hides the earlier private suggestion',
+    (tester) async {
+      final repo = await _reviewable();
+      await tester.pumpWidget(app(repo, screen));
+      await tester.pumpAndSettle();
+      await tap(tester, '我已逐项核对建议，并确认候选错因适用于这道题');
+      repo.inspectError = const PostgrestException(
+        message: 'Access denied',
+        code: '42501',
+      );
+      await tap(tester, '采纳到当前草稿');
+      expect(find.text(question['text']!), findsNothing);
+      expect(find.text('建议知识点：进位加法'), findsNothing);
+      expect(find.text('采纳到当前草稿'), findsNothing);
+      expect(repo.ends, 0);
+    },
+  );
+
+  for (final stage in ['inspect', 'dismiss']) {
+    testWidgets(
+      'back during classification adoption ($stage) leaves the editor open',
+      (tester) async {
+        final repo = await _reviewable();
+        Object? adopted;
+        await tester.pumpWidget(
+          app(
+            repo,
+            Builder(
+              builder: (context) => Scaffold(
+                body: FilledButton(
+                  onPressed: () async {
+                    adopted = await Navigator.push<Map<String, dynamic>>(
+                      context,
+                      MaterialPageRoute(builder: (_) => screen),
+                    );
+                  },
+                  child: const Text('返回的编辑页'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tap(tester, '返回的编辑页');
+        await tap(tester, '我已逐项核对建议，并确认候选错因适用于这道题');
+        final gate = Completer<void>();
+        if (stage == 'inspect') {
+          repo.inspectGate = gate;
+        } else {
+          repo.dismissGate = gate;
+        }
+        await startAction(tester, '采纳到当前草稿');
+        // A cancellation already accepted by the server can still return after back.
+        expect(repo.ends, stage == 'inspect' ? 0 : 1);
+        await tester.pageBack();
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('返回的编辑页'), findsOneWidget);
+        expect(adopted, isNull);
+        expect(repo.ends, stage == 'inspect' ? 0 : 1);
+        expect(repo.draft, stage == 'inspect' ? isNotNull : isNull);
+      },
+    );
+  }
 
   group('AI durable transport', () {
     late OfflineStore store;

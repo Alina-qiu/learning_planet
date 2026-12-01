@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:freezed_annotation/freezed_annotation.dart'
+    show DeepCollectionEquality;
+import '../../ai/application/ai_review_access.dart';
 import '../../ai/data/ai_repository.dart';
 import '../../ai/presentation/ai_settings_screen.dart';
-import '../../auth_family/application/auth_providers.dart';
-import '../../auth_family/application/family_providers.dart';
 import '../data/ai_weekly_report_repository.dart';
 import '../domain/learning_report.dart';
 
@@ -51,19 +51,23 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   final Set<String> _feedback = {};
   bool _busy = false, _consent = false;
   bool _closed = false;
-  late final String? _owner;
-  late final int _revision;
+  bool _needsFirstLoad = true;
+  late final AiChildReviewAccess? _openedAccess;
+  ModalRoute<dynamic>? _route;
   ValueNotifier<Map?>? _openEvidence;
   String? _error;
   AiRepository get _ai => ref.read(aiRepositoryProvider);
   AiWeeklyReportRepository get _reports =>
       ref.read(aiWeeklyReportRepositoryProvider);
+  ({String family, String child}) get _target =>
+      (family: widget.familyId, child: widget.childId);
   bool get _allowed =>
       mounted &&
       !_closed &&
-      ref.read(activeParentFamilyProvider) == widget.familyId &&
-      ref.read(authAccountIdProvider) == _owner &&
-      ref.read(parentAuthorizationRevisionProvider) == _revision;
+      hasAiChildReviewAccess(ref, _target, _openedAccess);
+  bool get _canAct => _allowed && _route?.isCurrent == true;
+  bool get _canInspect =>
+      _canAct || _allowed && _openEvidence != null && _route?.isActive == true;
   bool get _same =>
       _draft == null ||
       ((_draft!['input'] as Map)['kind'] == 'weekly_report' &&
@@ -81,9 +85,21 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   @override
   void initState() {
     super.initState();
-    _owner = ref.read(authAccountIdProvider);
-    _revision = ref.read(parentAuthorizationRevisionProvider);
-    Future.microtask(_load);
+    _openedAccess = ref.read(aiChildReviewAccessProvider(_target));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    // When the report changes beneath an open evidence page, load the new child on return.
+    if (_needsFirstLoad && _route?.isCurrent == true) {
+      Future.microtask(() {
+        if (!_needsFirstLoad || !_canAct) return;
+        _needsFirstLoad = false;
+        _load();
+      });
+    }
   }
 
   @override
@@ -109,26 +125,8 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
     _openEvidence?.value = null;
   }
 
-  bool _denied(Object error) =>
-      error is PostgrestException &&
-          const {
-            '42501',
-            '401',
-            '403',
-            'PGRST301',
-            'PGRST303',
-          }.contains(error.code) ||
-      error is AuthSessionMissingException ||
-      error is AuthException &&
-          const {'401', '403'}.contains(error.statusCode) ||
-      error is FunctionException &&
-          (error.status == 401 ||
-              error.status == 403 &&
-                  error.details is Map &&
-                  error.details['error'] == 'AI_ACCESS_DENIED');
-
   Future<void> _run(Future<void> Function() action) async {
-    if (_busy || !_allowed) return;
+    if (_busy || !_canAct) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -136,9 +134,9 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
     try {
       await action();
     } catch (error) {
-      if (_allowed && _denied(error)) {
+      if (_canAct && isAiAccessDenied(error)) {
         _closeAccess();
-      } else if (mounted && _allowed) {
+      } else if (mounted && _canAct) {
         setState(
           () => _error = '未能确认结果。请先核对原请求；若数据已变化，可结束本次请求后重新查看统计。不会自动重新付费生成。',
         );
@@ -153,15 +151,15 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
 
   Future<void> _load() => _run(() async {
     final source = await _reports.context(widget.childId, widget.endDate);
-    if (!_allowed) return;
+    if (!_canAct) return;
     if (source['family_id'] != widget.familyId) {
       _closeAccess();
       return;
     }
     final settings = await _ai.context(widget.childId);
-    if (!_allowed) return;
+    if (!_canAct) return;
     var draft = await _ai.pending(widget.childId);
-    if (!_allowed) return;
+    if (!_canAct) return;
     if (draft != null && draft['generation'] != settings['generation']) {
       setState(() {
         _draft = _receipt = _source = null;
@@ -170,7 +168,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
       await _ai.dismiss(widget.childId, draft['request_id'] as String);
       draft = null;
     }
-    if (!mounted || !_allowed) return;
+    if (!_canAct) return;
     setState(() {
       _settings = settings;
       if (draft == null || _draft?['request_id'] != draft['request_id']) {
@@ -184,17 +182,17 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
     if (draft != null && _same) await _inspect();
   });
   Future<void> _inspect() async {
-    if (!_allowed) return;
+    if (!_canInspect) return;
     final Map<String, dynamic> receipt;
     try {
       receipt = await _ai.resolve(widget.childId, _request, 'inspect');
     } catch (error) {
-      if (!_allowed) return;
-      if (!_denied(error)) rethrow;
+      if (!_canInspect) return;
+      if (!isAiAccessDenied(error)) rethrow;
       _closeAccess();
       return;
     }
-    if (!_allowed) return;
+    if (!_canInspect) return;
     setState(() => _receipt = receipt);
     _openEvidence?.value = _ready
         ? (_result!['evidence'] as Map)['snapshot'] as Map
@@ -209,23 +207,38 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
         _settings?['available'] != true) {
       return;
     }
+    final consentedInput = _input!;
     final draft =
         _draft ??
         await _ai.prepare(
           widget.familyId,
           widget.childId,
-          Map<String, dynamic>.from(_input!),
+          Map<String, dynamic>.from(consentedInput),
           generation: _settings!['generation'] as int,
         );
-    if (!mounted || !_allowed) return;
+    if (!_canAct) return;
+    if (!const DeepCollectionEquality().equals(
+      consentedInput,
+      draft['input'],
+    )) {
+      setState(() {
+        _draft = draft;
+        _receipt = null;
+        _consent = false;
+        _feedback.clear();
+        _error = '已恢复另一份待处理请求。请核对其中的数据，再决定是否发送。';
+      });
+      return;
+    }
     setState(() => _draft = draft);
     if (!_same) return;
     await _inspect();
-    if (!mounted || !_allowed || _receipt?['status'] != 'unknown') return;
+    if (!_canAct || _receipt?['status'] != 'unknown') return;
     final receipt = await _ai.resolve(widget.childId, _request, 'submit');
-    if (mounted && _allowed) setState(() => _receipt = receipt);
+    if (_canAct) setState(() => _receipt = receipt);
   });
   Future<void> _end() async {
+    if (!_canAct) return;
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -245,10 +258,10 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
         ],
       ),
     );
-    if (yes != true || !mounted) return;
+    if (yes != true || !_canAct) return;
     await _run(() async {
       await _ai.dismiss(widget.childId, _request);
-      if (mounted && _allowed) {
+      if (_canAct) {
         setState(() {
           _draft = null;
           _receipt = null;
@@ -258,12 +271,12 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
         });
       }
     });
-    if (mounted && _draft == null) await _load();
+    if (_canAct && _draft == null) await _load();
   }
 
   Future<void> _viewEvidence(List ids) => _run(() async {
     await _inspect();
-    if (!mounted || !_allowed || !_ready) return;
+    if (!mounted || !_canAct || !_ready) return;
     final evidence = ValueNotifier<Map?>(
       (_result!['evidence'] as Map)['snapshot'] as Map,
     );
@@ -287,9 +300,9 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   });
   Future<void> _sendFeedback(String key) => _run(() async {
     await _inspect();
-    if (!_ready || !_allowed) return;
+    if (!_ready || !_canAct) return;
     await _reports.feedback(widget.childId, _request, key);
-    if (mounted && _allowed) setState(() => _feedback.add(key));
+    if (_canAct) setState(() => _feedback.add(key));
   });
   Widget _statement(Map item, String key, String label) => Card(
     margin: const EdgeInsets.only(top: 12),
@@ -322,13 +335,9 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   );
   @override
   Widget build(BuildContext context) {
-    ref.listen(activeParentFamilyProvider, (_, family) {
-      if (family != widget.familyId) _closeAccess();
+    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+      if (access != _openedAccess) _closeAccess();
     });
-    ref.listen(authAccountIdProvider, (_, owner) {
-      if (owner != _owner) _closeAccess();
-    });
-    ref.listen(parentAuthorizationRevisionProvider, (_, _) => _closeAccess());
     final allowed = _allowed;
     final output = _ready ? _result!['structured_output'] as Map : null;
     return Scaffold(
@@ -346,6 +355,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
                   onPressed: _busy
                       ? null
                       : () async {
+                          if (!_canAct) return;
                           await Navigator.push(
                             context,
                             MaterialPageRoute<void>(
@@ -353,7 +363,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
                                   AiSettingsScreen(familyId: widget.familyId),
                             ),
                           );
-                          if (mounted) await _load();
+                          if (_canAct) await _load();
                         },
                   child: const Text('AI 与隐私设置'),
                 ),

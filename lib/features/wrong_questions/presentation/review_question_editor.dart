@@ -234,6 +234,9 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
   }
 
   Future<void> _analyze() async {
+    final familyId = widget.familyId;
+    final childId = widget.childId;
+    if (familyId == null || childId == null) return;
     if (_prompt.text.trim().isEmpty || _prompt.text.length > 2000) {
       ScaffoldMessenger.of(
         context,
@@ -250,17 +253,30 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
       context,
       MaterialPageRoute(
         builder: (_) => AiAnalysisScreen(
-          familyId: widget.familyId!,
-          childId: widget.childId!,
+          familyId: familyId,
+          childId: childId,
           input: input,
         ),
       ),
     );
     if (!mounted ||
         suggestion == null ||
+        widget.familyId != familyId ||
+        widget.childId != childId ||
+        widget.onReauthorize != null ||
+        widget.localDraftOnly ||
+        widget.childSubmission ||
+        widget.pinyin ||
         (_hasFields ? composeOcrQuestion(_corrections) : _prompt.text.trim()) !=
             input['text'] ||
         _subject != input['subject']) {
+      return;
+    }
+    final reviewed = suggestion['input'];
+    if (reviewed is! Map ||
+        reviewed['kind'] != null ||
+        reviewed['text'] != input['text'] ||
+        reviewed['subject'] != input['subject']) {
       return;
     }
     final output = (suggestion['result'] as Map)['structured_output'] as Map;

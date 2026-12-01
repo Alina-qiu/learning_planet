@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:freezed_annotation/freezed_annotation.dart'
+    show DeepCollectionEquality;
 import '../../auth_family/application/family_providers.dart';
+import '../application/ai_review_access.dart';
 import '../data/ai_repository.dart';
 import 'ai_settings_screen.dart';
 
@@ -34,7 +37,16 @@ class AiAnalysisScreen extends ConsumerStatefulWidget {
 class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   Map<String, dynamic>? _settings, _draft, _receipt;
   bool _busy = false, _consent = false, _reviewed = false;
-  String? _error;
+  String? _error, _closedMessage;
+  late final AiChildReviewAccess? _openedAccess;
+  ModalRoute<dynamic>? _route;
+  ({String family, String child}) get _target =>
+      (family: widget.familyId, child: widget.childId);
+  bool get _allowed =>
+      mounted &&
+      _closedMessage == null &&
+      hasAiChildReviewAccess(ref, _target, _openedAccess);
+  bool get _canAct => _allowed && _route?.isCurrent == true;
   AiRepository get _repo => ref.read(aiRepositoryProvider);
   Map<String, dynamic> get _input =>
       (_draft?['input'] as Map?)?.cast<String, dynamic>() ?? widget.input;
@@ -45,21 +57,59 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   @override
   void initState() {
     super.initState();
+    _openedAccess = ref.read(aiChildReviewAccessProvider(_target));
     Future.microtask(_load);
   }
 
-  Future<void> _run(Future<void> Function() action) async {
-    if (_busy || ref.read(activeParentFamilyProvider) != widget.familyId) {
-      return;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
+  void didUpdateWidget(AiAnalysisScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.familyId != widget.familyId ||
+        oldWidget.childId != widget.childId ||
+        oldWidget.input['text'] != widget.input['text'] ||
+        oldWidget.input['subject'] != widget.input['subject']) {
+      _close('当前审核的题目已变化，请返回并重新打开分类建议。');
     }
+  }
+
+  String get _accessMessage {
+    final until = _openedAccess?.until;
+    if (ref.read(activeParentFamilyProvider) != widget.familyId ||
+        until != null &&
+            !until.isAfter(ref.read(parentAuthorizationNowProvider)())) {
+      return '家长授权已到期，请返回首页重新验证 PIN';
+    }
+    return '孩子、帐号或家长授权已变化，请返回并重新打开分类建议。';
+  }
+
+  void _close(String message) {
+    if (!mounted || _closedMessage != null) return;
+    setState(() {
+      _closedMessage = message;
+      _settings = _draft = _receipt = null;
+      _consent = _reviewed = false;
+      _error = null;
+    });
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy || !_canAct) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       await action();
-    } catch (_) {
-      if (mounted) {
+    } catch (error) {
+      if (_canAct && isAiAccessDenied(error)) {
+        _close('家长授权已到期，请返回首页重新验证 PIN');
+      } else if (_canAct) {
         setState(() => _error = '未能确认结果，请检查网络、额度和家长授权，再核对原请求。不会自动再次发送。');
       }
     } finally {
@@ -69,13 +119,14 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
 
   Future<void> _load() => _run(() async {
     final settings = await _repo.context(widget.childId);
+    if (!_canAct) return;
     final draft = await _repo.pending(widget.childId);
-    if (!mounted) return;
+    if (!_canAct) return;
     setState(() {
       _settings = settings;
       _draft = draft;
       _receipt = null;
-      _reviewed = false;
+      _consent = _reviewed = false;
     });
     if (draft != null) await _inspect();
   });
@@ -85,7 +136,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
       _draft!['request_id'] as String,
       'inspect',
     );
-    if (mounted) setState(() => _receipt = receipt);
+    if (_canAct) setState(() => _receipt = receipt);
   }
 
   Future<void> _submit() => _run(() async {
@@ -95,6 +146,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
         _settings?['available'] != true) {
       return;
     }
+    final consentedInput = _input;
     final draft =
         _draft ??
         await _repo.prepare(
@@ -103,22 +155,31 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
           widget.input,
           generation: _settings!['generation'] as int,
         );
-    if (!mounted) return;
-    setState(() => _draft = draft);
-    await _inspect();
-    if (!mounted ||
-        _receipt?['status'] != 'unknown' ||
-        ref.read(activeParentFamilyProvider) != widget.familyId) {
+    if (!_canAct) return;
+    if (!const DeepCollectionEquality().equals(
+      consentedInput,
+      draft['input'],
+    )) {
+      setState(() {
+        _draft = draft;
+        _receipt = null;
+        _consent = _reviewed = false;
+        _error = '已恢复另一份待处理请求。请先核对原请求和发送内容，再决定是否发送。';
+      });
       return;
     }
+    setState(() => _draft = draft);
+    await _inspect();
+    if (!_canAct || _receipt?['status'] != 'unknown') return;
     final receipt = await _repo.resolve(
       widget.childId,
       draft['request_id'] as String,
       'submit',
     );
-    if (mounted) setState(() => _receipt = receipt);
+    if (_canAct) setState(() => _receipt = receipt);
   });
   Future<void> _end() async {
+    if (!_canAct) return;
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -138,10 +199,10 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
         ],
       ),
     );
-    if (yes != true || !mounted) return;
+    if (yes != true || !_canAct) return;
     await _run(() async {
       await _repo.dismiss(widget.childId, _draft!['request_id'] as String);
-      if (mounted) {
+      if (_canAct) {
         setState(() {
           _draft = null;
           _receipt = null;
@@ -156,7 +217,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
     if (!_reviewed || !_same) return;
     // Recheck server state: another parent may have disabled AI or removed output.
     await _inspect();
-    if (!mounted ||
+    if (!_canAct ||
         _receipt?['status'] != 'completed' ||
         _receipt?['result'] == null) {
       return;
@@ -164,13 +225,15 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
     final current = Map<String, dynamic>.from(_receipt!['result'] as Map);
     if ((current['safety_flags'] as List).isNotEmpty) return;
     await _repo.dismiss(widget.childId, _draft!['request_id'] as String);
-    if (mounted && ref.read(activeParentFamilyProvider) == widget.familyId) {
+    if (mounted && _canAct) {
       Navigator.pop(context, {'input': _input, 'result': current});
     }
   });
   @override
   Widget build(BuildContext context) {
-    final allowed = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+      if (access != _openedAccess) _close(_accessMessage);
+    });
     final result = (_receipt?['result'] as Map?)?.cast<String, dynamic>();
     final output = result?['structured_output'] as Map?;
     final flags = result?['safety_flags'] as List? ?? [];
@@ -183,8 +246,8 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
         flags.isEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('AI 分类建议')),
-      body: !allowed
-          ? const Center(child: Text('家长授权已到期，请返回首页重新验证 PIN'))
+      body: !_allowed
+          ? Center(child: Text(_closedMessage ?? _accessMessage))
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -215,6 +278,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                   onPressed: _busy
                       ? null
                       : () async {
+                          if (!_canAct) return;
                           await Navigator.push(
                             context,
                             MaterialPageRoute<void>(
@@ -222,7 +286,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                                   AiSettingsScreen(familyId: widget.familyId),
                             ),
                           );
-                          if (mounted) await _load();
+                          if (_canAct) await _load();
                         },
                   child: const Text('查看 AI 与隐私设置'),
                 ),

@@ -149,6 +149,62 @@ class FakeReviewRepository implements ReviewRepository {
 }
 
 void main() {
+  for (final change in ['same question', 'child', 'returned question']) {
+    testWidgets('an AI result updates only its original editor: $change', (
+      tester,
+    ) async {
+      final child = ValueNotifier('child-one');
+      addTearDown(child.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+      final changes = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            navigatorKey: navigator,
+            home: ValueListenableBuilder<String>(
+              valueListenable: child,
+              builder: (_, id, _) => ReviewQuestionEditor(
+                familyId: 'family',
+                childId: id,
+                pinyin: false,
+                initial: const {'final_text': '6 + 3 = ?', 'subject': 'math'},
+                onDraftChanged: changes.add,
+              ),
+            ),
+          ),
+        ),
+      );
+      final button = find.text('AI 分类建议（家长审核）');
+      await tester.scrollUntilVisible(
+        button,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      if (change == 'child') {
+        child.value = 'child-two';
+        await tester.pump();
+      }
+      navigator.currentState!.pop(<String, dynamic>{
+        'input': {
+          'subject': 'math',
+          'text': change == 'returned question' ? '7 + 3 = ?' : '6 + 3 = ?',
+        },
+        'result': {
+          'structured_output': {
+            'knowledge_points': ['个位加法'],
+            'error_reasons': ['calculation'],
+          },
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(
+        changes.where((draft) => draft['knowledge_point'] == '个位加法'),
+        change == 'same question' ? isNotEmpty : isEmpty,
+      );
+    });
+  }
   test(
     'review progress advances through 1/3/7/30 and only then marks mastered',
     () {

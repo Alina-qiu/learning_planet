@@ -1,24 +1,60 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../data/ai_repository.dart';
 
-class AiSettingsScreen extends ConsumerStatefulWidget {
+class AiSettingsScreen extends StatelessWidget {
   const AiSettingsScreen({required this.familyId, super.key});
   final String familyId;
   @override
-  ConsumerState<AiSettingsScreen> createState() => _AiSettingsScreenState();
+  Widget build(BuildContext context) =>
+      _FamilySettings(familyId: familyId, key: ValueKey(familyId));
 }
 
-class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
+class _FamilySettings extends ConsumerStatefulWidget {
+  const _FamilySettings({required this.familyId, super.key});
+  final String familyId;
+  @override
+  ConsumerState<_FamilySettings> createState() => _FamilySettingsState();
+}
+
+class _FamilySettingsState extends ConsumerState<_FamilySettings> {
   Map<String, dynamic>? _settings;
+  late final String? _owner;
+  late final int _revision;
+  late final DateTime? _until;
+  bool _closed = false;
   bool _busy = false, _enabled = false;
   int _limit = 100, _budget = 10000, _days = 7;
   String? _error;
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(authAccountIdProvider);
+    _revision = ref.read(parentAuthorizationRevisionProvider);
+    _until = ref.read(parentAuthorizedUntilProvider);
     Future.microtask(_load);
+  }
+
+  bool get _allowed =>
+      mounted &&
+      !_closed &&
+      _owner != null &&
+      ref.read(authAccountIdProvider) == _owner &&
+      !ref.read(signingOutProvider) &&
+      ref.read(parentAuthorizationRevisionProvider) == _revision &&
+      _until == ref.read(parentAuthorizedUntilProvider) &&
+      (_until?.isAfter(ref.read(parentAuthorizationNowProvider)()) ?? false) &&
+      ref.read(activeParentFamilyProvider) == widget.familyId;
+
+  void _closeAccess() {
+    if (!mounted || _closed) return;
+    setState(() {
+      _closed = true;
+      _settings = null;
+      _error = null;
+    });
   }
 
   void _assign(Map<String, dynamic> s) {
@@ -30,25 +66,36 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
-    if (_busy || ref.read(activeParentFamilyProvider) != widget.familyId) {
+    if (!_allowed) {
+      _closeAccess();
       return;
     }
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       await action();
-    } catch (_) {
-      if (mounted) setState(() => _error = '未能确认设置。请检查网络或重新验证家长 PIN，再刷新核对。');
+    } catch (error) {
+      if (!_allowed) return;
+      if (isAiAccessDenied(error)) {
+        _closeAccess();
+      } else {
+        setState(() => _error = '未能确认设置。请检查网络或重新验证家长 PIN，再刷新核对。');
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_allowed) {
+        setState(() => _busy = false);
+      } else {
+        _closeAccess();
+      }
     }
   }
 
   Future<void> _load() => _run(() async {
     final s = await ref.read(aiRepositoryProvider).settings(widget.familyId);
-    if (mounted) setState(() => _assign(s));
+    if (_allowed) setState(() => _assign(s));
   });
   Future<void> _save() => _run(() async {
     final s = await ref
@@ -59,7 +106,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
           'budget_cents': _budget,
           'retention_days': _days,
         });
-    if (mounted) {
+    if (_allowed && ModalRoute.isCurrentOf(context) == true) {
       setState(() => _assign(s));
       ScaffoldMessenger.of(
         context,
@@ -68,7 +115,20 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
   });
   @override
   Widget build(BuildContext context) {
-    final allowed = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    ref.listen(activeParentFamilyProvider, (_, family) {
+      if (family != widget.familyId) _closeAccess();
+    });
+    ref.listen(authAccountIdProvider, (_, owner) {
+      if (owner != _owner) _closeAccess();
+    });
+    ref.listen(signingOutProvider, (_, signingOut) {
+      if (signingOut) _closeAccess();
+    });
+    ref.listen(parentAuthorizationRevisionProvider, (_, _) => _closeAccess());
+    ref.listen(parentAuthorizedUntilProvider, (_, until) {
+      if (until != _until) _closeAccess();
+    });
+    final allowed = _allowed;
     final manage = _settings?['can_manage'] == true;
     return Scaffold(
       appBar: AppBar(title: const Text('AI 与隐私')),
@@ -101,7 +161,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                     decoration: const InputDecoration(labelText: '每月请求上限'),
                     items:
                         {
-                              ...[10, 50, 100, 300, 500],
+                              ...[1, 5, 10, 50, 100, 300, 500],
                               _limit,
                             }
                             .map(
@@ -121,7 +181,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                     decoration: const InputDecoration(labelText: '每月预估预算'),
                     items:
                         {
-                              ...[10000, 20000, 30000],
+                              ...[100, 500, 1000, 10000, 20000, 30000],
                               _budget,
                             }
                             .map(
