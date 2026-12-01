@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {daytimeReviewZone} from './fixtures/review_generation.mjs';
 
 export async function reviewConfidenceCases({client,scalar,login,denied,check,otherUid}) {
   const user=randomUUID(),auth=()=>login(user,'review-confidence');
   await client.query('reset role');await client.query('insert into auth.users values($1,$2)',[user,'confidence@example.test']);
-  await auth();await scalar("select public.onboard_family('Confidence','Asia/Shanghai','Initial',1::smallint)");
+  const zone = await daytimeReviewZone(scalar);
+  await auth();await scalar("select public.onboard_family('Confidence',$1,'Initial',1::smallint)",[zone]);
   const family=await scalar('select id from public.families where owner_user_id=$1',[user]);
   await scalar("select public.set_parent_pin($1,'2468')",[family]);await scalar("select public.verify_parent_pin($1,'2468')",[family]);
   const load=id=>scalar('select public.load_review_task($1)',[id]);
@@ -71,7 +73,7 @@ export async function reviewConfidenceCases({client,scalar,login,denied,check,ot
     await client.query('reset role');
     for(let i=0;i<rules.length;i++) {
       const [days,hours,errors,confidence]=rules[i];
-      await client.query("update public.wrong_questions set review_due_at=((public.family_today($2)::date+$3::integer)::timestamp at time zone 'Asia/Shanghai')+make_interval(hours=>$4),wrong_count=$5,last_answer_confidence=$6 where id=$1",[f.questions[i],f.child,days,hours,errors,confidence]);
+      await client.query("update public.wrong_questions set review_due_at=((public.family_today($2)::date+$3::integer)::timestamp at time zone $7)+make_interval(hours=>$4),wrong_count=$5,last_answer_confidence=$6 where id=$1",[f.questions[i],f.child,days,hours,errors,confidence,zone]);
     }
     await auth();const id=await scalar('select public.generate_daily_wrong_review_task($1)',[f.child]);
     await scalar('select public.start_task($1)',[id]);

@@ -51,6 +51,7 @@ import { reviewAutoCompletionCases } from './test_review_auto_completion_cases.m
 import { reviewRefreshCases } from './test_review_refresh_cases.mjs';
 import { reviewConfidenceCases } from './test_review_confidence_cases.mjs';
 import { familyTimezoneCases } from './test_family_timezone_cases.mjs';
+import { daytimeReviewZone } from './fixtures/review_generation.mjs';
 import { worksheetVersionCases } from './test_worksheet_version_cases.mjs';
 import { walletAdjustmentDetailsCases } from './test_wallet_adjustment_details_cases.mjs';
 import { RENDERER_VERSION } from '../supabase/functions/_shared/worksheet_pdf.mjs';
@@ -86,7 +87,8 @@ try {
     finally { await peer.end(); }
   });
   await login();
-  await client.query("select public.onboard_family('test','Asia/Shanghai','child',1::smallint)");
+  const familyZone = await daytimeReviewZone(scalar);
+  await client.query("select public.onboard_family('test',$1,'child',1::smallint)", [familyZone]);
   const family = await scalar('select id from public.families limit 1');
   const child = await scalar('select id from public.children limit 1');
   await check('write RPC denied before PIN elevation', () =>
@@ -171,7 +173,7 @@ try {
     const rows = (await client.query('select * from public.load_task_reminders($1)', [child])).rows;
     assert.equal(rows.length, 3);
     assert.ok(rows.every(row => row.titles.includes('Future A') && row.titles.includes('Future B')));
-    assert.ok(rows.every(row => row.remind_local.includes('Asia/Shanghai')));
+    assert.ok(rows.every(row => row.remind_local.includes(familyZone)));
   });
   await check('quiet hours, disable, and acknowledgement filter reminders', async () => {
     await client.query("insert into public.reminder_settings values($1,true,'14:00','08:00')", [child]);
@@ -562,7 +564,7 @@ try {
       if (days===null) { assert.equal(row.mastery_status,'mastered'); assert.equal(row.review_due_at,null); }
       else {
         assert.equal(row.review_step,correct?step+1:0);
-        const next = await scalar("select (review_due_at at time zone 'Asia/Shanghai')::date::text from public.wrong_questions where id=$1", [qid]);
+        const next = await scalar("select (review_due_at at time zone $2)::date::text from public.wrong_questions where id=$1", [qid, familyZone]);
         assert.equal(next,datePlus(today,days));
       }
     }
