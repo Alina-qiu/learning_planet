@@ -153,6 +153,79 @@ export async function onboardingCases({client,scalar,login,denied,check,otherUid
     }
     await auth();
   });
+  await check('only an actual first template task unlocks the guide; future schedules, sibling tasks, challenges and excused days do not',async()=>{
+    const id=await scalar("select public.create_child($1,'New reader',2::smallint)",[family]);
+    await configure(id,[]);
+    await advance(id,0,'explorer');
+    await advance(id,1,'starter_rabbit');
+    await advance(id,2);
+    const today=(await overview(id)).today;
+    const tomorrow=await scalar('select ($1::date+1)::text',[today]);
+    const reading={title:'Today reading',recurrence:'daily',starts_on:today,ends_on:tomorrow,
+      start_time:'08:00',due_time:'20:00',coins:15,xp:12,minimum_seconds:0};
+    const future=await scalar('select public.save_task_schedule($1,$2)',[
+      id,{...reading,title:'Tomorrow writing',starts_on:tomorrow},
+    ]);
+    assert.equal((await overview(id)).has_template,true);
+    assert.equal((await overview(id)).has_task,false);
+    await client.query('reset role');
+    await client.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({role:'service_role'})]);
+    await client.query('select public.generate_scheduled_tasks($1,$2)',[id,tomorrow]);
+    await auth();
+    assert.equal(await scalar('select count(*)::int from public.task_instances where template_id=$1 and due_date=$2',[future,tomorrow]),1);
+    await scalar("select public.create_daily_challenge($1,$2,'Try reading',0)",[id,randomUUID()]);
+    assert.equal((await overview(id)).has_task,false);
+    await denied('select public.finish_onboarding($1)',[id]);
+
+    const planTemplate=await scalar('select public.save_task_schedule($1,$2)',[id,{
+      ...reading,title:'Excused plan',long_plan:true,minimum_rate:.8,bonus_coins:50,bonus_xp:50,
+    }]);
+    const plan=await scalar('select id from public.long_plans where template_id=$1',[planTemplate]);
+    await client.query("select public.approve_plan_leave($1,$2,'Rest today')",[plan,today]);
+    assert.equal((await overview(id)).has_task,false);
+    await denied('select public.finish_onboarding($1)',[id]);
+    const create='select public.create_starter_task($1,$2)';
+    const starter=await scalar(create,[id,reading]);
+    assert.notEqual(starter,future);
+    assert.notEqual(starter,planTemplate);
+    assert.equal((await overview(id)).has_task,true);
+    assert.equal(await scalar(create,[id,reading]),starter);
+    const task=await scalar('select id from public.task_instances where template_id=$1 and due_date=$2',[starter,today]);
+    await client.query('select public.start_task($1)',[task]);
+    assert.equal(await scalar(create,[id,reading]),starter);
+    // Represent the elapsed family day while retaining the real, already-started instance.
+    await client.query('reset role');
+    await client.query('update public.task_instances set due_date=$2::date-1 where id=$1',[task,today]);
+    await auth();
+    assert.equal((await overview(id)).has_task,true);
+    await client.query('select public.finish_onboarding($1)',[id]);
+    const completed=(await overview(id)).child.onboarding_completed_at;
+    assert.ok(completed);
+    assert.equal(await scalar('select count(*)::int from public.ledger_entries where child_id=$1',[id]),0);
+    // Pre-upgrade families whose guide was already accepted with only a future
+    // template retain the original completion timestamp and can reopen it.
+    await client.query('reset role');
+    await client.query('update public.children set guide_step=3,starter_rules_at=now(),onboarding_completed_at=now() where id=$1',[sibling]);
+    await auth();
+    const legacy=await scalar('select public.save_task_schedule($1,$2)',[sibling,{...reading,starts_on:tomorrow}]);
+    const previous=(await overview(sibling)).child.onboarding_completed_at;
+    await client.query('select public.finish_onboarding($1)',[sibling]);
+    assert.equal((await overview(sibling)).has_task,true);
+    assert.equal((await overview(sibling)).child.onboarding_completed_at,previous);
+    assert.equal(await scalar(create,[sibling,reading]),legacy);
+  });
+  await check('replaying an accepted first task after approved leave preserves the original template and excused instance',async()=>{
+    const id=await scalar("select public.create_child($1,'Starter plan',2::smallint)",[family]);
+    const today=(await overview(id)).today;
+    const config={title:'First reading',recurrence:'daily',starts_on:today,ends_on:today,start_time:'08:00',
+      due_time:'20:00',coins:10,xp:8,minimum_seconds:0,long_plan:true,minimum_rate:.8,bonus_coins:50,bonus_xp:50};
+    const template=await scalar('select public.create_starter_task($1,$2)',[id,config]);
+    const plan=await scalar('select id from public.long_plans where template_id=$1',[template]);
+    await client.query("select public.approve_plan_leave($1,$2,'Sick today')",[plan,today]);
+    assert.equal(await scalar('select public.create_starter_task($1,$2)',[id,config]),template);
+    assert.equal(await scalar('select count(*)::integer from public.task_templates where child_id=$1',[id]),1);
+    assert.equal(await scalar('select status from public.task_instances where child_id=$1',[id]),'skipped');
+  });
   await check('profile metadata and guide progress are exported and removed by real child deletion without touching siblings',async()=>{
     const counts=(await scalar('select public.preview_child_export($1)',[child])).counts, exportId=randomUUID();
     await client.query('select public.prepare_child_export($1,$2,$3,$4)',[child,exportId,counts,'导出孩子数据']);

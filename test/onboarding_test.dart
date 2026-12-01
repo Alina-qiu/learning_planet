@@ -510,6 +510,35 @@ void main() {
     },
   );
   testWidgets(
+    'a future schedule leaves the guide open for a task the child can start today',
+    (tester) async {
+      final repository = StarterRepository();
+      repository.data['has_template'] = true;
+      (repository.data['child'] as Map<String, Object?>).addAll({
+        'guide_step': 3,
+        'starter_rules_at': '2026-11-05',
+      });
+      await show(
+        tester,
+        const GettingStartedScreen(childId: 'child', familyId: 'family'),
+        starter: repository,
+      );
+      final finish = find.widgetWithText(FilledButton, '设置完成，开始冒险');
+      await tester.scrollUntilVisible(
+        finish,
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.widget<FilledButton>(finish).onPressed, isNull);
+      expect(find.text('首个任务已创建'), findsNothing);
+      await tap(tester, '创建今天的任务');
+      await tap(tester, '保存配置');
+      expect(repository.tasks.single.startsOn, DateTime(2026, 11, 5));
+      await tap(tester, '设置完成，开始冒险');
+      expect(repository.finishes, 1);
+    },
+  );
+  testWidgets(
     'parent configuration asks for PIN while child guide can continue and cancel performs no writes',
     (tester) async {
       final repository = StarterRepository();

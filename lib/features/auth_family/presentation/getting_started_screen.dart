@@ -159,6 +159,7 @@ class _GettingStartedScreenState extends ConsumerState<GettingStartedScreen> {
             final step = child['guide_step'] as int;
             final rules = child['starter_rules_at'] != null;
             final task = data['has_task'] == true;
+            final needsTaskToday = !task && data['has_template'] == true;
             final complete = child['onboarding_completed_at'] != null;
             return ListView(
               padding: const EdgeInsets.all(16),
@@ -313,7 +314,12 @@ class _GettingStartedScreenState extends ConsumerState<GettingStartedScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(task ? '首个任务已创建' : '家长准备：创建第一个任务'),
-                        const Text('从家庭今天开始，保存后生成真实任务；创建和引导都不会直接发奖。'),
+                        if (!task)
+                          Text(
+                            needsTaskToday
+                                ? '已有任务安排。请再创建一项今天可以开始的任务。'
+                                : '从家庭今天开始，保存后即可在大厅开始任务。',
+                          ),
                         OutlinedButton(
                           onPressed: _busy
                               ? null
@@ -327,7 +333,13 @@ class _GettingStartedScreenState extends ConsumerState<GettingStartedScreen> {
                                   ),
                                 )
                               : () => _firstTask(data),
-                          child: Text(task ? '查看任务配置' : '创建第一个任务'),
+                          child: Text(
+                            task
+                                ? '查看任务配置'
+                                : needsTaskToday
+                                ? '创建今天的任务'
+                                : '创建第一个任务',
+                          ),
                         ),
                       ],
                     ),
