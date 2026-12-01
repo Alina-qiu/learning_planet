@@ -65,6 +65,17 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 & ./scripts/local_backend.ps1 -Command stop
 ```
 
+## 备份和恢复电脑上的家庭试用
+
+要换目录或换电脑继续使用同一份持久试用数据，由运行服务的人操作。下面的步骤已在同一台 Windows 电脑的两个独立目录间验证。
+
+1. 在每台使用中的手机上确认需要保留的离线记录已同步。回到源电脑，在项目目录执行 `& ./scripts/local_backend.ps1 -Command stop`，等待服务正常退出。
+2. 复制项目根目录下完整的 `.learning-planet-trial`，包括其中的隐藏文件。它包含这个服务上所有家庭的账号数据、私有文件和本机签名凭据。把这一份副本保存在只有服务管理者可访问的位置。给同学家长查阅单个孩子的记录，可在 App 中导出该孩子的 ZIP。
+3. 在目标位置准备相同版本的项目和兼容的本机服务工具。选择尚未启动过本机服务的新项目目录，将备份复制进去，使 `.learning-planet-trial` 直接位于项目根目录，再执行 `& ./scripts/local_backend.ps1 -KeepData`。启动器会从备份恢复签名配置。
+4. 用原账号打开家庭，核对一张错题原图、最近一项完成任务和孩子的余额。已同步的内容可继续使用。手机上尚未同步的数据仍在原设备。
+
+本机演练核对了原登录会话、续期登录、家长 PIN、两份图片文件的实际字节和另一家庭的访问权限。恢复后重放同一条任务完成记录，金币和 XP 各仍只有一笔。[恢复用例](../scripts/test_persistent_storage.mjs)
+
 ## 在其他电脑或代码更新后构建
 
 新检出的源码需要安装仓库的 npm 依赖以取得 Deno。按本机集成环境准备 Node 24、PostgREST、GoTrue、Storage 和 MinIO，以及 Android SDK 和 Flutter。用 Node 24 配套的 npm 执行 `npm ci` 并运行 `flutter pub get`，再按上面的步骤启动服务。[本机服务工具](STORAGE_INTEGRATION.md) · [Android 工具和构建](ANDROID_BUILD.md)

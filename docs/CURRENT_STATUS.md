@@ -1,8 +1,10 @@
 # 当前需求覆盖与验收状态
 
-核对日期为 2026-12-01。本文汇总当前交付范围及验收进度。[历次开发记录](PROGRESS.md)
+核对日期为 2026-12-02。本文汇总当前交付范围及验收进度。[历次开发记录](PROGRESS.md)
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
+
+提交 `f0eccc3` 在「家庭与孩子」中提供按姓名选择的孩子导出入口。家长可以把 ZIP 留存查阅。用 `-KeepData` 的服务管理者可以停机复制整个试用目录，在新位置恢复所有家庭的账号、私有图片和账本。新版 PDF 中的中英文混排算式和带声调的拼音可准确复制。本机已使用两户虚构家庭复验 DeepSeek 服务端适配的三个功能，外部模型调用 0 次。[本轮交付与安装包](../build/local-restore-worksheet-20261201/DELIVERY.md) · [导出与恢复](LOCAL_DEBUG.md#备份和恢复电脑上的家庭试用) · [题卷样张](PDF_INTEGRATION.md#复制题目和答案)
 
 提交 `d606bcc` 的家长日报、周报、月报可查看本期通过第 30 天复测的原错题数和今天题库的掌握分布。校对错题时可单独采纳 AI 建议的语文、数学或英语，保存后生效。离线打卡遇到数据库连接池暂忙也会自动重试。本机通过 1,051 项 Flutter 测试和 442 项数据库检查，真实模型调用 0 次。[本轮试用与验证](../build/family-report-mastery-20261201/DELIVERY.md) · [报告口径](LEARNING_REPORTS.md) · [AI 设置](AI_ANALYSIS.md)
 
@@ -10,7 +12,7 @@
 
 小范围家庭试用可先保持 AI 关闭，并把每户每月的请求上限设为 1 次、预估预算设为 1 元。错题分类、相似题及周报均经过本机模型模拟服务验证，真实供应商费用为 0 元。家长授权变更后，旧的 AI 审核页面会收起内容，迟到的分类建议也不会填进另一个孩子的草稿。提交 `8cc5a2f` 通过 1,019 项 Flutter 测试和静态分析。[AI 设置与计费](AI_ANALYSIS.md) · [该版验证记录](../build/ai-family-scope-20261201/DELIVERY.md)
 
-Android 16 模拟器以已登录家庭强停冷启动提交 `28e2394` 的 Release 版本，完整首页和可操作的任务按钮三次均在 6 秒内出现，最慢一次约 5.50 秒。[本版逐次冷启动](../build/worksheet-picking-20261201/performance/verified-results.json) · [此前 AI 版本对照](../build/ai-family-scope-20261201/performance-final/verified-results.json)
+Android 16 模拟器以已登录家庭强停冷启动提交 `f0eccc3` 的 Release 版本，完整首页和可操作的任务按钮三次均在 6 秒内出现，最慢 5.707 秒。该版 1,054 项 Flutter 测试通过，静态分析通过，数据库全量通过 443 项检查。[本版逐次冷启动](../build/local-restore-worksheet-20261201/performance/verified-results.json) · [安装包与验证](../build/local-restore-worksheet-20261201/DELIVERY.md)
 
 本机试用服务遇到错题图片存储启动较慢时，会在第 60 秒提示继续等待。首次建库若在最后登记时中断，可在原目录用 `-KeepData` 重启，启动器会校验并恢复已完成迁移的原库。[安装与恢复步骤](LOCAL_DEBUG.md) · [本机验收](../build/local-storage-startup-20261201/DELIVERY.md)
 

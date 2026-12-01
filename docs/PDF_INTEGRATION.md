@@ -8,7 +8,11 @@
 
 本机用虚构题目生成了两份样张。竖版按「绿水 → 数学加法 → 银行」排序，答案和解析在第二页；横版拼音默写只含题目，例句遮住了要填写的词语。三页均已目视核对。[混合练习与参考答案](../build/worksheet-picking-20261201/pdf-final/local-service-mixed.pdf) · [横版拼音默写](../build/worksheet-picking-20261201/pdf-final/local-service-pinyin.pdf) · [本机验收](../build/worksheet-picking-20261201/DELIVERY.md)
 
-在 Android 系统保存的样张中，算式 `ORBIT 11 + 7 = ?` 在题页上显示正确。该行部分数字字形缺少用于还原文本的 Unicode 映射，使用部分 PDF 阅读工具复制或提取算式时，数字可能丢失或变成其他字符。[系统保存的原文件](../build/worksheet-picking-20261201/device/worksheet-family-test.pdf) · [该页渲染图](../build/worksheet-picking-20261201/device/07-exported-page.png)
+## 复制题目和答案
+
+用新版生成练习卷后，可以从 PDF 复制混排的算式、中文和带声调的拼音。旧版样张中的 `ORBIT 11 + 7 = ?` 显示正确，但在部分阅读器复制时会丢失数字或出现无关汉字。新版为实际绘制的字形记录对应原文，还能区分 `fi` 两个字母和单个连字 `ﬁ`。同一份两页样张用两种独立的文本提取工具核对，题面、答案和解析中的数字及拼音均正确，按相同分辨率渲染的两页与旧版逐像素一致。[新练习卷](../build/local-restore-worksheet-20261201/pdf/v4.pdf) · [提取与页面对照](../build/local-restore-worksheet-20261201/pdf/comparison.json)
+
+部署时配套使用迁移 091 和 `a4-v4` 渲染器。新创建的练习卷及重新领取渲染租约的任务使用新版。历史中已生成的文件保留原样；要取得可准确复制数字的旧卷，请重新选题生成一份。[迁移 091](../supabase/migrations/202612010091_worksheet_text_mapping.sql) · [真实服务生成的题卷](../build/local-restore-worksheet-20261201/integration/local-service-mixed.pdf)
 
 ## 2026-11-27 拼音题页与答案页
 
@@ -16,7 +20,7 @@
 
 本机从家长会话保存“绿水”并发起组卷，通过 Deno 和私有 Storage 生成文件，再由 Flutter 下载。两份 PDF 共三页，已逐页检查拼音和田字格。题页遮住语境中的汉字答案。下载文件与 Node 对相同题目快照生成的文件逐字节一致。3 项客户端检查和 4 组服务流程通过，包含上传失败重试、成功回执丢失和过期文件清理。[联调回归](../scripts/test_worksheet_integration.mjs) · [本机样张与摘要](../build/demo-20261127/worksheet/local-service-pdf-validation.json)
 
-部署组卷服务时需要配套使用迁移 076 和 `a4-v3` 渲染器。新任务和重新领取的任务使用新版。已生成的 PDF 保留原文件，有效的旧租约可按其原版本完成。[迁移 076](../supabase/migrations/202611270076_worksheet_pinyin_tones.sql)
+该版本使用迁移 076 和 `a4-v3` 渲染器修正声调。[迁移 076](../supabase/migrations/202611270076_worksheet_pinyin_tones.sql)
 
 ## 2026-11-05 本机联调记录
 
