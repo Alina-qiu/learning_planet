@@ -15,7 +15,9 @@
 
 看到 `LOCAL_BACKEND_READY http://127.0.0.1:54321` 后，保持这个窗口打开。服务仅监听电脑回环地址。已配置服务依赖的其他系统可用 `node scripts/local_backend.mjs start --keep-data` 启动。
 
-如果首次启动在显示就绪前中断，可以在原项目目录重跑同一命令。服务确认数据库属于这次未完成的初始化且已经停止时，会将它保留在 `.learning-planet-trial/database-interrupted-…`，随后重新初始化。如果提示 PostgreSQL 进程锁仍在，请先检查前一个服务窗口和进程。
+如果看到「错题图片存储服务已启动 60 秒，仍在准备中」，请保持当前窗口打开。启动器会继续等待同一个存储进程，从启动该进程算起最多 120 秒。存储接口返回成功、迁移和其余服务都就绪后才可登录。进程提前退出时，窗口会直接报告错误。
+
+如果首次启动在显示就绪前中断，请在原项目目录重跑同一命令。若数据库已完成迁移，仅最后一次登记文件改名被打断，启动器会核对原数据库的身份和迁移记录，直接继续使用它。若初始化只完成了一部分，启动器会先把已识别且已停止的目录保存在 `.learning-planet-trial/database-interrupted-…`，再重新初始化。如果提示 PostgreSQL 进程锁仍在，请先检查前一个服务窗口和进程。[中断恢复验收](../build/local-storage-startup-20261201/recovery/verification.json)
 
 ## 2. 打开模拟器并安装 APK
 
@@ -94,7 +96,7 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 
 2026-11-06完成[离线奖励页实际APK联调](OFFLINE_ECONOMY.md)：API36申请、审批、履约、服务断开/进程重启、三个标签缓存及恢复连接自动刷新通过，账本ID不变。Edge冷启动也改用最多60秒的OPTIONS/204就绪检查并记录耗时；Storage首次超时及第二次Edge超时保留在验证记录中。更新安装包及启动性能限制见[构建说明](ANDROID_BUILD.md)。本轮临时服务与专用模拟器在验证后关闭，重新使用需按下文启动。
 
-2026-11-06补齐[复习记录重开与离线查看](REVIEW_RECORDS.md)，并修复本机Storage启动等待和MinIO初始化竞争。服务仍需看到`LOCAL_BACKEND_READY`才能安装联调；Storage就绪检查上限为60秒，超时会报告最后检查状态并关闭本次服务。最新产物和检查结果见[构建说明](ANDROID_BUILD.md)。
+2026-11-06 补齐[复习记录重开与离线查看](REVIEW_RECORDS.md)，并修复本机 Storage 启动等待和 MinIO 初始化竞争。当时的版本等待 60 秒后会报告最后一次检查状态。当前版本的等待时间见上方启动步骤。[构建说明](ANDROID_BUILD.md)
 
 后续同日已完成[实际App离线复习联调](REVIEW_DEVICE_INTEGRATION.md)，并更新两个APK：修复复习输入被后台刷新打断及同步中心展开状态丢失。完整722项Flutter通过；三题离线作答、重启及恢复连接后入账30金币/30XP。以下首次使用流程的719项计数及旧包摘要为此前独立记录，最新产物见[构建说明](ANDROID_BUILD.md)。
 
