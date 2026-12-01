@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/domain/family.dart';
@@ -61,8 +63,13 @@ class FakeReminders extends Fake implements ReviewReminderRepository {
   var state = ReviewReminder.fromJson(stateJson());
   final calls = <({int minutes, int revision, String id})>[];
   bool loseReply = false;
+  Object? loadError, setError;
   @override
-  Future<ReviewReminder> load(String taskId) async => state;
+  Future<ReviewReminder> load(String taskId) async {
+    if (loadError case final error?) throw error;
+    return state;
+  }
+
   @override
   Future<ReviewReminder> set(
     String taskId,
@@ -71,6 +78,7 @@ class FakeReminders extends Fake implements ReviewReminderRepository {
     String id,
   ) async {
     calls.add((minutes: minutes, revision: revision, id: id));
+    if (setError case final error?) throw error;
     state = ReviewReminder.fromJson(
       stateJson(
         revision: revision + 1,
@@ -354,6 +362,89 @@ void main() {
       expect(find.text('重试本机提醒'), findsOneWidget);
     },
   );
+  testWidgets(
+    'reminder failures show family guidance without raw error details',
+    (tester) async {
+      const privateId = 'b1d97210-480f-4edc-aef6-32809a516276';
+      final repo = FakeReminders()
+        ..loadError = FormatException('invalid task_instances $privateId');
+      final scheduler = FakeScheduler();
+      await show(tester, repo, scheduler);
+      expect(find.text('读取失败。请点“重新核对”查看最新预约。'), findsOneWidget);
+      expect(find.textContaining(privateId), findsNothing);
+      repo.loadError = null;
+      await tester.tap(find.text('重新核对'));
+      await tester.pumpAndSettle();
+      for (final (error, guidance) in [
+        (
+          const PostgrestException(
+            message: '该时点处于安静时段，请选择其他时间',
+            code: 'P0001',
+            details: privateId,
+          ),
+          '这个时间是家庭安静时段，请选其他时间。',
+        ),
+        (
+          const PostgrestException(message: '提醒时间已跨到次日，请选择更早的时间'),
+          '这个时间已到第二天，请选今天更早的时间。',
+        ),
+        (
+          const PostgrestException(
+            message: '提醒已在其他设备更新，请刷新后再选择',
+            code: '40001',
+            hint: privateId,
+          ),
+          '预约已在其他设备上更改，请点“重新核对”后再选择。',
+        ),
+        (
+          const PostgrestException(
+            message: 'permission denied for table $privateId',
+            code: '42501',
+          ),
+          '当前账号无法访问这次复习，请重新打开复习。',
+        ),
+        (
+          const PostgrestException(
+            message: '该时点处于安静时段，请选择其他时间 $privateId',
+            details: privateId,
+          ),
+          '请点“重新核对”查看最新预约。',
+        ),
+      ]) {
+        repo.setError = error;
+        await tester.tap(find.text('约 15 分钟后'));
+        await tester.pumpAndSettle();
+        expect(find.text('未能设置。$guidance'), findsOneWidget);
+        expect(find.textContaining(privateId), findsNothing);
+        expect(find.text('重试原请求'), findsNothing);
+      }
+      repo.setError = null;
+      scheduler.applying = () async => throw PlatformException(
+        code: 'native_$privateId',
+        message: 'DB $privateId',
+        details: {'id': privateId},
+      );
+      await tester.tap(find.text('约 15 分钟后'));
+      await tester.pumpAndSettle();
+      expect(find.text('预约已保存，本机提醒同步失败。请稍后点“重试本机提醒”。'), findsOneWidget);
+      await tester.tap(find.text('重试本机提醒'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机提醒同步失败。请稍后点“重试本机提醒”。'), findsOneWidget);
+      expect(find.textContaining(privateId), findsNothing);
+      scheduler.applying = () async => throw const SocketException(privateId);
+      await tester.tap(find.text('重新核对'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机提醒同步失败。请检查网络连接后重试。'), findsOneWidget);
+      expect(find.textContaining(privateId), findsNothing);
+      expect(repo.calls, hasLength(6));
+      await tester.tap(find.text('取消这次预约'));
+      await tester.pumpAndSettle();
+      expect(find.text('预约已取消，本机提醒同步失败。请检查网络连接后重试。'), findsOneWidget);
+      expect(find.text('重试本机提醒'), findsOneWidget);
+      expect(find.text('重试原请求'), findsNothing);
+      expect(repo.calls.last.minutes, 0);
+    },
+  );
   test(
     'iPhone receipt matches the native 60 slots, including recently due reminders',
     () async {
@@ -415,6 +506,10 @@ void main() {
       await tester.tap(find.text('约 60 分钟后'));
       await tester.pumpAndSettle();
       expect(find.text('重试本机提醒'), findsOneWidget);
+      expect(
+        find.text('预约已保存，本机提醒同步失败。这次提醒还没排到这台设备上。请检查通知设置，或等其他提醒减少后重试。'),
+        findsOneWidget,
+      );
       schedules.rows = () => [
         slot(repo.state.at!, ['other', 'task']),
       ];
