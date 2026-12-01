@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {daytimeReviewZone} from './fixtures/review_generation.mjs';
 
 export async function taskPushQueueCases({client,scalar,login,denied,check}) {
   const admin=()=>client.query('reset role');
@@ -24,6 +25,24 @@ export async function taskPushQueueCases({client,scalar,login,denied,check}) {
     const authorize=async j=>{await service();return scalar('select public.authorize_task_push_job($1,$2)',[j.job_id,j.lease_token]);};
     const finish=async(j,outcome)=>{await service();return scalar('select public.finish_task_push_job($1,$2,$3)',[j.job_id,j.lease_token,outcome]);};
     return {owner,family,child,task,at,device,secret,nonce,token,enqueue,claim,authorize,finish};
+  }
+  async function dueReview() {
+    const f=await fixture();
+    await admin();
+    const zone=await daytimeReviewZone(scalar);
+    await client.query('update public.families set timezone=$2 where id=$1',[f.family,zone]);
+    await client.query('update public.task_instances set scheduled_at=null,due_at=null where id=$1',[f.task]);
+    const review=await scalar(`insert into public.task_instances(child_id,title,due_date,source_type,idempotency_key)
+      values($1,'Due review',(now() at time zone $2)::date,'automatic_wrong_review',$3) returning id`,[f.child,zone,randomUUID()]);
+    const change=async(delay,revision)=>{
+      await login(f.owner);
+      return scalar('select public.set_review_reminder($1,$2,$3,$4)',[review,delay,randomUUID(),revision]);
+    };
+    await change(15,0);
+    // Move only the initial appointment into the delivery window. Exercise all edits through the public RPC.
+    await admin();
+    await client.query('update public.review_reminder_requests set remind_at=$2 where task_id=$1',[review,f.at]);
+    return {...f,change};
   }
   await check('task push queue and dispatcher are service-only; due slots merge and provider acceptance never reads a task',async()=>{
     const f=await fixture();
@@ -61,6 +80,56 @@ export async function taskPushQueueCases({client,scalar,login,denied,check}) {
     assert.equal(await f.enqueue(),1);const [j]=await f.claim();assert.equal((await f.authorize(j)).status,'authorized');
     await admin();await client.query('update public.review_reminder_requests set remind_at=null,revision=2,delay_minutes=0 where task_id=$1',[f.task]);
     assert.equal((await f.authorize(j)).status,'cancelled');
+  });
+  await check('cancelled and rescheduled reviews leave the claim quota for live reminders',async()=>{
+    for(const delay of [0,30]) {
+      const f=await dueReview();
+      const regular=new Date(f.at.getTime()+30000);
+      await client.query('update public.task_instances set scheduled_at=$2 where id=$1',[f.task,regular]);
+      assert.equal(await f.enqueue(),2);
+      const updated=await f.change(delay,1);
+      assert.equal(updated.revision,2);
+      assert.equal(updated.remind_at!==null,delay>0);
+      const [claim]=await f.claim(1);
+      const live=await f.authorize(claim);
+      assert.equal(live.status,'authorized');
+      assert.equal(Number(live.data.scheduled_ms),regular.getTime());
+      assert.deepEqual(await f.claim(1),[]);
+    }
+  });
+  await check('a provider retry after a review change only requeues a still-current merged slot',async()=>{
+    for(const scenario of ['cancel','reschedule','merged']) {
+      const f=await dueReview();
+      if(scenario==='merged') await client.query('update public.task_instances set scheduled_at=$2 where id=$1',[f.task,f.at]);
+      assert.equal(await f.enqueue(),1);
+      const [claim]=await f.claim(1);
+      assert.equal((await f.authorize(claim)).status,'authorized');
+      await f.change(scenario==='reschedule'?30:0,1);
+      const result=await f.finish(claim,'retry');
+      assert.equal(result.status,scenario==='merged'?'queued':'cancelled',scenario);
+      assert.equal((await f.finish(claim,'accepted')).status,'stale');
+      await admin();
+      await client.query('update public.task_push_jobs set next_attempt_at=now() where id=$1',[claim.job_id]);
+      const again=await f.claim(1);
+      if(scenario==='merged') {
+        assert.equal(again.length,1);
+        assert.equal(again[0].job_id,claim.job_id);
+        assert.notEqual(again[0].lease_token,claim.lease_token);
+        assert.equal((await f.authorize(again[0])).status,'authorized');
+      } else assert.deepEqual(again,[]);
+    }
+  });
+  await check('provider acceptance received after review cancellation stays idempotent and never acknowledges the task',async()=>{
+    const f=await dueReview();
+    await f.enqueue();
+    const [claim]=await f.claim(1);
+    assert.equal((await f.authorize(claim)).status,'authorized');
+    await f.change(0,1);
+    assert.equal((await f.finish(claim,'accepted')).status,'sent');
+    assert.equal((await f.finish(claim,'accepted')).status,'sent');
+    assert.deepEqual(await f.claim(),[]);
+    await admin();
+    assert.equal(await scalar('select count(*)::int from public.reminder_receipts where child_id=$1',[f.child]),0);
   });
   await check('task token rotation and changed device scope fence stale workers and invalid-token results',async()=>{
     const f=await fixture();await f.enqueue();let [j]=await f.claim();await f.authorize(j);

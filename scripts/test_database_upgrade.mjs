@@ -314,6 +314,23 @@ const checkpoints = new Map([
     await capture('review_reminder_requests', 'task_id=$1', [data.snoozeTask]);
     await capture('audit_logs', "action='review_reminder_changed' and target_id=$1", [data.snoozeTask]);
   }]],
+  ['202612010087_review_reminder_acceptance_time.sql', ['087: a task push authorized before the queue upgrade', async () => {
+    const device=randomUUID(), nonce=randomUUID(), secret=randomUUID()+randomUUID(), registration='ab'.repeat(32);
+    await login(snoozeOwner);
+    const child=await scalar('select id from public.children where family_id=$1',[data.snoozeFamily]);
+    const day=await scalar('select public.family_today($1)',[child]);
+    await scalar('select public.prepare_task_push_device($1,$2,$3,1,$4)',[child,device,secret,nonce]);
+    await scalar('select public.activate_task_push_device($1,$2,1,$3)',[device,secret,registration]);
+    await clearIdentity();
+    await client.query(`insert into public.task_instances(child_id,title,due_date,source_type,idempotency_key,scheduled_at)
+      values($1,'Historical reminder',$3,'parent_template',$2,now()-interval '6 minutes')`,[child,randomUUID(),day]);
+    await client.query('set role service_role');
+    assert.equal(await scalar('select public.enqueue_task_push_jobs()'),1);
+    const [lease]=await scalar('select public.claim_task_push_jobs(1)');
+    const message=await scalar('select public.authorize_task_push_job($1,$2)',[lease.job_id,lease.lease_token]);
+    assert.equal(message.status,'authorized');
+    data.taskPush087={lease,message,child};
+  }]],
 ]);
 
 try {
@@ -334,6 +351,19 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('existing task-push-v1 payload and running lease can still settle once after the queue upgrade', async () => {
+    const {lease,message,child}=data.taskPush087;
+    await clearIdentity();
+    await client.query('set role service_role');
+    const args=[lease.job_id,lease.lease_token];
+    const current=await scalar('select public.authorize_task_push_job($1,$2)',args);
+    assert.deepEqual(Object.keys(current.data).sort(),Object.keys(message.data).sort());
+    for(const key of ['version','message_id','scope_nonce','scheduled_ms','settings_version']) assert.equal(current.data[key],message.data[key]);
+    assert.equal(current.data.version,'task-push-v1');
+    for(let i=0;i<2;i++) assert.equal((await scalar("select public.finish_task_push_job($1,$2,'accepted')",args)).status,'sent');
+    await clearIdentity();
+    assert.equal(await scalar('select count(*)::int from public.reminder_receipts where child_id=$1',[child]),0);
+  });
   await check('historical empty windows survive upgrade and can be taken off sale, corrected and relisted', async () => {
     await login(pendingOwner);
     await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
