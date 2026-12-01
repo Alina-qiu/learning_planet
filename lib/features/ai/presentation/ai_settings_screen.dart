@@ -106,7 +106,7 @@ class _FamilySettingsState extends ConsumerState<_FamilySettings> {
           'budget_cents': _budget,
           'retention_days': _days,
         });
-    if (_allowed && ModalRoute.isCurrentOf(context) == true) {
+    if (mounted && _allowed && ModalRoute.isCurrentOf(context) == true) {
       setState(() => _assign(s));
       ScaffoldMessenger.of(
         context,
