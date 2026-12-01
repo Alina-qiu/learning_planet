@@ -21,6 +21,7 @@ import 'package:learning_planet/features/tasks/presentation/reminder_settings_di
 import 'package:learning_planet/features/tasks/presentation/schedule_management_screen.dart';
 
 import 'review_reminder_test.dart' show NoTaskRemote, FakeScheduler;
+import 'offline_tasks_test.dart' show FakeTaskRemote;
 import 'scheduling_and_notifications_test.dart'
     show FakeNotifications, schedulerFor, reminder, config;
 import 'support/mock_supabase.dart';
@@ -37,7 +38,7 @@ class CacheTasks extends OfflineTaskRepository {
         autoSync: false,
       );
   @override
-  Future<List<TaskItem>> loadTasks(String childId) async => [];
+  Future<List<TaskItem>> loadReminderTasks(String childId) async => [];
 }
 
 class SettingsRepository extends Fake implements ScheduleRepository {
@@ -88,6 +89,70 @@ void main() {
       });
     });
     tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    test(
+      'a delayed reminder read for one child keeps the other child selected for a task start',
+      () async {
+        final backend = MockSupabase();
+        addTearDown(backend.close);
+        await backend.signIn();
+        final store = OfflineStore(NativeDatabase.memory());
+        addTearDown(store.close);
+        final now = DateTime.utc(2026, 9, 16, 8);
+        final remote = FakeTaskRemote(() => now)
+          ..seed('first')
+          ..seed('second');
+        final tasks = OfflineTaskRepository(
+          store: store,
+          remote: remote,
+          live: SupabaseTaskRepository(backend.client),
+          accountId: () => backend.client.auth.currentUser?.id,
+          autoSync: false,
+          clock: () => now,
+        )..setForeground(false);
+        addTearDown(tasks.dispose);
+        await tasks.loadTasks('second');
+        await tasks.loadTasks('first');
+        remote.online = false;
+        await tasks.start('task-first');
+        await tasks.complete('task-first');
+        final schedules = ScheduleRepository(backend.client, offline: tasks);
+        final entered = Completer<void>(), release = Completer<void>();
+        final merged = {
+          ...reminder('merged', 60),
+          'tasks': [
+            {'task_id': 'task-first', 'title': '已完成'},
+            {'task_id': 'unrelated', 'title': '待开始'},
+          ],
+        };
+        backend.handle = (r) async {
+          expect(MockSupabase.body(r)['target_child_id'], 'first');
+          entered.complete();
+          await release.future;
+          return MockSupabase.json(r, [merged]);
+        };
+        final pending = schedules.loadReminders('first');
+        await entered.future;
+        expect((await tasks.loadTasks('second')).single.id, 'task-second');
+        release.complete();
+        expect((await pending).single['titles'], '待开始');
+        await tasks.start('task-second');
+        expect(
+          (await store.commands(
+            MockSupabase.firstUser,
+            childId: 'second',
+          )).single['task_id'],
+          'task-second',
+        );
+        expect(
+          (await store.commands(
+            MockSupabase.firstUser,
+            childId: 'first',
+          )).map((r) => r['task_id']),
+          ['task-first', 'task-first'],
+        );
+      },
+    );
 
     for (final operation in ['settings', 'receipt']) {
       test(

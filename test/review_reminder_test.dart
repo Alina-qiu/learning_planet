@@ -43,7 +43,7 @@ class ReminderCacheTasks extends OfflineTaskRepository {
         autoSync: false,
       );
   @override
-  Future<List<TaskItem>> loadTasks(String childId) async => [];
+  Future<List<TaskItem>> loadReminderTasks(String childId) async => [];
 }
 
 Map<String, dynamic> stateJson({

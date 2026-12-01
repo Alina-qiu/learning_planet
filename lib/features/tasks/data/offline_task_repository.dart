@@ -436,11 +436,15 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         local.day == day.day;
   }
 
-  Future<_TaskRead> _prepare(String childId, {bool includeTasks = false}) {
+  Future<_TaskRead> _prepare(
+    String childId, {
+    bool includeTasks = false,
+    bool selectChild = true,
+  }) {
     final owner = _account();
     // Selecting the next child takes effect before either child's SQLite read
     // returns. A late reply or a background retry cannot retarget a click.
-    _setActiveChild(childId);
+    if (selectChild) _setActiveChild(childId);
     final key = (owner, childId, store.privacyGeneration);
     final existing = _preparing[key];
     if (existing != null && (!includeTasks || !existing.readingSummary)) {
@@ -515,8 +519,22 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   }
 
   @override
-  Future<List<TaskItem>> loadTasks(String childId) async {
-    final read = await _prepare(childId, includeTasks: true);
+  Future<List<TaskItem>> loadTasks(String childId) =>
+      _loadTasks(childId, selectChild: true);
+
+  /// Reminder polling may finish after the child on screen changes.
+  Future<List<TaskItem>> loadReminderTasks(String childId) =>
+      _loadTasks(childId, selectChild: false);
+
+  Future<List<TaskItem>> _loadTasks(
+    String childId, {
+    required bool selectChild,
+  }) async {
+    final read = await _prepare(
+      childId,
+      includeTasks: true,
+      selectChild: selectChild,
+    );
     _checkRead(read.owner, read.privacy);
     final cache = read.snapshot;
     final tasks = {

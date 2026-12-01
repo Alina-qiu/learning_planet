@@ -70,10 +70,8 @@ class ScheduleRepository {
 
   /// Fence in-flight loads and remove old cached plans even when the write reply
   /// is lost. The next online load reconciles the authoritative appointment.
-  Future<T> changeReminders<T>(
-    String childId,
-    Future<T> Function() action,
-  ) => _changeReminderPlan(childId, action);
+  Future<T> changeReminders<T>(String childId, Future<T> Function() action) =>
+      _changeReminderPlan(childId, action);
 
   Future<T> _changeReminderPlan<T>(
     String childId,
@@ -290,7 +288,7 @@ class ScheduleRepository {
       if (cached == null || (cached['version'] ?? 0) != version) rethrow;
       rows = (cached['items'] as List).cast<Map<String, dynamic>>();
     }
-    final projected = await offline?.loadTasks(childId);
+    final projected = await offline?.loadReminderTasks(childId);
     await checkVersion();
     return projected == null ? rows : filterTaskReminders(rows, projected);
   }
