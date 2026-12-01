@@ -42,34 +42,37 @@ class EconomyHarness {
     final child = args['target_child_id'] ?? 'child';
     final family = args['target_family_id'] ?? 'family';
     final base = await FakeEconomy().load(child as String, family as String);
-    if (r.url.path.endsWith('wallet_overview')) {
-      return MockSupabase.json(r, {
+    if (!r.url.path.endsWith('economy_snapshot')) {
+      return MockSupabase.json(r, null);
+    }
+    return MockSupabase.json(r, {
+      'overview': {
         ...base['overview'] as Map,
         'child_id': child,
         'coin_balance': balance,
-      });
-    }
-    if (!r.url.path.endsWith('economy_page')) return MockSupabase.json(r, null);
-    final section = args['section'] as String;
-    final rows = [
-      for (final row in base[section] as List)
-        {
-          ...row as Map<String, dynamic>,
-          'child_id': child,
-          'family_id': family,
-          'created_at': '2026-11-06T00:00:00Z',
-        },
-    ];
-    return MockSupabase.json(r, {
-      'owner_id': api.client.auth.currentUser!.id,
-      'child_id': child,
-      'family_id': family,
-      'section': section,
-      'include_inactive': args['include_inactive'],
-      'family_today': '2026-11-06',
-      'fetched_at': '2026-11-06T00:00:00Z',
-      'items': rows,
-      'next_cursor': null,
+      },
+      'pages': {
+        for (final section in ['rewards', 'redemptions', 'pending', 'ledger'])
+          section: {
+            'owner_id': api.client.auth.currentUser!.id,
+            'child_id': child,
+            'family_id': family,
+            'section': section,
+            'include_inactive': args['include_inactive'],
+            'family_today': '2026-11-06',
+            'fetched_at': '2026-11-06T00:00:00Z',
+            'items': [
+              for (final row in base[section] as List)
+                {
+                  ...row as Map<String, dynamic>,
+                  'child_id': child,
+                  'family_id': family,
+                  'created_at': '2026-11-06T00:00:00Z',
+                },
+            ],
+            'next_cursor': null,
+          },
+      },
     });
   }
 
@@ -198,18 +201,13 @@ Future<void> pumpEconomy(
 
 void main() {
   test(
-    'permission failure wins over a concurrent page network failure',
+    'a denied snapshot cannot be replaced by an earlier complete cached response',
     () async {
       final h = EconomyHarness();
       addTearDown(h.close);
       await h.api.signIn();
       await h.load();
-      h.api.handle = (r) {
-        final section = MockSupabase.body(r)['section'];
-        if (section == 'rewards') throw const SocketException('offline page');
-        if (section == 'ledger') return MockSupabase.denied(r);
-        return h.respond(r);
-      };
+      h.api.handle = MockSupabase.denied;
       await expectLater(h.load(), throwsA(isA<PostgrestException>()));
       expect(await h.store.read(owner, cachedKey), isNull);
     },
@@ -263,16 +261,14 @@ void main() {
   );
 
   test(
-    'partial network failure preserves the prior complete snapshot without mixing new wallet data',
+    'an interrupted snapshot keeps the previous balance and all four original pages',
     () async {
       final h = EconomyHarness();
       addTearDown(h.close);
       await h.api.signIn();
       await h.load();
       h.balance = 700;
-      h.api.handle = (r) => MockSupabase.body(r)['section'] == 'ledger'
-          ? throw const SocketException('partial')
-          : h.respond(r);
+      h.disconnect();
       final fallback = await h.load();
       expect(fallback['overview']['coin_balance'], 300);
       expect(fallback['offline'], true);

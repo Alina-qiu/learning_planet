@@ -16,11 +16,21 @@ import 'package:uuid/uuid.dart';
 class EconomyNetwork extends http.BaseClient {
   final inner = http.Client();
   bool offline = false, loseCommandReply = false;
+  Future<void> Function()? afterWalletRead;
   int lost = 0;
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (offline) throw const SocketException('Simulated unreachable backend');
     final response = await inner.send(request);
+    if (response.statusCode == 200 &&
+        const {
+          'wallet_overview',
+          'economy_snapshot',
+        }.contains(request.url.pathSegments.last)) {
+      final interleave = afterWalletRead;
+      afterWalletRead = null;
+      await interleave?.call();
+    }
     if (loseCommandReply &&
         response.statusCode == 200 &&
         request.url.path.endsWith('/resolve_economy_command')) {
@@ -133,6 +143,52 @@ void main() {
       ),
     );
   }
+
+  test(
+    'a concurrent redemption never mixes a previous balance with a new claim or ledger entry',
+    () async {
+      final user = await account(), scope = await seed(user.client);
+      final store = OfflineStore(NativeDatabase.memory());
+      addTearDown(store.close);
+      final reader = SupabaseEconomyRepository(user.client, store: store);
+      final writer = SupabaseEconomyRepository(user.client);
+      user.network.afterWalletRead = () => writer.request(
+        scope.child,
+        scope.reward['id'] as String,
+        uuid.v4(),
+        scope.reward['version'] as int,
+      );
+      final before = await reader.load(scope.child, scope.family);
+      void expectBefore(Map<String, dynamic> data) {
+        expect(data['overview']['coin_balance'], 300);
+        expect(data['overview']['frozen_balance'], 0);
+        expect(data['redemptions'], isEmpty);
+        expect((data['rewards'] as List).single['stock_available'], 2);
+        expect(
+          (data['ledger'] as List).where(
+            (r) => r['source_type'] == 'redemption_freeze',
+          ),
+          isEmpty,
+        );
+      }
+
+      expectBefore(before);
+      user.network.offline = true;
+      expectBefore(await reader.load(scope.child, scope.family));
+      user.network.offline = false;
+      final after = await reader.load(scope.child, scope.family);
+      expect(after['overview']['coin_balance'], 180);
+      expect(after['overview']['frozen_balance'], 120);
+      expect((after['redemptions'] as List).single['status'], 'requested');
+      expect((after['rewards'] as List).single['stock_available'], 1);
+      expect(
+        (after['ledger'] as List).where(
+          (r) => r['source_type'] == 'redemption_freeze',
+        ),
+        hasLength(1),
+      );
+    },
+  );
 
   Future<List<Map<String, dynamic>>> ledger(
     SupabaseClient client,

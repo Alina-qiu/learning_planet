@@ -405,52 +405,60 @@ void main() {
       addTearDown(api.close);
       await api.signIn();
       api.handle = (request) {
-        if (request.url.path.endsWith('wallet_overview')) {
-          return MockSupabase.json(request, {
-            'child_id': 'child',
-            'coin_balance': 100,
-          });
-        }
-        expect(request.url.path.endsWith('economy_page'), true);
+        expect(request.url.path.endsWith('/economy_snapshot'), true);
         final args = MockSupabase.body(request);
-        expect(args['page_size'], 50);
-        expect(args['after_id'], null);
+        expect(args, {
+          'target_child_id': 'child',
+          'target_family_id': 'family',
+          'include_inactive': false,
+        });
         final items = <Map<String, dynamic>>[
-          if (args['section'] == 'rewards')
-            for (var i = 100; i > 50; i--)
-              {
-                'id': 'reward-$i',
-                'family_id': 'family',
-                'created_at': DateTime.utc(
-                  2026,
-                  1,
-                  1,
-                ).add(Duration(seconds: i)).toIso8601String(),
-                'stock_available': 0,
-                'quota_remaining': 0,
-                'can_request': false,
-              },
+          for (var i = 100; i > 50; i--)
+            {
+              'id': 'reward-$i',
+              'family_id': 'family',
+              'created_at': DateTime.utc(
+                2026,
+                1,
+                1,
+              ).add(Duration(seconds: i)).toIso8601String(),
+              'stock_available': 0,
+              'quota_remaining': 0,
+              'can_request': false,
+            },
         ];
         return MockSupabase.json(request, {
-          'owner_id': MockSupabase.firstUser,
-          'child_id': 'child',
-          'family_id': 'family',
-          'section': args['section'],
-          'include_inactive': false,
-          'family_today': '2026-11-05',
-          'items': items,
-          'next_cursor': items.isEmpty
-              ? null
-              : {
-                  'id': items.last['id'],
-                  'created_at': items.last['created_at'],
-                },
+          'overview': {'child_id': 'child', 'coin_balance': 100},
+          'pages': {
+            for (final section in [
+              'rewards',
+              'redemptions',
+              'ledger',
+              'pending',
+            ])
+              section: {
+                'owner_id': MockSupabase.firstUser,
+                'child_id': 'child',
+                'family_id': 'family',
+                'section': section,
+                'include_inactive': false,
+                'family_today': '2026-11-05',
+                'fetched_at': '2026-11-05T12:00:00Z',
+                'items': section == 'rewards' ? items : [],
+                'next_cursor': section == 'rewards'
+                    ? {
+                        'id': items.last['id'],
+                        'created_at': items.last['created_at'],
+                      }
+                    : null,
+              },
+          },
         });
       };
       final data = await SupabaseEconomyRepository(
         api.client,
       ).load('child', 'family');
-      expect(api.calls.length, 5);
+      expect(api.calls.length, 1);
       expect((data['rewards'] as List).length, 50);
       expect((data['rewards'] as List).last['can_request'], false);
       expect((data['cursors'] as Map)['rewards'], isNotNull);

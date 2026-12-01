@@ -4,7 +4,6 @@ import '../../tasks/application/task_providers.dart';
 import '../../tasks/data/offline_task_repository.dart';
 import '../../tasks/domain/task_sync_state.dart';
 import '../../../core/offline/offline_store.dart';
-import '../../../core/offline/network_failure.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../domain/economy_page.dart';
 import 'economy_snapshots.dart';
@@ -235,44 +234,40 @@ class SupabaseEconomyRepository
         privacy = store?.privacyGeneration;
     if (owner == null) throw StateError('请先登录');
     await _check(owner, childId, familyId, privacy);
-    final overview = await client
+    final parent = includeInactive(familyId);
+    final snapshot = await client
         .rpc<Map<String, dynamic>>(
-          'wallet_overview',
-          params: {'target_child_id': childId},
+          'economy_snapshot',
+          params: {
+            'target_child_id': childId,
+            'target_family_id': familyId,
+            'include_inactive': parent,
+          },
         )
         .timeout(const Duration(seconds: 15));
     await _check(owner, childId, familyId, privacy);
-    if (overview['child_id'] != childId) throw const FormatException('钱包归属不匹配');
+    if (parent != includeInactive(familyId)) throw StateError('显示范围已变化，请刷新');
+    final overview = snapshot['overview'];
+    if (overview is! Map<String, dynamic> || overview['child_id'] != childId) {
+      throw const FormatException('钱包归属不匹配');
+    }
     const sections = ['rewards', 'redemptions', 'pending', 'ledger'];
-    Future<({EconomyPage? page, Object? error, StackTrace? stack})> readPage(
-      String section,
-    ) async {
-      try {
-        return (
-          page: await page(childId, familyId, section),
-          error: null,
-          stack: null,
-        );
-      } catch (error, stack) {
-        return (page: null, error: error, stack: stack);
-      }
+    final receipts = snapshot['pages'];
+    if (receipts is! Map ||
+        sections.any((s) => receipts[s] is! Map<String, dynamic>)) {
+      throw const FormatException('奖励或账本记录不完整');
     }
-
-    final results = await Future.wait([
-      for (final section in sections) readPage(section),
-    ]);
-    await _check(owner, childId, familyId, privacy);
-    // A concurrent permission/format rejection must not be masked by another
-    // page's network failure and converted into a successful cache fallback.
-    final errors = results.where((result) => result.error != null).toList();
-    if (errors.isNotEmpty) {
-      final failure = errors.firstWhere(
-        (result) => !isNetworkFailure(result.error!),
-        orElse: () => errors.first,
-      );
-      Error.throwWithStackTrace(failure.error!, failure.stack!);
-    }
-    final pages = [for (final result in results) result.page!];
+    final pages = [
+      for (final section in sections)
+        EconomyPage.fromJson(
+          receipts[section] as Map<String, dynamic>,
+          owner: owner,
+          child: childId,
+          family: familyId,
+          section: section,
+          includeInactive: parent,
+        ),
+    ];
     if (pages.any((page) => page.familyToday != pages.first.familyToday)) {
       throw const FormatException('家庭日期已变化，请刷新奖励记录');
     }
@@ -281,8 +276,14 @@ class SupabaseEconomyRepository
     )) {
       throw const FormatException('家庭时区已变化，请刷新奖励记录');
     }
+    final fetchedAt = pages.first.fetchedAt;
+    if (fetchedAt == null ||
+        DateTime.tryParse(fetchedAt) == null ||
+        pages.any((page) => page.fetchedAt != fetchedAt)) {
+      throw const FormatException('奖励记录的读取时间不一致，请刷新');
+    }
     return {
-      'fetched_at': pages.first.fetchedAt,
+      'fetched_at': fetchedAt,
       'family_timezone': pages.first.familyTimezone,
       'overview': overview,
       for (var i = 0; i < sections.length; i++) sections[i]: pages[i].items,

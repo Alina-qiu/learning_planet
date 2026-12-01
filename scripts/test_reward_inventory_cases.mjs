@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 
 export async function rewardInventoryCases({client,scalar,login,denied,check,otherUid}) {
@@ -79,6 +80,32 @@ export async function rewardInventoryCases({client,scalar,login,denied,check,oth
     assert.equal(await scalar('select xp from public.wallets where child_id=$1',[a]),1000);
     await denied('select public.save_reward($1,$2,$3)',[family,{...await row(limited),expected_version:(await row(limited)).version,stock_total:0},limited]);
   });
+  await check('a purchase uses its acceptance time for the sale window, quota day, freeze and approval deadline', async () => {
+    await client.query('begin');
+    try {
+      // Establish a transaction before the sale changes, as when a request waits
+      // on inventory. Both timestamps come from this test database.
+      await client.query("select pg_sleep(0.02)");
+      const boundary = await scalar('select clock_timestamp()::text');
+      const closed = await reward({available_until:boundary, stock_total:1});
+      await client.query('savepoint closed_purchase');
+      await assert.rejects(request(a,closed), /奖励不可用/);
+      await client.query('rollback to savepoint closed_purchase');
+      assert.equal(await scalar('select count(*)::int from public.redemptions where reward_id=$1',[closed]),0);
+      const open = await reward({available_from:boundary, stock_total:1, quota_period:'day', quota_limit:1});
+      const key = randomUUID();
+      const id = await request(a,open,key);
+      const proof = await scalar(`select d.created_at>=$2::timestamptz and d.created_at=l.created_at
+        and d.expires_at=d.created_at+interval '7 days' and d.requested_on=(d.created_at at time zone f.timezone)::date
+        and d.requested_on=(d.reward_limits->>'requested_on')::date from public.redemptions d
+        join public.rewards r on r.id=d.reward_id join public.families f on f.id=r.family_id
+        join public.ledger_entries l on l.source_id=d.id and l.source_type='redemption_freeze' where d.id=$1`,[id,boundary]);
+      assert.equal(proof,true);
+      await edit(open,{active:false});
+      assert.equal(await request(a,open,key),id);
+      assert.equal(await scalar("select count(*)::int from public.ledger_entries where source_id=$1 and source_type='redemption_freeze'",[id]),1);
+    } finally { await client.query('rollback'); }
+  });
   await check('expiry of requested and approved claims releases capacity once through normal wallet reads and maintenance',async()=>{
     const id=await reward({stock_total:2,quota_period:'lifetime',quota_limit:1});
     const first=await request(a,id),second=await request(b,id);await change(second,'approve');
@@ -140,6 +167,90 @@ export async function rewardInventoryCases({client,scalar,login,denied,check,oth
       assert.equal(results[0].rows[0].request_reward,results[1].rows[0].request_reward);
       assert.equal((await item(a,id)).stock_reserved,1);
     } finally {await peer.end();}
+  });
+  await check('approval and fulfillment crossing the redemption deadline leave expired reservations refundable once', async () => {
+    const child = await createChild('Deadline');
+    const peer = new pg.Client(client.connectionParameters);
+    await peer.connect();
+    try {
+      const claims = await scalar('select auth.jwt()');
+      await peer.query("select set_config('request.jwt.claims',$1,false)", [JSON.stringify(claims)]);
+      await peer.query('set role authenticated');
+      await peer.query("set statement_timeout='15s'");
+      const pid = (await peer.query('select pg_backend_pid() as pid')).rows[0].pid;
+      for (const operation of ['approve', 'fulfill']) {
+        const id = await reward({stock_total:1});
+        const claim = await request(child,id);
+        if (operation==='fulfill') await change(claim,'approve');
+        await client.query('reset role');
+        // The family lock serializes both approval and cleanup. Spending can
+        // also wait for a concurrent transaction on this child's wallet.
+        await peer.query('begin');
+        await peer.query('select now()');
+        if (operation==='fulfill') {
+          await client.query("update public.redemptions set expires_at=clock_timestamp()+interval '1 second' where id=$1", [claim]);
+        }
+        await client.query('begin');
+        let waiting;
+        try {
+          const lock = operation==='fulfill' ? 'wallet:'+child : 'reward-family:'+family;
+          await client.query('select pg_advisory_xact_lock(hashtextextended($1,0))', [lock]);
+          waiting = peer.query('select public.transition_redemption($1,$2,$3)', [claim,operation,'Parent review'])
+            .then(() => null, error => error);
+          const timeout = Date.now()+5000;
+          while (!await scalar('select pg_backend_pid()=any(pg_blocking_pids($1))', [pid])) {
+            assert.ok(Date.now()<timeout, 'The redemption must wait for the other session');
+            await delay(10);
+          }
+          if (operation==='approve') {
+            await client.query('update public.redemptions set expires_at=clock_timestamp() where id=$1',[claim]);
+          } else {
+            await client.query('select pg_sleep(greatest(0,extract(epoch from expires_at-clock_timestamp()))) from public.redemptions where id=$1',[claim]);
+          }
+          await client.query('commit');
+          assert.match((await waiting)?.message ?? 'unexpected successful transition', /兑换已过期/);
+        } finally {
+          await client.query('rollback');
+          if (waiting) await waiting;
+          await peer.query('rollback');
+          await auth();
+        }
+        assert.equal(await scalar('select public.expire_child_redemptions($1)', [child]),1);
+        assert.equal(await scalar('select public.expire_child_redemptions($1)', [child]),0);
+        assert.equal(await scalar('select status from public.redemptions where id=$1',[claim]),'expired');
+        assert.deepEqual((await client.query('select source_type,amount,frozen_delta from public.ledger_entries where source_id=$1 order by source_type',[claim])).rows,
+          [{source_type:'redemption_freeze',amount:-20,frozen_delta:20},{source_type:'redemption_refund',amount:20,frozen_delta:-20}]);
+        const available = await item(child,id);
+        assert.equal(available.stock_available,1);
+        assert.equal(available.stock_fulfilled,0);
+        const wallet = await scalar('select public.wallet_overview($1)',[child]);
+        assert.deepEqual([wallet.coin_balance,wallet.frozen_balance,wallet.xp,wallet.reconciled],[10000,0,1000,true]);
+      }
+    } finally { await peer.end(); }
+  });
+  await check('a queued parent decision rechecks the PIN deadline and a queued sweep uses current server time', async () => {
+    const child = await createChild('Late decision');
+    const id = await reward({});
+    const claim = await request(child,id);
+    await client.query('begin');
+    try {
+      await client.query('reset role');
+      await client.query('update public.parent_authorizations set expires_at=clock_timestamp() where family_id=$1 and user_id=$2',[family,user]);
+      await auth();
+      await assert.rejects(change(claim,'approve'), {code:'42501',message:'Parent authorization expired'});
+    } finally { await client.query('rollback'); }
+    await client.query('begin');
+    try {
+      await client.query('reset role');
+      await client.query('update public.redemptions set expires_at=clock_timestamp() where id=$1',[claim]);
+      await auth();
+      assert.equal(await scalar('select public.expire_child_redemptions($1)',[child]),1);
+      assert.equal(await scalar('select status from public.redemptions where id=$1',[claim]),'expired');
+      assert.equal(await scalar(`select r.updated_at=l.created_at and r.updated_at=a.created_at
+        from public.redemptions r join public.ledger_entries l on l.source_id=r.id and l.source_type='redemption_refund'
+        join public.audit_logs a on a.target_id=r.id::text and a.action='redemption.expire' where r.id=$1`,[claim]),true);
+      await client.query('commit');
+    } finally { await client.query('rollback'); }
   });
   await check('deleting a child releases reservations but retains only aggregate consumed stock for fulfilled rewards',async()=>{
     const child=await createChild('Delete inventory'),id=await reward({stock_total:3});

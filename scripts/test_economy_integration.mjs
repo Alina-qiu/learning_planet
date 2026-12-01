@@ -8,6 +8,6 @@ const traffic = await withAuthBackend(config =>
 assert.ok(traffic.authRequests >= 10 && traffic.restRequests >= 40 && traffic.mailCount >= 5);
 await mkdir('build/economy_integration', {recursive: true});
 await writeFile('build/economy_integration/results.json', JSON.stringify({
-  date: new Date().toISOString(), passed: true, tests: 5, traffic,
+  date: new Date().toISOString(), passed: true, tests: 6, traffic,
   scope: 'Actual Supabase Auth/PostgREST, production repositories and file-backed Drift; controlled client network loss. No device or cloud acceptance.',
 }, null, 2)+'\n');

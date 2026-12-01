@@ -94,4 +94,49 @@ export async function economyPageCases({client,scalar,login,denied,check,otherUi
     const released=(await page('rewards')).items.find(r=>r.id===id);assert.equal(released.stock_available,1);assert.equal(released.quota_remaining,1);assert.equal(released.can_request,true);
     await page('rewards');assert.equal(await scalar("select count(*)::int from public.ledger_entries where source_id=$1 and source_type='redemption_refund'",[claim]),1);
   });
+  await check('the shop snapshot contains the four bounded first pages and the reconciled wallet for the same family', async () => {
+    const sql = 'select public.economy_snapshot($1,$2,$3)';
+    await client.query('begin');
+    try {
+      for (const inactive of [false,true]) {
+        const result = await scalar(sql,[child,family,inactive]);
+        assert.deepEqual(result.overview, await scalar('select public.wallet_overview($1)',[child]));
+        assert.equal(result.overview.reconciled,true);
+        for (const section of ['rewards','redemptions','pending','ledger']) {
+          const {fetched_at, ...firstPage} = result.pages[section];
+          const {fetched_at: later, ...standalone} = await page(section,null,50,inactive);
+          assert.equal(fetched_at,result.pages.rewards.fetched_at);
+          assert.ok(Date.parse(later)>=Date.parse(fetched_at));
+          assert.deepEqual(firstPage,standalone);
+          assert.ok(result.pages[section].items.length<=50);
+        }
+        assert.ok(result.pages.ledger.next_cursor);
+      }
+    } finally { await client.query('rollback'); }
+    await denied(sql,[child,randomUUID(),false]);
+    await denied('select public.wallet_overview_rows($1,now())',[child]);
+    await denied('select public.economy_page_rows($1,$2,$3,null,null,50,false,now())',[child,family,'ledger']);
+    await login(otherUid);
+    await denied(sql,[child,family,false]);
+    for (const role of ['anon','service_role']) {
+      await client.query('reset role'); await client.query('set role '+role);
+      await denied(sql,[child,family,false]);
+    }
+    await auth();
+  });
+  await check('shop and separately loaded pages use their actual read time for newly opened and ended sales', async () => {
+    await client.query('begin');
+    try {
+      await client.query('select pg_sleep(0.02)');
+      const boundary=await scalar('select clock_timestamp()::text');
+      const save=(config)=>scalar('select public.save_reward($1,$2)',[family,{title:'Time window',cost:1,...config}]);
+      const ending=await save({available_until:boundary}), opening=await save({available_from:boundary});
+      const snapshot=await scalar('select public.economy_snapshot($1,$2)',[child,family]);
+      for (const result of [snapshot.pages.rewards,await page('rewards')]) {
+        assert.ok(Date.parse(result.fetched_at)>=Date.parse(boundary));
+        assert.equal(result.items.find(r=>r.id===ending).blocked_reason,'已结束');
+        assert.equal(result.items.find(r=>r.id===opening).can_request,true);
+      }
+    } finally { await client.query('rollback'); }
+  });
 }

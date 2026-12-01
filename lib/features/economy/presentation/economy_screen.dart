@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/offline/network_failure.dart';
+import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../tasks/application/task_providers.dart';
 import '../../tasks/data/offline_task_repository.dart';
@@ -25,7 +26,7 @@ const redemptionLabels = {
   'expired': '已过期退款',
 };
 
-class EconomyScreen extends ConsumerStatefulWidget {
+class EconomyScreen extends ConsumerWidget {
   const EconomyScreen({
     required this.childId,
     required this.familyId,
@@ -35,10 +36,29 @@ class EconomyScreen extends ConsumerStatefulWidget {
   final String childId, familyId;
   final int initialTab;
   @override
-  ConsumerState<EconomyScreen> createState() => _EconomyScreenState();
+  Widget build(BuildContext context, WidgetRef ref) => _EconomyView(
+    key: ValueKey((ref.watch(authAccountIdProvider), familyId, childId)),
+    childId: childId,
+    familyId: familyId,
+    initialTab: initialTab,
+  );
 }
 
-class _EconomyScreenState extends ConsumerState<EconomyScreen> {
+class _EconomyView extends ConsumerStatefulWidget {
+  const _EconomyView({
+    required this.childId,
+    required this.familyId,
+    required this.initialTab,
+    required super.key,
+  });
+  final String childId, familyId;
+  final int initialTab;
+
+  @override
+  ConsumerState<_EconomyView> createState() => _EconomyScreenState();
+}
+
+class _EconomyScreenState extends ConsumerState<_EconomyView> {
   bool _busy = false;
   bool _accessDenied = false;
   int _pageEpoch = 0;
@@ -53,6 +73,53 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
   final _requests = <String, String>{};
   final _requestSnapshots = <String, Map<String, dynamic>>{};
   Map<String, dynamic>? _adjustment;
+  Route<dynamic>? _confirmation;
+  bool _confirmationNeedsParent = false;
+
+  void _dismissConfirmation() {
+    final route = _confirmation;
+    _confirmation = null;
+    if (route != null) {
+      // Scope changes and disposal can occur while Navigator is building.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) route.navigator?.removeRoute(route);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _dismissConfirmation();
+    super.dispose();
+  }
+
+  Future<T?> _open<T>(Route<T> route, {bool parent = false}) async {
+    if (_confirmation != null) return null;
+    _confirmation = route;
+    _confirmationNeedsParent = parent;
+    try {
+      final value = await Navigator.of(
+        context,
+        rootNavigator: route is DialogRoute<T>,
+      ).push(route);
+      if (!mounted ||
+          !identical(_confirmation, route) ||
+          (parent && ref.read(activeParentFamilyProvider) != widget.familyId)) {
+        return null;
+      }
+      return value;
+    } finally {
+      if (identical(_confirmation, route)) _confirmation = null;
+    }
+  }
+
+  Future<T?> _dialog<T>({
+    required WidgetBuilder builder,
+    bool parent = false,
+  }) => _open(
+    DialogRoute<T>(context: context, builder: builder),
+    parent: parent,
+  );
   ({String childId, String familyId}) get _scope =>
       (childId: widget.childId, familyId: widget.familyId);
   void _refresh() {
@@ -210,6 +277,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
 
   Future<void> _run(Future<void> Function(EconomyRepository) action) async {
     if (_busy) return;
+    final until = ref.read(parentAuthorizedUntilProvider);
+    final revision = ref.read(parentAuthorizationRevisionProvider);
     setState(() {
       _busy = true;
       _pageEpoch++;
@@ -225,8 +294,25 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
       if (mounted) _refresh();
     } catch (error) {
       if (mounted) {
+        final expired =
+            error is PostgrestException &&
+            error.code == '42501' &&
+            const {
+              'Parent authorization required or expired',
+              'Parent authorization expired',
+            }.contains(error.message) &&
+            ref.read(activeParentFamilyProvider) == widget.familyId &&
+            ref.read(parentAuthorizedUntilProvider) == until &&
+            ref.read(parentAuthorizationRevisionProvider) == revision;
+        if (expired) {
+          ref.read(parentAuthorizedUntilProvider.notifier).state = null;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('操作未完成，请查看待确认请求或刷新核对后重试。')),
+          SnackBar(
+            content: Text(
+              expired ? '家长授权已到期，请返回首页重新验证 PIN。' : '操作未完成，请查看待确认请求或刷新核对后重试。',
+            ),
+          ),
         );
       }
     } finally {
@@ -237,8 +323,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
 
   Future<String?> _reason(String title) async {
     String value = '';
-    return showDialog<String>(
-      context: context,
+    return _dialog<String>(
+      parent: true,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: TextField(
@@ -264,7 +350,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
 
   Future<void> _edit([Map<String, dynamic>? row]) => _run((repository) async {
     _parent();
-    final config = await Navigator.of(context).push<Map<String, dynamic>>(
+    final config = await _open<Map<String, dynamic>>(
       MaterialPageRoute(
         builder: (_) => ConfigurationTimeScope(
           childId: widget.childId,
@@ -273,6 +359,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
           child: RewardEditor(initial: row),
         ),
       ),
+      parent: true,
     );
     if (config == null || !mounted) return;
     _parent();
@@ -288,8 +375,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
     final id = row['id'] as String;
     final original = _requestSnapshots[id] ?? row;
     final retry = _requests.containsKey(id);
-    final confirmed = await showDialog<bool>(
-      context: context,
+    final confirmed = await _dialog<bool>(
       builder: (context) => AlertDialog(
         scrollable: true,
         title: Text('${retry ? '重试申请' : '申请'} ${original['title']}'),
@@ -312,11 +398,13 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
     if (confirmed != true || !mounted) return;
     if (durable != null) {
       await durable.check(widget.childId, widget.familyId, scope!);
+      if (!mounted) return;
       final request = await durable.prepare(widget.childId, widget.familyId, {
         'kind': 'redeem',
         'reward_id': id,
         'version': original['version'],
       }, original);
+      if (!mounted) return;
       ref.invalidate(pendingEconomyCommandProvider(_scope));
       await durable.resolve(
         widget.childId,
@@ -341,7 +429,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
       if (!isNetworkFailure(error)) {
         _requests.remove(id);
         _requestSnapshots.remove(id);
-        _refresh();
+        if (mounted) _refresh();
       }
       rethrow;
     }
@@ -361,8 +449,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
       reason = value;
       _parent();
     } else {
-      final confirmed = await showDialog<bool>(
-        context: context,
+      final confirmed = await _dialog<bool>(
         builder: (context) => AlertDialog(
           title: const Text('取消申请并退回冻结金币？'),
           actions: [
@@ -391,8 +478,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
   Future<void> _limit(int current) => _run((repository) async {
     _parent();
     String value = '$current';
-    final limit = await showDialog<int>(
-      context: context,
+    final limit = await _dialog<int>(
+      parent: true,
       builder: (_) => ConfigurationTimeScope(
         childId: widget.childId,
         familyId: widget.familyId,
@@ -441,8 +528,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
     if (_adjustment == null) {
       final form = GlobalKey<FormState>();
       String coins = '0', xp = '0', reason = '';
-      final command = await showDialog<Map<String, dynamic>>(
-        context: context,
+      final command = await _dialog<Map<String, dynamic>>(
+        parent: true,
         builder: (context) => AlertDialog(
           title: const Text('家长调账'),
           content: Form(
@@ -509,8 +596,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
       );
       if (command == null || !mounted) return;
       if ((command['coins'] as int).abs() > 500) {
-        final confirmed = await showDialog<bool>(
-          context: context,
+        final confirmed = await _dialog<bool>(
+          parent: true,
           builder: (context) => AlertDialog(
             scrollable: true,
             title: const Text('高额调账再次确认'),
@@ -535,6 +622,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
     _parent();
     if (durable != null) {
       await durable.check(widget.childId, widget.familyId, scope!);
+      if (!mounted) return;
       final command = {..._adjustment!, 'kind': 'adjust'}..remove('command_id');
       final request = await durable.prepare(
         widget.childId,
@@ -543,6 +631,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
         {},
       );
       _adjustment = null;
+      if (!mounted) return;
       ref.invalidate(pendingEconomyCommandProvider(_scope));
       await durable.resolve(
         widget.childId,
@@ -563,8 +652,8 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
           parent: request.kind == 'adjust',
         );
         if (operation == 'submit' || operation == 'cancel') {
-          final confirmed = await showDialog<bool>(
-            context: context,
+          final confirmed = await _dialog<bool>(
+            parent: request.kind == 'adjust',
             builder: (context) => AlertDialog(
               scrollable: true,
               title: Text(operation == 'submit' ? '重试原请求？' : '停止未执行请求？'),
@@ -606,6 +695,16 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
   @override
   Widget build(BuildContext context) {
     final parent = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    ref.listen(activeParentFamilyProvider, (before, after) {
+      if (before == widget.familyId && after != before) {
+        _adjustment = null;
+        if (_confirmationNeedsParent) _dismissConfirmation();
+      }
+    });
+    ref.listen(parentAuthorizationRevisionProvider, (_, _) {
+      _adjustment = null;
+      if (_confirmationNeedsParent) _dismissConfirmation();
+    });
     final durable = ref.watch(economyCommandsProvider);
     final pending = ref.watch(pendingEconomyCommandProvider(_scope));
     final blocked =
@@ -964,7 +1063,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
                                   row['source_type'] == 'parent_adjustment' &&
                                       parent &&
                                       !_offline
-                                  ? () => Navigator.of(context).push(
+                                  ? () => _open<void>(
                                       MaterialPageRoute<void>(
                                         builder: (_) => WalletAdjustmentScreen(
                                           scope: (
@@ -974,6 +1073,7 @@ class _EconomyScreenState extends ConsumerState<EconomyScreen> {
                                           ),
                                         ),
                                       ),
+                                      parent: true,
                                     )
                                   : null,
                             ),

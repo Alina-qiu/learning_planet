@@ -4,6 +4,8 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
+奖励商城用一次请求读取钱包、库存、兑换记录和账本。另一台设备同时申请时，页面和离线缓存都能显示同一时刻的金额与记录。切换孩子或家长授权到期后，旧确认框随之失效。服务器实际受理时复查开放时间、审批及履约期限，已过期的预留可退款。[奖励兑换验收](../build/reward-flow-20261201/DELIVERY.md)
+
 错题本的“待复习”按家庭日期和已确认的标准答案选题。家长授权过期后，确认页面会收起图片和答案。含 AI 相似题的待开始任务反复刷新后仍可用原版本开始。切换孩子或任务也会使原先的放弃确认失效。[复习规则](REVIEW_SYSTEM.md) · [错题闭环本机验收](../build/review-flow-20261201/DELIVERY.md)
 
 同一账号属于多个家庭时，可在「更多 → 家庭与孩子」选择要管理的家庭，包括尚无孩子的家庭。访问管理页需要目标家庭的家长授权。错题分析与 AI 周报的已过期正文会在本机后台清空，网关关闭后仍执行。先完成迁移、后启用托管定时任务的环境也可补注册清理作业。[双家庭试用步骤](LOCAL_DEBUG.md) · [本轮验收](../build/family-access-20261201/DELIVERY.md)
@@ -103,7 +105,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 客户端 | Flutter 3.47.4 / Dart 3.13.3、Riverpod | Android可构建；[iOS Debug/Release](IOS_BUILD.md)已通过CI未签名编译及资源检查，尚未签名或真机运行 |
 | 本机数据 | Drift、SQLite3MultipleCiphers、安全存储 | 有原生模拟器加密检查；真机备份/锁屏/物理清理待验收 |
-| 后端 | Supabase PostgreSQL/Auth/Storage，85 份迁移至 083 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
+| 后端 | Supabase PostgreSQL/Auth/Storage，88 份迁移至 086 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
 | 服务端任务 | Deno Edge Functions、SQL维护任务 | PDF、删除、AI与推送入口已实现；托管Cron、监控告警尚待运行确认 |
 | 图片与OCR | image_picker、端侧图像处理、ML Kit中文识别 | 不通过云OCR识别；真实教材、手写、公式和设备权限待验证 |
 | PDF与拼音 | 服务端确定性PDF、中文字体、拼音规则库；客户端读取原始字节预览和导出 | 已有本机真实PDF证据；系统打印/分享及两端一致性待验收 |
@@ -166,7 +168,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | 6.8 静态成长与反馈 | [成长](GROWTH_AND_EVENTS.md)、[离线成长](OFFLINE_GROWTH.md)、[反馈](TASK_COMPLETION_FEEDBACK.md) | 目标手机音效/静音/减少动态效果、孩子可用性；未引入战斗数值或学习地图 |
 | 6.9 日/周/月报告 | [学习报告](LEARNING_REPORTS.md)、[AI周报](AI_WEEKLY_REPORTS.md)、`test/monthly_report_test.dart` | 真实数据趋势、模型引用一致性、真实家庭建议反馈 |
 | 7.1–7.3 AI契约/审核/隐私 | [AI分析](AI_ANALYSIS.md)、[相似题](SIMILAR_QUESTIONS.md)、[上传提示](WORKSHEET_ACCESSIBILITY.md) | 实际供应商配置、预算和保留策略、教材质量评测；端侧自动模糊未实现，PRD将其列为可选 |
-| 8 数据模型/状态机 | 82 份迁移通过 423 项数据库检查，11 个带数据的历史节点通过 26 项升级检查，另有 9 项本机备份恢复检查。[升级用例](../scripts/test_database_upgrade.mjs) · [备份恢复](BACKUP_RESTORE.md) | 托管环境迁移、升级与备份恢复 |
+| 8 数据模型/状态机 | 每次升级核对带数据的历史节点、已有账本和仍待处理的请求。[本轮回执](../build/reward-flow-20261201/DELIVERY.md) · [升级用例](../scripts/test_database_upgrade.mjs) · [备份恢复](BACKUP_RESTORE.md) | 托管环境迁移、升级与备份恢复 |
 | 10 通知策略 | [任务本地通知](LOCAL_NOTIFICATIONS.md)、[家长通知](PARENT_NOTIFICATIONS.md)、[远程推送](PARENT_REMOTE_PUSH.md) | iOS后台安静边界、真实APNs送达与系统限制 |
 | 11 衡量指标 | [业务指标](BUSINESS_METRICS.md)、[自主开始](TASK_START_METRICS.md)、[家庭留存](FAMILY_RETENTION.md)、[配置耗时](PARENT_CONFIGURATION_TIME.md) | 真实家庭数据；四周连续使用、70%独立打卡、每周配置≤10分钟尚无证据 |
 | 12 / 15 迭代与原型 | [离线 HTML 原型](demo/index.html)覆盖冒险大厅、今日复习、错题宝库、任务中心、奖励商店和家长控制台。支持用示例家庭完成第 15.1 节的五项操作，运行 `node scripts/package_demo.mjs` 可生成单文件版本。 | 孩子与家长的实际可用性观察、四周家庭试用仍待开展。V2 功能按验证结果决定。 |

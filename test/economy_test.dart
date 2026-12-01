@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
@@ -83,6 +86,16 @@ class FakeEconomy implements EconomyRepository {
   Future<void> decide(String id, bool approve, String reason) async {}
   @override
   Future<void> reconcile(String childId) async {}
+}
+
+class _DelayedTransition extends FakeEconomy {
+  final reply = Completer<void>();
+
+  @override
+  Future<void> transition(String id, String operation, String reason) {
+    calls.add(operation);
+    return reply.future;
+  }
 }
 
 void main() {
@@ -222,4 +235,152 @@ void main() {
     expect(find.text('120'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'switching children retires the previous redemption confirmation',
+    (tester) async {
+      final live = FakeEconomy();
+      final child = ValueNotifier('first');
+      addTearDown(child.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            economyRepositoryProvider.overrideWithValue(live),
+            taskRepositoryProvider.overrideWithValue(
+              const UnconfiguredTaskRepository(),
+            ),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder<String>(
+              valueListenable: child,
+              builder: (_, id, _) =>
+                  EconomyScreen(childId: id, familyId: 'family'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('申请'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认申请'), findsOneWidget);
+      child.value = 'second';
+      await tester.pumpAndSettle();
+      if (find.text('确认申请').evaluate().isNotEmpty) {
+        await tester.tap(find.text('确认申请'));
+        await tester.pumpAndSettle();
+      }
+      expect(live.requests, 0);
+      await tester.tap(find.text('申请'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认申请'));
+      await tester.pumpAndSettle();
+      expect(live.requests, 1);
+    },
+  );
+
+  testWidgets(
+    'expiring the PIN closes an open fulfillment form and discards its reason',
+    (tester) async {
+      final live = FakeEconomy()..status = 'approved';
+      final container = ProviderContainer(
+        overrides: [
+          economyRepositoryProvider.overrideWithValue(live),
+          taskRepositoryProvider.overrideWithValue(
+            const UnconfiguredTaskRepository(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final grant = container.read(parentAuthorizedUntilProvider.notifier);
+      final until = DateTime.now().add(const Duration(minutes: 10));
+      container.read(parentModeProvider.notifier).state = true;
+      container.read(parentFamilyIdProvider.notifier).state = 'family';
+      grant.state = until;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: EconomyScreen(
+              childId: 'child',
+              familyId: 'family',
+              initialTab: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认已履约'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '本次履约说明');
+      grant.state = null;
+      await tester.pumpAndSettle();
+      expect(find.text('本次履约说明'), findsNothing);
+      expect(find.text('确认'), findsNothing);
+      grant.state = until;
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认已履约'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('本次履约说明'), findsNothing);
+      expect(live.calls, isEmpty);
+    },
+  );
+
+  for (final renewed in [false, true]) {
+    testWidgets(
+      'server PIN rejection only expires the matching fulfillment grant (renewed=$renewed)',
+      (tester) async {
+        final live = _DelayedTransition()..status = 'approved';
+        final container = ProviderContainer(
+          overrides: [
+            economyRepositoryProvider.overrideWithValue(live),
+            taskRepositoryProvider.overrideWithValue(
+              const UnconfiguredTaskRepository(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final until = DateTime.now().add(const Duration(minutes: 10));
+        container.read(parentModeProvider.notifier).state = true;
+        container.read(parentFamilyIdProvider.notifier).state = 'family';
+        container.read(parentAuthorizedUntilProvider.notifier).state = until;
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MaterialApp(
+              home: EconomyScreen(
+                childId: 'child',
+                familyId: 'family',
+                initialTab: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('确认已履约'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '已兑现');
+        await tester.tap(find.text('确认'));
+        await tester.pumpAndSettle();
+        expect(live.calls, ['fulfill']);
+        final later = until.add(const Duration(minutes: 1));
+        if (renewed) {
+          container.read(parentAuthorizedUntilProvider.notifier).state = later;
+        }
+        live.reply.completeError(
+          const PostgrestException(
+            code: '42501',
+            message: 'Parent authorization required or expired',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          container.read(parentAuthorizedUntilProvider),
+          renewed ? later : null,
+        );
+        expect(find.text('确认已履约'), renewed ? findsOneWidget : findsNothing);
+        expect(find.textContaining('旧价格电影'), findsOneWidget);
+      },
+    );
+  }
 }
