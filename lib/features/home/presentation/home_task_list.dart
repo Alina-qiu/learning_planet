@@ -36,15 +36,20 @@ class _HomeTaskListState extends ConsumerState<HomeTaskList>
     final familyToday = ref.watch(familyTodayProvider(childId));
     final origin = ref.watch(taskStartOriginProvider(familyId));
     final reminders = ref.watch(remindersProvider(childId));
+    final keepTasks = canShowDuringHomeRefresh(ref, childId, tasks.valueOrNull);
     return tasks.when(
+      skipLoadingOnReload: keepTasks,
+      skipLoadingOnRefresh: keepTasks,
       data: (items) {
         if (familyToday.hasError) {
           return SliverToBoxAdapter(
             child: Text('家庭日期读取失败：${familyToday.error}'),
           );
         }
-        final value = familyToday.value;
-        if (value == null) {
+        final value = familyToday.valueOrNull;
+        if (value == null ||
+            familyToday.isLoading &&
+                !canShowDuringHomeRefresh(ref, childId, value)) {
           return const SliverToBoxAdapter(child: LinearProgressIndicator());
         }
         final today = DateUtils.dateOnly(value);

@@ -30,6 +30,15 @@ typedef _TaskRead = ({
   List<Map<String, dynamic>> commands,
 });
 
+typedef _HomeReadScope = ({
+  String owner,
+  String child,
+  int privacy,
+  int access,
+  String? timezone,
+  String? day,
+});
+
 class _TaskReadRequest {
   _TaskReadRequest(this.includeTasks);
 
@@ -91,6 +100,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   Stream<String> get remoteDeletions => _remoteDeletions.stream;
   final _lastAttempt = <String, DateTime>{};
   final _displayClocks = <String, _TaskClockAnchor>{};
+  // Keep only the provenance of results still held by a caller.
+  var _homeReads = Expando<_HomeReadScope>();
+  ({_HomeReadScope scope, _TaskClockAnchor anchor, int revision})? _homeRefresh;
   final _preparing = <(String, String, int), _TaskReadRequest>{};
   Future<void> _tail = Future.value();
   Future<void>? _inFlight;
@@ -116,6 +128,8 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
   void scopeChanged() {
     if (_owner == accountId()) return;
     _owner = accountId();
+    _homeReads = Expando<_HomeReadScope>();
+    _homeRefresh = null;
     _activeChild = null;
     _lastAttempt.clear();
     _displayClocks.clear();
@@ -344,6 +358,57 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     return _displayClocks[childId]?.at(clock());
   }
 
+  _HomeReadScope _homeScope(
+    String owner,
+    String child,
+    int privacy,
+    Map<String, dynamic> data,
+  ) => (
+    owner: owner,
+    child: child,
+    privacy: privacy,
+    access: store.familyAccessGeneration(owner),
+    timezone: data['timezone'] as String?,
+    day: data['day'] as String?,
+  );
+
+  /// A previous value may bridge the disk reread only after this very child's
+  /// successful server sync and within its original access scope and family day.
+  bool canShowDuringHomeRefresh(String child, Object? value) {
+    final receipt = _homeRefresh;
+    if (_disposed ||
+        value == null ||
+        receipt == null ||
+        receipt.revision != _state.dataRevision) {
+      return false;
+    }
+    final scope = receipt.scope;
+    if (_homeReads[value] != scope ||
+        scope.child != child ||
+        scope.owner != accountId() ||
+        scope.privacy != store.privacyGeneration ||
+        scope.access != store.familyAccessGeneration(scope.owner) ||
+        scope.timezone == null ||
+        scope.day == null) {
+      return false;
+    }
+    final instant = receipt.anchor.at(clock());
+    final location = tz.timeZoneDatabase.locations[scope.timezone];
+    if (instant == null || location == null) return false;
+    final local = tz.TZDateTime.from(instant, location);
+    final day = DateTime.tryParse(scope.day!);
+    if (value is DateTime &&
+        (value.year != local.year ||
+            value.month != local.month ||
+            value.day != local.day)) {
+      return false;
+    }
+    return day != null &&
+        local.year == day.year &&
+        local.month == day.month &&
+        local.day == day.day;
+  }
+
   Future<_TaskRead> _prepare(String childId, {bool includeTasks = false}) {
     final owner = _account();
     final key = (owner, childId, store.privacyGeneration);
@@ -445,7 +510,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     } else {
       _displayClocks[childId] = anchor;
     }
-    return TaskItem.ordered(tasks.values);
+    final items = TaskItem.ordered(tasks.values);
+    _homeReads[items] = _homeScope(read.owner, childId, read.privacy, cache);
+    return items;
   }
 
   @override
@@ -453,11 +520,18 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     final read = await _prepare(childId);
     _checkRead(read.owner, read.privacy);
     final wallet = read.snapshot['wallet'] as Map<String, dynamic>;
-    return WalletSummary(
+    final summary = WalletSummary(
       coins: wallet['coin_balance'] as int,
       frozen: wallet['frozen_balance'] as int,
       xp: wallet['xp'] as int,
     );
+    _homeReads[summary] = _homeScope(
+      read.owner,
+      childId,
+      read.privacy,
+      read.snapshot,
+    );
+    return summary;
   }
 
   /// Already confirmed timezone only; observing it never starts another sync.
@@ -483,7 +557,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       _anchoredNow(cache),
       tz.getLocation(cache['timezone'] as String),
     );
-    return DateTime(local.year, local.month, local.day);
+    final day = DateTime(local.year, local.month, local.day);
+    _homeReads[day] = _homeScope(read.owner, childId, read.privacy, cache);
+    return day;
   }
 
   static TaskItem _project(TaskItem task, Map<String, dynamic> command) {
@@ -951,6 +1027,13 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
       }
       final requestGeneration = _resumeGeneration;
       final data = await remote.snapshot(childId);
+      final receivedAt = clock().toUtc();
+      final homeScope = _homeScope(
+        owner,
+        childId,
+        store.privacyGeneration,
+        data,
+      );
       check();
       // A response captured before suspension can predate a remote completion
       // or family midnight. The foreground request will fetch a fresh snapshot.
@@ -959,7 +1042,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         check();
         await store.write(owner, 'tasks:$childId', {
           ...data,
-          'received_at': clock().toUtc().toIso8601String(),
+          'received_at': receivedAt.toIso8601String(),
         });
       });
       final rows = await store.commands(owner);
@@ -1113,8 +1196,19 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
           }
         });
       }
-      await _publish(owner, TaskSyncPhase.synced);
+      final currentRows = await store.commands(owner);
+      check();
+      _publishRows(owner, currentRows, TaskSyncPhase.synced);
+      final serverAt = DateTime.tryParse(data['server_at'] as String? ?? '');
+      _homeRefresh = serverAt == null
+          ? null
+          : (
+              scope: homeScope,
+              anchor: _TaskClockAnchor(receivedAt, serverAt),
+              revision: _state.dataRevision,
+            );
     } catch (error) {
+      _homeRefresh = null;
       diagnosticOutcome = error is PostgrestException && error.code == '42501'
           ? DiagnosticOutcome.authorization
           : diagnosticFailure(error);

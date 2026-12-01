@@ -59,6 +59,12 @@ final taskRepositoryProvider = Provider<TaskRepository>(
   (ref) => throw UnimplementedError('TaskRepository must be overridden.'),
 );
 
+bool canShowDuringHomeRefresh(WidgetRef ref, String child, Object? value) {
+  final repository = ref.watch(taskRepositoryProvider);
+  return repository is OfflineTaskRepository &&
+      repository.canShowDuringHomeRefresh(child, value);
+}
+
 final tasksProvider = FutureProvider.family<List<TaskItem>, String>((
   ref,
   childId,

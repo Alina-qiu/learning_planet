@@ -30,6 +30,13 @@ class _SlowReads extends OfflineTaskRepository {
   }) : super(live: WorkloadTasks([]), autoSync: false);
 
   Completer<void>? reads;
+  Completer<void>? dates;
+
+  @override
+  Future<DateTime> today(String childId) async {
+    await dates?.future;
+    return super.today(childId);
+  }
 
   @override
   Future<List<TaskItem>> loadTasks(String childId) async {
@@ -44,6 +51,18 @@ class _SlowReads extends OfflineTaskRepository {
   }
 }
 
+class _HomeRemote extends FakeTaskRemote {
+  _HomeRemote(super.now);
+
+  String familyDay = '2026-09-16';
+
+  @override
+  Future<Map<String, dynamic>> snapshot(String childId) async => {
+    ...await super.snapshot(childId),
+    'day': familyDay,
+  };
+}
+
 void main() {
   testWidgets(
     'background sync keeps the confirmed home card and wallet until new data arrives',
@@ -52,9 +71,9 @@ void main() {
       tester.view.physicalSize = const Size(500, 2000);
       addTearDown(tester.view.reset);
       await tester.runAsync(() async {
-        final now = DateTime.utc(2026, 9, 16, 4);
+        var now = DateTime.utc(2026, 9, 16, 4);
         final store = OfflineStore(NativeDatabase.memory());
-        final remote = FakeTaskRemote(() => now)..seed(workloadChild);
+        final remote = _HomeRemote(() => now)..seed(workloadChild);
         final repository = _SlowReads(
           store: store,
           remote: remote,
@@ -144,13 +163,38 @@ void main() {
 
           remote.tasks['task-$workloadChild']!['title'] = '更新后的任务';
           remote.wallets[workloadChild]!['coin_balance'] = 107;
-          repository.reads!.complete();
           remote.snapshotBarrier!.complete();
           await syncing;
+          await tester.pump();
+          await tester.pump();
+          // The receipt arrived but disk readers are still preparing the update.
+          expect(title, findsOneWidget);
+          final button = find.ancestor(
+            of: start,
+            matching: find.byType(FilledButton, skipOffstage: false),
+          );
+          expect(tester.widget<FilledButton>(button).enabled, isTrue);
+          expect(balance, findsOneWidget);
+          repository.reads!.complete();
           await waitFor(find.text('更新后的任务'));
           await waitFor(find.text('金币 107 · 冻结 0 · XP 200'));
           expect(title, findsNothing);
           expect(balance, findsNothing);
+
+          // Today's tasks may finish loading before today's family date.
+          now = now.add(const Duration(days: 1));
+          remote.familyDay = '2026-09-17';
+          repository.dates = Completer<void>();
+          await repository.synchronize(workloadChild);
+          await tester.pump();
+          final providers = ProviderScope.containerOf(
+            tester.element(find.byType(HomeScreen)),
+          );
+          await providers.read(tasksProvider(workloadChild).future);
+          await tester.pump();
+          expect(find.text('更新后的任务'), findsNothing);
+          repository.dates!.complete();
+          await waitFor(find.text('更新后的任务'));
 
           // Once access is removed, a slow local read must clear both views.
           repository.reads = Completer<void>();
@@ -166,6 +210,9 @@ void main() {
           if (repository.reads?.isCompleted == false) {
             repository.reads!.complete();
           }
+          if (repository.dates?.isCompleted == false) {
+            repository.dates!.complete();
+          }
           if (remote.snapshotBarrier?.isCompleted == false) {
             remote.snapshotBarrier!.complete();
           }
@@ -174,6 +221,67 @@ void main() {
           await store.close();
         }
       });
+    },
+  );
+  test(
+    'home reloads reuse only results with a fresh receipt for the same authorized child and day',
+    () async {
+      final store = OfflineStore(NativeDatabase.memory());
+      var now = DateTime.utc(2026, 9, 16, 15, 59);
+      String? owner = workloadOwner;
+      final remote = _HomeRemote(() => now)..seed(workloadChild);
+      final repo = OfflineTaskRepository(
+        store: store,
+        remote: remote,
+        live: WorkloadTasks([]),
+        accountId: () => owner,
+        clock: () => now,
+        autoSync: false,
+      )..setForeground(false);
+      try {
+        await repo.synchronize(workloadChild);
+        final wallet = await repo.loadWallet(workloadChild);
+        final tasks = await repo.loadTasks(workloadChild);
+        final day = await repo.today(workloadChild);
+        expect(
+          [
+            wallet,
+            tasks,
+            day,
+          ].every((v) => repo.canShowDuringHomeRefresh(workloadChild, v)),
+          isTrue,
+        );
+        expect(repo.canShowDuringHomeRefresh('other-child', wallet), isFalse);
+        now = now.add(const Duration(minutes: 2));
+        expect(repo.canShowDuringHomeRefresh(workloadChild, wallet), isFalse);
+        now = now.subtract(const Duration(minutes: 2));
+        await store.removeChildData('other-child');
+        expect(repo.canShowDuringHomeRefresh(workloadChild, wallet), isFalse);
+        owner = null;
+        repo.scopeChanged();
+        owner = workloadOwner;
+        repo.scopeChanged();
+        await repo.synchronize(workloadChild);
+        expect(repo.canShowDuringHomeRefresh(workloadChild, tasks), isFalse);
+        final confirmed = await repo.loadWallet(workloadChild);
+        remote.forbidden = true;
+        await expectLater(repo.synchronize(workloadChild), throwsA(anything));
+        expect(
+          repo.canShowDuringHomeRefresh(workloadChild, confirmed),
+          isFalse,
+        );
+        remote.forbidden = false;
+        remote.timezone = 'Invalid/Legacy';
+        await repo.synchronize(workloadChild);
+        final unknownZone = await repo.loadWallet(workloadChild);
+        expect(
+          repo.canShowDuringHomeRefresh(workloadChild, unknownZone),
+          isFalse,
+        );
+      } finally {
+        await repo.dispose();
+        await store.close();
+      }
     },
   );
   test(

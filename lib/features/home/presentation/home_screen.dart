@@ -61,6 +61,11 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(feedbackPreferencesProvider);
     final wallet = ref.watch(walletProvider(selectedChildId));
+    final keepWallet = canShowDuringHomeRefresh(
+      ref,
+      selectedChildId,
+      wallet.valueOrNull,
+    );
     final growth = ref.watch(growthProvider(selectedChildId));
     late final selectedChild = children.firstWhere(
       (child) => child.id == selectedChildId,
@@ -179,6 +184,8 @@ class HomeScreen extends ConsumerWidget {
                       ),
                     const SizedBox(height: 16),
                     wallet.when(
+                      skipLoadingOnReload: keepWallet,
+                      skipLoadingOnRefresh: keepWallet,
                       data: (value) => Card(
                         child: Padding(
                           padding: const EdgeInsets.all(20),
@@ -192,6 +199,8 @@ class HomeScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 20),
                     wallet.when(
+                      skipLoadingOnReload: keepWallet,
+                      skipLoadingOnRefresh: keepWallet,
                       data: (value) => Text(
                         'Lv.${XpProgress(value.xp).level} · XP用于成长，金币用于兑换',
                       ),
