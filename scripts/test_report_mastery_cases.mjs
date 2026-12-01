@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {daytimeReviewZone} from './fixtures/review_generation.mjs';
+
+export async function reportMasteryCases({client, scalar, login, check}) {
+  const [owner, parent, neighbor] = Array.from({length: 3}, () => randomUUID());
+  const auth = (user = owner, session = 'mastery-report') => login(user, session);
+  const admin = () => client.query('reset role');
+  await admin();
+  for (const user of [owner, parent, neighbor]) {
+    await client.query('insert into auth.users values($1,$2)', [user, user+'@example.test']);
+  }
+  const zone = await daytimeReviewZone(scalar);
+  const household = async user => {
+    await auth(user);
+    const family = await scalar("select public.onboard_family('Mastery',$1,'Learner',2::smallint)", [zone]);
+    await scalar("select public.set_parent_pin($1,'2468')", [family]);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    return {family, child: await scalar('select id from public.children where family_id=$1', [family])};
+  };
+  const second = await household(neighbor);
+  const {family, child} = await household(owner);
+  const sibling = await scalar("select public.create_child($1,'Sibling',2::smallint)", [family]);
+  const report = (id = child, period = 'day', date = null) =>
+    scalar('select public.learning_report($1,$2,$3)', [id, period, date]);
+  const config = {kind: 'question', subject: 'math', prompt: '3+4', answers: ['7']};
+  const save = (id, question = config) => scalar('select public.save_review_question($1,$2)', [id, question]);
+  const empty = {total: 0, unmastered: 0, practicing: 0, review_due: 0, mastered: 0};
+  let question, finalTask;
+  await check('mastery report distinguishes an empty bank from confirmed original questions in all three periods', async () => {
+    const initial = await report();
+    assert.deepEqual(initial.mastery, {version: 'mastery-v1', as_of_date: initial.today,
+      current: empty, period: {mastered_questions: 0}});
+    question = await save(child);
+    for (const period of ['day','week','month']) {
+      const r = await report(child, period);
+      assert.deepEqual(r.mastery.current, {...empty, total: 1, review_due: 1});
+      assert.equal(r.mastery.as_of_date, r.today);
+      assert.equal(r.mastery.period.mastered_questions, 0);
+    }
+  });
+  await check('five actual graded stages count one mastered question only at the correct 30-day retest', async () => {
+    for (let stage = 0; stage <= 4; stage++) {
+      const task = await scalar('select public.generate_daily_wrong_review_task($1)', [child]);
+      const original = await scalar('select public.load_review_task($1)', [task]);
+      assert.equal(original.items[0].review_step_snapshot, stage);
+      await scalar('select public.start_task($1)', [task]);
+      const command = randomUUID();
+      const answer = () => scalar('select public.submit_review_answer($1,$2,$3,$4,3::smallint)', [task,question,'7',command]);
+      await answer(); await answer();
+      const r = await report();
+      const count = stage === 4 ? 1 : 0;
+      assert.deepEqual(r.mastery.current, {...empty, total: 1, practicing: 1-count, mastered: count});
+      assert.equal(r.mastery.period.mastered_questions, count);
+      if (stage === 4) {
+        finalTask = task;
+      } else {
+        // Advance only the privileged fixture's dates. Each phase is generated, frozen,
+        // started, answered and settled by the production RPCs.
+        await admin();
+        const gap = await scalar('select (review_due_at at time zone $2)::date - (now() at time zone $2)::date from public.wrong_questions where id=$1', [question,zone]);
+        assert.equal(gap, [1,3,7,30][stage]);
+        await client.query('update public.task_instances set due_date=due_date-$2::int,idempotency_key=$3 where id=$1', [task,stage+1,randomUUID()]);
+        await client.query("update public.wrong_questions set review_due_at=now()-interval '1 minute' where id=$1", [question]);
+        await auth();
+      }
+    }
+    const old = await report(child,'day','2026-03-08');
+    assert.equal(old.mastery.current.mastered, 1);
+    assert.equal(old.mastery.period.mastered_questions, 0);
+  });
+  await check('current mastery excludes other children, drafts, pinyin, AI exercises, archived and deleting records', async () => {
+    await save(sibling);
+    const future = await save(child);
+    const practicing = await save(child);
+    const deleting = await save(child);
+    const similar = await save(child);
+    const pinyin = await save(child,{kind:'pinyin',subject:'chinese',prompt:'绿叶',answers:['lǜ yè'],context:'春天的绿叶',pronunciation_confirmed:true});
+    await admin();
+    await client.query("insert into public.family_members values($1,$2,'parent')", [family,parent]);
+    await client.query("insert into public.question_ocr_drafts(id,child_id,owner_id,original_path,processed_path,requires_parent_review,submitted_at,child_submission) values($1,$2,$3,'original.jpg','processed.jpg',true,now(),$4)", [randomUUID(),child,owner,config]);
+    await client.query("update public.wrong_questions set mastery_status='review_due',review_due_at=now()+interval '3 days',review_attempts=case when id=$2 then 1 else 0 end where id=any($1::uuid[])", [[future,practicing],practicing]);
+    await client.query('update public.wrong_questions set deleting=true where id=$1', [deleting]);
+    await client.query("update public.wrong_questions set ai_generated=true,mastery_status='mastered' where id=$1", [similar]);
+    await client.query("update public.wrong_questions set mastery_status='mastered' where id=$1", [pinyin]);
+    await client.query('update public.wrong_questions set archived=true where id=$1', [question]);
+    await auth();
+    const r = await report();
+    assert.deepEqual(r.mastery.current, {...empty, total:2, unmastered:1, practicing:1});
+    assert.equal(r.mastery.period.mastered_questions, 1);
+    assert.equal((await report(sibling)).mastery.current.review_due, 1);
+    await admin();
+    await client.query('begin');
+    await client.query('update public.wrong_questions set deleting=true where id=$1', [question]);
+    await auth();
+    assert.equal((await report()).mastery.period.mastered_questions, 0);
+    await client.query('rollback');
+    await auth();
+  });
+  await check('mastery history uses family-day bounds and verifiable unique source questions', async () => {
+    await admin();
+    await client.query("update public.families set timezone='America/New_York' where id=$1", [family]);
+    await client.query("update public.task_review_items set answered_at='2026-03-08T05:00:00Z' where task_instance_id=$1", [finalTask]);
+    // Preserve the known-good event and independently place duplicate, stale, legacy,
+    // wrong, AI and pinyin snapshots around a 23-hour family day.
+    const following = await scalar("insert into public.wrong_questions(child_id,subject,final_text) values($1,'math','Next day') returning id", [child]);
+    const fixtures = [
+      [question,'2026-03-09T03:59:59Z','already_rewarded',true,4],
+      [following,'2026-03-09T04:00:00Z','eligible',true,4],
+    ];
+    for (const [status, result, stage, kind, generated] of [
+      ['stale',true,4,'question',false], ['legacy',true,null,'question',false],
+      ['wrong',false,4,'question',false], ['awarded',true,3,'question',false],
+      ['awarded',true,4,'pinyin',false], ['awarded',true,4,'question',true],
+    ]) {
+      const id = await scalar("insert into public.wrong_questions(child_id,subject,final_text,review_kind,ai_generated) values($1,'chinese','fixture',$2,$3) returning id", [child,kind,generated]);
+      fixtures.push([id,'2026-03-08T15:00:00Z',status,result,stage]);
+    }
+    let index = 0;
+    for (const [id, instant, status, result, stage] of fixtures) {
+      const task = await scalar(`insert into public.task_instances(child_id,title,due_date,source_type,idempotency_key,review_reward_policy)
+        values($1,'Stored snapshot',date '2001-01-01'+$2::int,'automatic_wrong_review',$3,$4) returning id`,
+      [child,index++,randomUUID(),status === 'legacy' ? 1 : 2]);
+      await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,review_kind,sequence)
+        select $1,id,review_kind,1 from public.wrong_questions where id=$2`, [task,id]);
+      await client.query(`update public.task_review_items set result=$2,answered_at=$3,review_step_snapshot=$4,
+        reward_stage=$4,reward_status=$5 where task_instance_id=$1`, [task,result,instant,stage,status]);
+    }
+    await auth();
+    assert.equal((await report(child,'day','2026-03-07')).mastery.period.mastered_questions, 0);
+    assert.equal((await report(child,'day','2026-03-08')).mastery.period.mastered_questions, 1);
+    assert.equal((await report(child,'day','2026-03-09')).mastery.period.mastered_questions, 1);
+    assert.equal((await report(child,'week','2026-03-09')).mastery.period.mastered_questions, 2);
+  });
+  await check('ordinary PIN-authorized parent sees the same mastery, other households and lost PIN cannot read it', async () => {
+    const expected = (await report()).mastery;
+    await auth(parent);
+    await assert.rejects(report(), {code:'42501'});
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    assert.deepEqual((await report()).mastery, expected);
+    await auth(neighbor);
+    assert.deepEqual((await report(second.child)).mastery.current, empty);
+    await assert.rejects(report(), {code:'42501'});
+    await auth(owner,'unverified-session');
+    await assert.rejects(report(), {code:'42501'});
+    for (const role of ['authenticated','anon','service_role']) {
+      assert.equal(await scalar("select has_function_privilege($1,'public.learning_report_before_mastery(uuid,text,date)','EXECUTE')", [role]),false);
+    }
+    await auth();
+  });
+}

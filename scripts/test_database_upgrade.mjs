@@ -507,6 +507,9 @@ try {
   await check('legacy review preserves answers, receipts and its original reward/completion rules', async () => {
     const task = await scalar('select to_jsonb(t) from public.task_instances t where id=$1', [data.review]);
     assert.equal(task.review_reward_policy, 1); assert.equal(task.review_auto_complete, false);
+    const report = await scalar("select public.learning_report($1,'week')", [data.reviewChild]);
+    assert.equal(report.mastery.current.total, 1); // The other historical item is a pinyin word.
+    assert.equal(report.mastery.period.mastered_questions, 0); // The legacy answer has no frozen stage.
     assert.equal(await scalar('select answer_confidence from public.task_review_items where task_instance_id=$1 and wrong_question_id=$2', [data.review, data.math]), null);
     const before = await scalar('select to_jsonb(w) from public.wrong_questions w where id=$1', [data.math]);
     await scalar('select public.submit_review_answer($1,$2,$3,$4)', [data.review, data.math, '4', data.answerCommand]);

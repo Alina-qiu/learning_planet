@@ -4,6 +4,7 @@ import pg from 'pg';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { reportCases } from './test_report_cases.mjs';
+import { reportMasteryCases } from './test_report_mastery_cases.mjs';
 import { growthCases } from './test_growth_cases.mjs';
 import { exportCases } from './test_export_cases.mjs';
 import { childDeletionCases } from './test_child_deletion_cases.mjs';
@@ -1130,6 +1131,8 @@ try {
   });
   await growthCases({client, scalar, login, denied, check, family, uid, postgres});
   await reportCases({client, scalar, login, denied, check, family, otherUid});
+  await reportMasteryCases({client, scalar, login, check});
+  await login();
   await exportCases({client, scalar, login, denied, check, family, uid, otherUid});
   await childDeletionCases({client, scalar, login, denied, check, family, uid, otherUid});
   await check('family-local schedules handle a 23-hour daylight-saving day', async () => {

@@ -613,6 +613,85 @@ void main() {
   );
 
   test(
+    'a PostgREST pool timeout preserves queued check-ins for automatic replay',
+    () async {
+      await offline();
+      await repository.start('task-child');
+      await repository.complete('task-child');
+      final ids = (await store.commands(
+        'user-a',
+      )).map((row) => row['command_id']).toList();
+      await repository.dispose();
+      remote.online = true;
+      final submissions = <String>[];
+      final client = SupabaseClient(
+        'https://local.test',
+        'public-test-key',
+        httpClient: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (request.url.path.endsWith('/apply_task_command')) {
+            final command = body['command'] as Map<String, dynamic>;
+            submissions.add(command['command_id'] as String);
+            if (submissions.length == 1) {
+              return http.Response(
+                jsonEncode({
+                  'code': 'PGRST003',
+                  'message':
+                      'Timed out acquiring connection from connection pool.',
+                  'details': null,
+                  'hint': null,
+                }),
+                504,
+                headers: {'content-type': 'application/json'},
+                request: request,
+                reasonPhrase: 'Gateway Timeout',
+              );
+            }
+            return http.Response(
+              jsonEncode(await remote.apply(command)),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          expect(request.url.path, endsWith('/task_sync_snapshot'));
+          return http.Response(
+            jsonEncode(await remote.snapshot('child')),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+      repository = OfflineTaskRepository(
+        store: store,
+        remote: SupabaseTaskSyncRemote(client),
+        live: const UnconfiguredTaskRepository(),
+        accountId: () => owner,
+        clock: () => now,
+        syncInterval: const Duration(milliseconds: 30),
+      )..setForeground(false);
+      await repository.synchronize('child');
+      expect((await store.commands('user-a')).map((row) => row['state']), [
+        'pending',
+        'pending',
+      ]);
+      expect(repository.state.conflicts, isEmpty);
+      expect(remote.wallets['child']!['coin_balance'], 100);
+      now = now.add(const Duration(seconds: 3));
+      final synced = repository.changes.firstWhere(
+        (state) => state.phase == TaskSyncPhase.synced && state.pending == 0,
+      );
+      repository.setForeground(true);
+      await synced.timeout(const Duration(seconds: 5));
+      expect(submissions, [ids.first, ...ids]);
+      expect(await store.commands('user-a'), isEmpty);
+      expect((await repository.loadWallet('child')).coins, 110);
+    },
+  );
+
+  test(
     'another device completion merges pending chain without additional rewards',
     () async {
       await offline();

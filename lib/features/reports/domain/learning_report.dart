@@ -2,10 +2,14 @@ import 'business_metrics.dart';
 import 'task_start_metrics.dart';
 import 'family_retention.dart';
 import 'configuration_time.dart';
+import 'question_mastery.dart';
 
 class LearningReport {
   LearningReport(this.data)
-    : configurationTime = data['configuration_time'] == null
+    : mastery = data['mastery'] == null
+          ? null
+          : QuestionMastery.fromJson(data['mastery'], data['today']),
+      configurationTime = data['configuration_time'] == null
           ? null
           : ConfigurationTime.fromJson(
               Map<String, dynamic>.from(data['configuration_time'] as Map),
@@ -26,6 +30,7 @@ class LearningReport {
               Map<String, dynamic>.from(data['business_metrics'] as Map),
             );
   final Map<String, dynamic> data;
+  final QuestionMastery? mastery;
   final BusinessMetrics? businessMetrics;
   final TaskStartMetrics? startMetrics;
   final FamilyRetention? familyRetention;

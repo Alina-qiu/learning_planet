@@ -33,16 +33,60 @@ class FakeReports implements ReportRepository {
   final calls = <ReportScope>[];
   bool fail = false;
   Completer<LearningReport>? pending;
+  Map<String, dynamic>? mastery;
   @override
   Future<LearningReport> load(ReportScope scope) async {
     calls.add(scope);
     if (fail) throw StateError('network');
     if (pending != null) return pending!.future;
-    return sample(end: scope.endDate ?? '2026-11-04');
+    final report = sample(end: scope.endDate ?? '2026-11-04');
+    return LearningReport({
+      ...report.data,
+      if (mastery != null) 'mastery': mastery,
+    });
   }
 }
 
 void main() {
+  test(
+    'legacy reports remain readable and invalid mastery counts are rejected',
+    () {
+      final original = sample();
+      expect(original.mastery, isNull);
+      final current = {
+        'total': 1,
+        'unmastered': 0,
+        'practicing': 0,
+        'review_due': 0,
+        'mastered': 1,
+      };
+      final row = {
+        'version': 'mastery-v1',
+        'as_of_date': original.today,
+        'current': current,
+        'period': {'mastered_questions': 3},
+      };
+      for (final invalid in [
+        {...row, 'as_of_date': '2026-11-03'},
+        {...row, 'version': 'unknown'},
+        {...row, 'current': null},
+        {
+          ...row,
+          'current': {...current, 'total': 2},
+        },
+        {
+          ...row,
+          'period': {'mastered_questions': -1},
+        },
+      ]) {
+        expect(
+          () => LearningReport({...original.data, 'mastery': invalid}),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
   test(
     'empty report uses no-data rates and an actionable evidence-based suggestion',
     () {
@@ -102,6 +146,60 @@ void main() {
     expect(find.textContaining('重新验证 PIN'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'historical report distinguishes period mastery from today’s question bank',
+    (tester) async {
+      final repository = FakeReports()
+        ..mastery = {
+          'version': 'mastery-v1',
+          'as_of_date': '2026-11-04',
+          'current': {
+            'total': 8,
+            'unmastered': 2,
+            'practicing': 1,
+            'review_due': 2,
+            'mastered': 3,
+          },
+          'period': {'mastered_questions': 1},
+        };
+      await mount(tester, repository);
+      await tester.tap(find.text('前一天'));
+      await tester.pumpAndSettle();
+      expect(repository.calls.last.endDate, '2026-11-03');
+      await tester.scrollUntilVisible(find.text('错题掌握'), 260);
+      expect(find.text('本期记录到 1 道错题通过第 30 天复测'), findsOneWidget);
+      expect(find.text('截至 2026-11-04，题库中有 8 道错题'), findsOneWidget);
+      expect(find.textContaining('已掌握 3 道'), findsOneWidget);
+      expect(find.textContaining('练习中 1 道'), findsOneWidget);
+      expect(find.textContaining('待复习 2 道'), findsOneWidget);
+      expect(find.textContaining('未掌握 2 道'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'an empty active bank can have a recorded mastery in the period',
+    (tester) async {
+      final repository = FakeReports()
+        ..mastery = {
+          'version': 'mastery-v1',
+          'as_of_date': '2026-11-04',
+          'current': {
+            'total': 0,
+            'unmastered': 0,
+            'practicing': 0,
+            'review_due': 0,
+            'mastered': 0,
+          },
+          'period': {'mastered_questions': 2},
+        };
+      await mount(tester, repository, scale: 2);
+      await tester.scrollUntilVisible(find.text('错题掌握'), 250);
+      expect(find.text('本期记录到 2 道错题通过第 30 天复测'), findsOneWidget);
+      expect(find.text('截至 2026-11-04，题库中有 0 道错题'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'day/week navigation uses server date and supports historical periods',

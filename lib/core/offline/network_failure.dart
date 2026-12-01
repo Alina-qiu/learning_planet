@@ -19,4 +19,5 @@ bool isNetworkFailure(Object error) =>
           'PGRST000',
           'PGRST001',
           'PGRST002',
+          'PGRST003',
         }.contains(error.code));
