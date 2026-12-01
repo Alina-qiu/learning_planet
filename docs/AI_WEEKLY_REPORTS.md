@@ -29,7 +29,7 @@
 
 ## 输出、费用与生命周期
 
-- 使用同一个`ai-analysis`Edge入口、OpenAI Responses适配器和家庭AI设置；没有额外密钥或Cron。家庭开关仍默认关闭，所有AI用途共用月次数及预算预留。
+- 周报使用统一的 `ai-analysis` Edge 入口和所选的 DeepSeek 或 OpenAI 服务。家庭开关默认关闭，三个 AI 用途共用月次数及预算预留。[供应商配置](AI_ANALYSIS.md)
 - `weekly-report-v1`采用严格JSON Schema、固定依据枚举、每条1至3个引用、非空文本及长度限制。客户端只展示普通文字，不执行模型内容或打开外部链接。适配器与SQL均拒绝无效引用、重复引用及部分判断性词语/链接；这不能代替真实模型安全与质量评测。
 - API固定地址、`store:false`、20秒超时、64KiB响应上限、最多2500输出token；拒答/安全标记抑制正常建议和raw_output。服务端再次核对模型/提示版本、形状和长度。
 - 沿用统一JSON字段：model_version、prompt_version、confidence、raw_output、structured_output、safety_flags；数据库额外附加evidence。低于0.8提示重点核对，自报置信度不是校准后的正确率。

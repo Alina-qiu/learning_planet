@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {access, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {localControlInvocation, localRetentionMaintenance, scheduleLocalSessionEnd, stopLocalSession} from './local_backend.mjs';
+import {configureLocalAiGateway, localControlInvocation, localRetentionMaintenance, scheduleLocalSessionEnd, stopLocalSession, takeLocalAiConfiguration} from './local_backend.mjs';
 import {startTestDatabase} from './fixtures/database.mjs';
 import {closeServer, freePort, listen, localProcess, signedJwt} from './fixtures/http_test_tools.mjs';
 import {initializeLocalBucket} from './fixtures/storage_backend.mjs';
@@ -12,6 +12,48 @@ import {initializingTrialDatabase, localSessionKeys, openLocalTrial} from './fix
 
 const daySeconds = 86400;
 const claims = jwt => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+
+test('local AI requires explicit valid operator settings and takes model secrets out of the inherited environment', () => {
+  const secrets = {DEEPSEEK_API_KEY:'synthetic-key', OPENAI_API_KEY:'unrelated-key'};
+  const otherServices = {...secrets, LOCAL_AI_MODEL:'operator-model', LOCAL_AI_RESERVE_CENTS:'300'};
+  assert.equal(takeLocalAiConfiguration(otherServices), null);
+  assert.equal(otherServices.DEEPSEEK_API_KEY, undefined);
+  assert.equal(otherServices.OPENAI_API_KEY, undefined);
+  const input = {...otherServices, ...secrets, LOCAL_AI_PROVIDER:'deepseek'};
+  for (const override of [{LOCAL_AI_PROVIDER:'unrecognized'}, {LOCAL_AI_MODEL:''}, {LOCAL_AI_MODEL:'unusable model'},
+    {LOCAL_AI_RESERVE_CENTS:'0'}, {LOCAL_AI_RESERVE_CENTS:'30001'}, {LOCAL_AI_RESERVE_CENTS:'1.5'}, {DEEPSEEK_API_KEY:''}]) {
+    const env = {...input,...override};
+    assert.throws(() => takeLocalAiConfiguration(env), /LOCAL_AI_|DEEPSEEK_API_KEY/);
+    assert.equal(env.DEEPSEEK_API_KEY, undefined);
+  }
+  assert.deepEqual(takeLocalAiConfiguration(input), {provider:'deepseek',model:'operator-model',reserveCents:300,key:'synthetic-key'});
+  assert.equal(input.DEEPSEEK_API_KEY, undefined);
+  assert.equal(input.OPENAI_API_KEY, undefined);
+});
+
+test('a retained local AI gateway applies this launch configuration and clears a previous opt-in on restart', async t => {
+  const build = join(await realpath(process.cwd()), 'build');
+  await mkdir(build, {recursive:true});
+  const scratch = await mkdtemp(join(build, 'learning-planet-ai-gateway-'));
+  const cluster = join(scratch, 'cluster');
+  let db;
+  async function stop() {
+    if (!db) return;
+    await db.client.end(); await db.postgres.stop(); db=undefined;
+  }
+  t.after(async () => { await stop(); await rm(scratch,{recursive:true,force:true}); });
+  const row = async () => (await db.client.query('select enabled,provider,model,reserve_cents from public.ai_gateway_config')).rows[0];
+  db = await startTestDatabase({port:await freePort(),persistentDirectory:cluster});
+  const defaults = await row();
+  assert.equal(defaults.enabled,false);
+  await configureLocalAiGateway(db.client, {provider:'deepseek',model:'synthetic-model',reserveCents:30000,key:'never-stored'});
+  assert.deepEqual(await row(),{enabled:true,provider:'deepseek',model:'synthetic-model',reserve_cents:30000});
+  await stop();
+  db = await startTestDatabase({port:await freePort(),persistentDirectory:cluster,requireExisting:true});
+  assert.equal((await row()).enabled,true);
+  await configureLocalAiGateway(db.client,null);
+  assert.deepEqual(await row(),defaults);
+});
 
 test('local maintenance retries contended retention separately and purges only expired records each UTC day', async t => {
   const owner = '00000000-0000-4000-8000-000000000001';

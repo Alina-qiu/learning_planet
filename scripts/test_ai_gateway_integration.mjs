@@ -1,0 +1,125 @@
+// Exercise the mobile API contracts against real Auth, PostgREST, PostgreSQL and Deno.
+// The provider response is synthetic. The Deno process can only connect to loopback.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createServer} from 'node:http';
+import {resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {withAuthBackend} from './fixtures/auth_backend.mjs';
+import {realApiClient} from './fixtures/real_api_client.mjs';
+import {closeServer, forwardHttp, freePort, isolatedEnv, listen, localProcess, signedJwt} from './fixtures/http_test_tools.mjs';
+
+const responses = {
+  question_analysis: {knowledge_points: ['加法'], difficulty: 'easy', error_reasons: ['unknown'], confidence: 0.9, safety_flags: []},
+  similar_question: {prompt: '4 + 5 = ?', answers: ['9'], explanation: '4 加 5 等于 9。', knowledge_point: '加法', difficulty: 'easy', confidence: 0.9, safety_flags: []},
+  weekly_report: {summaries: [{text: '可以一起查看本周的任务记录。', evidence_ids: ['tasks']}],
+    recommendation: {text: '先从一道复习题开始。', evidence_ids: ['due_now']}, confidence: 0.8, safety_flags: []},
+};
+
+await withAuthBackend(async (config, {database, secret}) => {
+  const {account, family, rpc} = realApiClient(config);
+  const parent = await account();
+  const home = await family(parent);
+  const outsider = await account();
+  const otherHome = await family(outsider);
+  const sql = database.client;
+  await sql.query('grant service_role to http_authenticator');
+  await sql.query("update public.ai_gateway_config set enabled=true, provider='deepseek', model='deepseek-flash', reserve_cents=3");
+
+  const hits = [];
+  const modelProxy = createServer(async (req, res) => {
+    if (req.url !== '/deepseek-provider') {
+      forwardHttp(req, res, Number(new URL(config.url).port), '');
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks).toString());
+    const name = request.text.format.name;
+    hits.push({name, input: JSON.parse(request.input), model: request.model, auth: req.headers.authorization});
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({status: 'completed', output: [{type: 'message', content: [
+      {type: 'output_text', text: JSON.stringify(responses[name])},
+    ]}]}));
+  });
+  let edge;
+  try {
+    await listen(modelProxy);
+    const proxyPort = modelProxy.address().port;
+    const edgePort = await freePort();
+    const url = `http://127.0.0.1:${edgePort}/functions/v1/ai-analysis`;
+    const env = isolatedEnv(['SUPABASE_', 'TEST_EDGE_', 'DEEPSEEK_', 'OPENAI_', 'LOCAL_AI_']);
+    const envNames = {SUPABASE_URL: `http://127.0.0.1:${proxyPort}`, SUPABASE_ANON_KEY: config.anon,
+      SUPABASE_SERVICE_ROLE_KEY: signedJwt(secret, {role:'service_role'}), TEST_EDGE_KIND: 'ai',
+      TEST_EDGE_PORT: String(edgePort), DEEPSEEK_API_KEY: 'local-test-only'};
+    const deno = resolve(process.platform === 'win32' ? 'node_modules/deno/deno.exe' : 'node_modules/.bin/deno');
+    edge = localProcess(deno, ['run', '--cached-only', '--config', 'supabase/functions/worksheet-render/deno.json',
+      '--allow-env='+[...Object.keys(envNames), 'OPENAI_API_KEY'].join(','),
+      `--allow-net=127.0.0.1:${proxyPort},127.0.0.1:${edgePort}`, '--allow-read='+resolve('supabase/functions'),
+      'scripts/fixtures/edge_bootstrap.mjs'], {env: {...env, ...envNames}, name: 'Local AI integration'});
+    await edge.ready(url, {method: 'OPTIONS', expectedStatus: 204, timeoutMs: 60000});
+    async function submit(body, token = parent.token) {
+      const res = await fetch(url, {method: 'POST', headers: {apikey: config.anon, Authorization: 'Bearer '+token,
+        'Content-Type': 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(10000)});
+      return {status: res.status, data: await res.json()};
+    }
+    const settingsArgs = {target_family_id: home.id};
+    const settings = () => rpc('read_ai_settings', parent.token, settingsArgs);
+    const initial = await settings();
+    const {generation} = await rpc('read_ai_context', parent.token, {target_child_id: home.child});
+    const text = '2 + 3 = ?';
+    const analysis = {subject: 'math', text};
+    const body = input => ({request_id: randomUUID(), child_id: home.child, consent: true, generation, input});
+    assert.equal(initial.enabled, false);
+    assert.equal((await submit(body(analysis))).status, 403);
+    await rpc('update_ai_settings', parent.token, {...settingsArgs, expected_version: initial.version,
+      settings: {enabled: true, monthly_limit: 3, budget_cents: 100, retention_days: 1}});
+    assert.equal((await submit(body(analysis), outsider.token)).status, 403);
+    assert.equal((await submit({...body(analysis), consent:false})).status, 400);
+    assert.equal(hits.length, 0);
+
+    const qid = await rpc('save_review_question', parent.token, {target_child_id: home.child,
+      config: {kind:'question', subject:'math', prompt:text, answers:['5'], ocr_confirmed:true}});
+    const version = (await sql.query('select content_version from public.wrong_questions where id=$1',[qid])).rows[0].content_version;
+    const similar = {...analysis, kind:'similar', source_question_id: qid, source_version: Number(version), knowledge_point:'加法', difficulty:'easy'};
+    const {input: weekly} = await rpc('weekly_report_ai_context', parent.token, {target_child_id:home.child, anchor_date:'2026-03-08'});
+    for (const [name,input] of [['question_analysis',analysis], ['similar_question',similar], ['weekly_report',weekly]]) {
+      const request = body(input);
+      assert.equal((await submit(request)).status, 202, name);
+      const inspect = () => rpc('resolve_ai_analysis', parent.token, {target_child_id: home.child, request_id: request.request_id,
+        input, expected_generation: generation, operation: 'inspect'});
+      let receipt = await inspect();
+      const deadline = Date.now() + 15000;
+      while (receipt.status === 'running' && Date.now() < deadline) {
+        await delay(50);
+        receipt = await inspect();
+      }
+      assert.equal(receipt.status, 'completed', name);
+      assert.equal(receipt.result.model_version, 'deepseek-flash');
+      assert.deepEqual(receipt.result.safety_flags, []);
+      if (input === analysis) assert.deepEqual(receipt.result.structured_output.knowledge_points, ['加法']);
+      if (input === similar) assert.deepEqual(receipt.result.structured_output.answers, ['9']);
+      if (input === weekly) assert.deepEqual(receipt.result.evidence, weekly);
+      assert.equal((await submit(request)).data.status, 'completed');
+    }
+    assert.deepEqual(hits.map(h => h.name), Object.keys(responses));
+    assert.ok(hits.every(h => h.auth === 'Bearer local-test-only' && h.model === 'deepseek-flash'));
+    assert.deepEqual(hits[0].input, {grade: 2, ...analysis});
+    assert.deepEqual(hits[1].input, {grade:2, ...analysis, knowledge_point:similar.knowledge_point, difficulty:similar.difficulty});
+    assert.deepEqual(hits[2].input, weekly.snapshot);
+    const limited = await submit(body(analysis));
+    assert.equal(limited.status, 403);
+    assert.equal(limited.data.error, 'AI_LIMIT_REACHED');
+    const used = await settings();
+    assert.equal(used.requests, 3);
+    assert.equal(used.reserved_cents, 9);
+    assert.equal(hits.length, 3);
+    const otherSettings = await rpc('read_ai_settings', outsider.token, {target_family_id:otherHome.id});
+    assert.equal(otherSettings.enabled, false);
+    assert.equal(otherSettings.requests, 0);
+    console.log('PASS DeepSeek gateway: two OTP families, three local model responses, replay, scope, consent and monthly limit. External provider calls: 0.');
+  } finally {
+    await edge?.stop();
+    await closeServer(modelProxy);
+  }
+});

@@ -24,9 +24,9 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 
 ## 模型边界
 
-业务界面与 RPC 只依赖统一结果：`model_version`、`prompt_version`、`confidence`、`raw_output`、`structured_output`、`safety_flags`。首个适配器为 OpenAI Responses API；替换供应商时只扩展网关适配器、配置校验及对应测试，不改钱包或复习逻辑。
+业务界面与 RPC 依赖统一结果，包括 `model_version`、`prompt_version`、`confidence`、`raw_output`、`structured_output` 和 `safety_flags`。服务端可选择 DeepSeek 或 OpenAI Responses API。错题分类、相似题和学习周报共用家庭月额度。领取请求时绑定模型。
 
-适配器固定服务地址、禁止工具调用、发送 `store:false` 和严格 JSON Schema，最多1500输出 token、20秒超时，并限制响应字节数。服务端再次校验字段、长度、枚举和置信度；拒答、不完整或无效结果不会被当成正常建议。敏感/高风险标签会清空普通建议及原始模型正文，客户端提示家长核对或寻求可信任成年人帮助。低于80%的置信度明确标注，但所有建议都必须确认；模型自报置信度不等于经校准的正确率。
+适配器向固定地址发送 `store:false` 和 JSON Schema。错题分类最多输出 1,500 token，相似题和周报各为 2,500 token，请求限时 20 秒。服务端校验完成状态、字段、长度、枚举、置信度及输出大小。拒答或安全过滤按受限结果处理。低于 80% 的置信度会标注，家长仍需核对建议。[DeepSeek Responses API](https://api-docs.deepseek.com/api/create-response/)
 
 结构化输出协议依据 [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)。`store:false` 用于关闭响应应用状态存储，并不等于零数据保留；供应商仍可能保留安全审查日志，见 [OpenAI 数据控制](https://developers.openai.com/api/docs/guides/your-data)。应用内保留期限只约束本服务，不冒充供应商删除能力。
 
@@ -44,8 +44,8 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 
 ## 部署条件
 
-1. 按序应用迁移001–036，确认 RLS/RPC 权限及 `learning-planet-ai-retention` Cron；034扩展相似题，036扩展周报，分类请求保持兼容。
-2. 仅在 Edge secrets 配置 `OPENAI_API_KEY`，勿加入 Flutter 的 `dart-define` 或客户端 `.env`。部署 `ai-analysis`；它在入口自行验证 Auth，`verify_jwt=false` 不代表匿名可用。
+1. 按序应用项目迁移，包括 080，确认 RLS/RPC 权限及 `learning-planet-ai-retention` Cron。080 允许两种供应商，并在预留家庭额度之前校验服务端已配置所选供应商的密钥。
+2. 在服务端 Edge secrets 中配置所选供应商的密钥，DeepSeek 对应 `DEEPSEEK_API_KEY`，OpenAI 对应 `OPENAI_API_KEY`。部署 `ai-analysis`，该入口会验证 Auth 和当前家长会话。
 3. 在受控运维 SQL 中配置 `ai_gateway_config` 的供应商、经过实际教材评测的固定模型版本和校准后的 `reserve_cents`。模型默认空值、网关默认关闭，不推荐或写死未验证型号。
 4. 验证模型严格结构化输出支持、访问地区和账户条件、供应商数据保留、超时、成本及错误日志脱敏，再由部署人员启用网关。家庭设置仍默认关闭，需要管理员另行启用。
 5. 按项目原计划完成两周核心闭环家庭试用，再开放 AI 增强。验证 Android/iOS 的退出、杀进程、PIN 到期、两端关闭、弱网重复点击、正文过期及后台清理。
@@ -55,9 +55,30 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 ```sql
 -- 通过部署人员的可信数据库连接执行；此表不向应用角色授权。
 update public.ai_gateway_config
-set enabled = false, model = 'REPLACE_WITH_VALIDATED_PINNED_MODEL', reserve_cents = 100;
+set enabled = false, provider = 'deepseek', model = 'REPLACE_WITH_VALIDATED_MODEL', reserve_cents = 100
+where singleton;
 -- 校准和验收完成后才单独启用，示例100分不是实际模型报价。
 ```
+
+## 本机使用 DeepSeek
+
+**零费用验证。** 在这台电脑的项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`。已自行配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。命令会建立临时数据库，使用测试邮箱和本机模型替身。Deno 的网络权限仅限回环地址，测试覆盖分类、相似题、周报及重复请求的家庭额度。日常直接运行 `./scripts/local_backend.ps1 -KeepData` 时，AI 网关默认关闭。[本机环境](LOCAL_DEBUG.md)
+
+**将来启用付费调用。** 在启动服务的 PowerShell 7 窗口设置以下参数。示例预留每次 10 分，试用者可按模型价格和实际用量调整。通过隐藏输入读取密钥，只供本次服务使用。
+
+```powershell
+$env:LOCAL_AI_PROVIDER = 'deepseek'
+$env:LOCAL_AI_MODEL = 'deepseek-flash'
+$env:LOCAL_AI_RESERVE_CENTS = '10'
+$env:DEEPSEEK_API_KEY = Read-Host -MaskInput 'DeepSeek API Key'
+try {
+    & ./scripts/local_backend.ps1 -KeepData
+} finally {
+    Remove-Item Env:DEEPSEEK_API_KEY, Env:LOCAL_AI_PROVIDER, Env:LOCAL_AI_MODEL, Env:LOCAL_AI_RESERVE_CENTS -ErrorAction SilentlyContinue
+}
+```
+
+家庭管理员在「家庭管理 → AI 与隐私」验证 PIN、启用并设置月次数及预算。模型在错题分类时接收已校对的题干、学科和年级，在周报解读时接收所选日期的汇总统计。实际用量以模型账户账单为准。下次仅用默认命令启动即可关闭本机网关。[DeepSeek 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
 
 ## 验证证据
 

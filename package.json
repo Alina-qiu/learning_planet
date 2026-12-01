@@ -23,6 +23,7 @@
     "test:account-worker": "node scripts/test_account_deletion_worker.mjs",
     "test:parent-push": "node --test scripts/test_parent_push_worker.mjs && node scripts/test_parent_push_http2.mjs",
     "test:ai": "node scripts/test_ai_analysis.mjs && node scripts/test_ai_similar.mjs && node scripts/test_ai_weekly_report.mjs && node scripts/test_ai_edge.mjs",
+    "test:ai-integration": "node scripts/test_ai_gateway_integration.mjs",
     "test:pdf": "node scripts/test_worksheet_pdf.mjs",
     "test:pinyin-pdf": "node scripts/test_pinyin_worksheet.mjs",
     "test:pdf-worker": "node scripts/test_worksheet_worker.mjs",

@@ -257,6 +257,30 @@ async function seedPendingQuestion() {
   await capture('question_ocr_drafts', 'id=$1', [draft.id]);
 }
 
+const aiInput = {text:'2 + 3 = ?', subject:'math'};
+const legacyClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6)';
+const availableClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6,$7)';
+const aiArgs = id => [pendingOwner, session, data.pendingChild, id, aiInput, 0];
+async function asAiWorker() {
+  await clearIdentity();
+  await scalar(`select set_config('request.jwt.claims','{"role":"service_role"}',false)`);
+  await client.query('set role service_role');
+}
+async function seedOpenAiClaim() {
+  await clearIdentity();
+  await assert.rejects(client.query("update public.ai_gateway_config set provider='deepseek'"), {code:'23514'});
+  await client.query("update public.ai_gateway_config set enabled=true, model='historical-model', reserve_cents=37");
+  data.aiConfig = await scalar('select to_jsonb(c) from public.ai_gateway_config c');
+  await login(pendingOwner);
+  await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
+  await scalar('select public.update_ai_settings($1,0,$2)', [data.pendingFamily,
+    {enabled:true, monthly_limit:2, budget_cents:100, retention_days:7}]);
+  await asAiWorker();
+  data.oldClaim = await scalar(legacyClaim, aiArgs(randomUUID()));
+  assert.deepEqual([data.oldClaim.status, data.oldClaim.provider, data.oldClaim.model],
+    ['claimed', 'openai', 'historical-model']);
+}
+
 const checkpoints = new Map([
   ['202609160008_task_maintenance.sql', ['008: old family, children, completed/pending tasks and ledger', seedCore]],
   ['202609160011_wrong_question_pinyin_review.sql', ['011: partially answered frozen review with private answer keys', seedReview]],
@@ -268,6 +292,7 @@ const checkpoints = new Map([
   ['202611260074_parent_push_transports.sql', ['074: published unstarted review, pre-upgrade offline start and later key edit', seedPendingReviewStart]],
   ['202611270075_refresh_unstarted_review.sql', ['075: queued worksheet, live v2 lease and published v2 PDF', seedV2Worksheets]],
   ['202611270077_review_backlog_before_generation.sql', ['077: a submitted child question predates the parent overview count', seedPendingQuestion]],
+  ['202611270079_parent_apns_token_length.sql', ['079: a configured OpenAI gateway and an in-flight family request', seedOpenAiClaim]],
 ]);
 
 try {
@@ -287,6 +312,32 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('provider upgrade preserves OpenAI configuration, in-flight receipts and one shared family budget', async () => {
+    await clearIdentity();
+    assert.deepEqual(await scalar('select to_jsonb(c) from public.ai_gateway_config c'), data.aiConfig);
+    await client.query("update public.ai_gateway_config set provider='deepseek',model='new-model',reserve_cents=57");
+    await asAiWorker();
+    const oldArgs = aiArgs(data.oldClaim.request_id);
+    assert.equal((await scalar(legacyClaim, oldArgs)).status, 'running');
+    const newArgs = aiArgs(randomUUID());
+    const claim = await scalar(availableClaim, [...newArgs, ['openai','deepseek']]);
+    assert.deepEqual([claim.status, claim.provider, claim.model], ['claimed','deepseek','new-model']);
+    const replay = await scalar(availableClaim, [...newArgs, []]);
+    assert.equal(replay.status, 'running');
+    assert.equal(replay.token, undefined);
+    const finish = 'select public.finish_ai_analysis($1,$2,$3)';
+    const output = {model_version:'historical-model', prompt_version:data.oldClaim.prompt_version,
+      confidence:0, raw_output:'', structured_output:{}, safety_flags:['refused']};
+    await assert.rejects(client.query(finish, [oldArgs[3], data.oldClaim.token, {...output, model_version:claim.model}]), /invalid AI output/);
+    await scalar(finish, [oldArgs[3], data.oldClaim.token, output]);
+    const completed = await scalar(availableClaim, [...oldArgs, []]);
+    assert.equal(completed.status, 'completed');
+    assert.equal(completed.result.model_version, 'historical-model');
+    await assert.rejects(client.query(availableClaim, [...aiArgs(randomUUID()), ['deepseek']]), /AI_LIMIT_REACHED/);
+    await login(pendingOwner);
+    const settings = await scalar('select public.read_ai_settings($1)', [data.pendingFamily]);
+    assert.deepEqual([settings.requests, settings.reserved_cents], [2, 94]);
+  });
   await check('an existing unstarted review detects pre-upgrade edits at first offline replay and freezes the refreshed key on retry', async () => {
     await login(raceOwner);
     const old = data.cachedReviewStart;

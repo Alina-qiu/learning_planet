@@ -1,6 +1,6 @@
 #requires -Version 7.0
 param(
-    [ValidateSet('start','status','mail','stop')][string]$Command = 'start',
+    [ValidateSet('start','status','mail','stop','test-ai')][string]$Command = 'start',
     [string]$Email,
     [string]$ToolsRoot = 'D:\learning-planet-tools',
     [string]$NodeBinary = (Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe'),
@@ -27,7 +27,11 @@ try {
     $arguments = @($Command)
     if ($Command -eq 'mail') { $arguments += $Email }
     if ($KeepData) { $arguments += '--keep-data' }
-    & $NodeBinary scripts/local_backend.mjs @arguments
+    if ($Command -eq 'test-ai') {
+        & $NodeBinary scripts/test_ai_gateway_integration.mjs
+    } else {
+        & $NodeBinary scripts/local_backend.mjs @arguments
+    }
     $resultCode = $LASTEXITCODE
 } finally {
     foreach ($name in $previous.Keys) {

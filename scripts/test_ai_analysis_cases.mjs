@@ -35,6 +35,32 @@ export async function aiAnalysisCases({client,scalar,login,denied,check,otherUid
     await denied(resolveSql,[child,randomUUID(),input,'submit']);
     await login(user,'expired-ai'); await denied('select public.read_ai_settings($1)',[family]); await auth();
   });
+  await check('only an operator selects the gateway; workers without its credentials cannot reserve family usage', async () => {
+    const availableClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6,$7)';
+    const request = [user, session, child, randomUUID(), input, generation];
+    const configure = 'update public.ai_gateway_config set provider=$1';
+    await auth();
+    await assert.rejects(client.query(availableClaim, [...request, ['deepseek']]), {code:'42501'});
+    await assert.rejects(client.query(configure, ['deepseek']), {code:'42501'});
+    await client.query('reset role');
+    await assert.rejects(client.query(configure, ['unknown']), {code:'23514'});
+    await client.query(configure, ['deepseek']);
+    try {
+      await service();
+      await assert.rejects(client.query(configure, ['openai']), {code:'42501'});
+      for (const available of [[], ['openai'], null, [null]]) {
+        await assert.rejects(client.query(availableClaim, [...request, available]), /AI_UNAVAILABLE/);
+      }
+      await assert.rejects(client.query(claimSql, request.slice(0, 5)), /AI_UNAVAILABLE/);
+      await auth();
+      const current = await settings();
+      assert.deepEqual([current.requests, current.reserved_cents], [0, 0]);
+      assert.equal((await scalar(resolveSql, [child, request[3], input, 'inspect'])).status, 'unknown');
+    } finally {
+      await client.query('reset role');
+      await client.query(configure, ['openai']);
+    }
+  });
   await check('AI validates minimal input, deduplicates claims, binds owner and content, never changes balances or tasks',async()=>{
     await service();
     for(const bad of [{...input,nickname:'private'}, {...input,text:''}, {...input,text:'x'.repeat(2001)}, {...input,subject:'science'}]) {

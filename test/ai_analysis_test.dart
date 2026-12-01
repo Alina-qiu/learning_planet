@@ -259,11 +259,17 @@ void main() {
         app(repo, const AiSettingsScreen(familyId: 'family')),
       );
       await tester.pumpAndSettle();
+      expect(find.textContaining('家长逐次核对、勾选同意并主动发送'), findsOneWidget);
+      expect(find.textContaining('错题分析发送题目文字、学科和年级'), findsOneWidget);
+      expect(find.textContaining('生成相似题还会发送知识点和目标难度'), findsOneWidget);
+      expect(find.textContaining('AI 周报只发送报告中的日期和汇总数字'), findsOneWidget);
+      expect(find.textContaining('统计时的待复习题数'), findsOneWidget);
       await tap(tester, '允许 AI 分析');
       expect(repo.config['enabled'], true);
       await tap(tester, '保存设置');
       expect(repo.config['enabled'], false);
       expect(find.text('AI 设置已保存'), findsOneWidget);
+      expect(repo.submits, 0);
       expect(find.textContaining('这不是供应商实际账单'), findsOneWidget);
     },
   );

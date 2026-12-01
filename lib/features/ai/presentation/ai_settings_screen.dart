@@ -78,7 +78,9 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 const Text(
-                  'AI 分析默认关闭。启用后，每次发送仍需家长确认；只分析当次题目文字、学科和年级。图片继续使用本机 OCR。',
+                  'AI 默认关闭。启用后，仍需家长逐次核对、勾选同意并主动发送，第三方模型才会收到本次数据。\n\n'
+                  '错题分析发送题目文字、学科和年级。生成相似题还会发送知识点和目标难度。图片在本机识别。\n\n'
+                  'AI 周报只发送报告中的日期和汇总数字，包括七天的任务、复习和金币统计，以及统计时的待复习题数。',
                 ),
                 if (_busy) const LinearProgressIndicator(),
                 if (_error != null) Text(_error!),

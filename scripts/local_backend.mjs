@@ -15,6 +15,7 @@ import {closeServer, forwardHttp, listen} from './fixtures/http_test_tools.mjs';
 
 const directory=resolve('.dart_tool/local-backend'), controlPath=join(directory,'control.json');
 const origin='http://127.0.0.1:54321';
+const aiPath='/functions/v1/ai-analysis';
 const command=process.argv[2] ?? 'start';
 const respond=(response,status,body)=>{
   response.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -22,6 +23,7 @@ const respond=(response,status,body)=>{
 };
 
 async function start(keepData) {
+  const ai = takeLocalAiConfiguration(process.env);
   let finish, ready=false, config, backendPort, timer, cancelLifetime, maintenance, retention;
   const done=new Promise(resolve=>{finish=resolve;});
   const runId=randomUUID(), shutdownKey=randomBytes(32).toString('hex'), edges=new Map();
@@ -37,6 +39,7 @@ async function start(keepData) {
     if(!ready) {respond(response,503,{error:'Local services are starting'});return;}
     const edge=edges.get(path);
     if(edge) {forwardHttp(request,response,edge.port,'/functions/v1');return;}
+    if(path===aiPath) {respond(response,503,{error:'AI_UNAVAILABLE'});return;}
     if(['/auth/v1/','/rest/v1/','/storage/v1/'].some(prefix=>path.startsWith(prefix))) {
       forwardHttp(request,response,backendPort,'');return;
     }
@@ -54,15 +57,20 @@ async function start(keepData) {
       config=publicConfig;backendPort=Number(new URL(config.url).port);
       await database.client.query('grant service_role to http_authenticator');
       const service=apiKeys.service;
+      const workers=[];
       for(const [path,kind] of [['worksheet-render','worksheet'],['permanent-cleanup','cleanup'],['account-deletion','account']]) {
-        edges.set(`/functions/v1/${path}`,await startLocalEdge(kind,{url:config.url,anon:config.anon,service}));
+        const worker=await startLocalEdge(kind,{url:config.url,anon:config.anon,service});
+        workers.push(worker);
+        edges.set(`/functions/v1/${path}`,worker);
       }
+      if(ai) edges.set(aiPath,await startLocalEdge('local-ai',{url:config.url,anon:config.anon,service,deepSeekKey:ai.key}));
+      await configureLocalAiGateway(database.client,ai);
       async function maintain() {
         for(const name of ['run_task_maintenance','run_review_maintenance','run_reward_maintenance','run_child_export_maintenance']) {
           await database.client.query(`select public.${name}()`);
         }
-        for(const edge of edges.values()) {
-          const result=await edge.post(service,{mode:'drain'});
+        for(const worker of workers) {
+          const result=await worker.post(service,{mode:'drain'});
           assert.equal(result.status,202,'Local worker dispatch failed');
         }
       }
@@ -107,6 +115,33 @@ async function start(keepData) {
     for(const edge of edges.values())await edge.stop();
     await closeServer(gateway);
     process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
+  }
+}
+
+export function takeLocalAiConfiguration(env) {
+  const key = env.DEEPSEEK_API_KEY;
+  // Child processes inherit the launcher environment unless explicitly overridden.
+  // Only the local-ai Edge gets its selected key back.
+  delete env.DEEPSEEK_API_KEY;
+  delete env.OPENAI_API_KEY;
+  if (!env.LOCAL_AI_PROVIDER) return null;
+  if (env.LOCAL_AI_PROVIDER !== 'deepseek') throw new Error('LOCAL_AI_PROVIDER must be deepseek');
+  const model = env.LOCAL_AI_MODEL;
+  if (!model || !/^[\x21-\x7e]+$/.test(model)) throw new Error('Set LOCAL_AI_MODEL to a model ID');
+  const reserve = env.LOCAL_AI_RESERVE_CENTS;
+  if (!/^[1-9]\d{0,4}$/.test(reserve ?? '') || Number(reserve) > 30000) {
+    throw new Error('Set LOCAL_AI_RESERVE_CENTS to an integer between 1 and 30000');
+  }
+  if (!key || !/^[A-Za-z0-9._~+/=-]+$/.test(key)) throw new Error('Set DEEPSEEK_API_KEY for the local AI service');
+  return {provider: 'deepseek', model, reserveCents: Number(reserve), key};
+}
+
+export async function configureLocalAiGateway(client, ai) {
+  if (ai) {
+    await client.query(`update public.ai_gateway_config set enabled=true, provider=$1, model=$2, reserve_cents=$3 where singleton`,
+      [ai.provider, ai.model, ai.reserveCents]);
+  } else {
+    await client.query('update public.ai_gateway_config set enabled=false, provider=default, model=default, reserve_cents=default where singleton');
   }
 }
 

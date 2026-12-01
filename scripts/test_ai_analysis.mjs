@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { openAiAnalyzer, executeAnalysis, normalizeAnalysis, validateInput, boundedText } from '../supabase/functions/_shared/ai_analysis.mjs';
+import { analysisSchema, classificationAnalyzer, openAiAnalyzer, executeAnalysis, normalizeAnalysis, validateInput, boundedText } from '../supabase/functions/_shared/ai_analysis.mjs';
 const input={text:'8 + 7 = ?',subject:'math'};
 const value={knowledge_points:['进位加法'],difficulty:'easy',error_reasons:['calculation'],confidence:.7,safety_flags:[]};
 const claim={request_id:'request',token:'token',model:'test-model',grade:2};
@@ -36,4 +36,29 @@ assert.equal(analyzed,1); assert.deepEqual(completed,{id:'request',token:'token'
 await assert.rejects(executeAnalysis(claim,input,{analyze:async()=>{analyzed++;return result;},finish:async()=>{throw new Error('finish lost');}}));
 assert.equal(analyzed,2,'a lost finish acknowledgement must not call the provider twice');
 assert.equal(calls,1);
+const deepClaim={...claim,model:'deepseek-flash',input};
+const message=text=>({type:'message',content:[{type:'output_text',text}]});
+const deep=classificationAnalyzer('deepseek','fixture-deep-key',async(url,options)=>{
+  assert.equal(url,'https://api.deepseek.com/responses');assert.equal(options.headers.Authorization,'Bearer fixture-deep-key');
+  assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
+  const request=JSON.parse(options.body);
+  assert.deepEqual(request.text.format,{type:'json_schema',name:'question_analysis',schema:analysisSchema});
+  assert.deepEqual(request.reasoning,{effort:'none'});assert.deepEqual(request.safety_check,{level:'high'});
+  assert.equal(request.model,deepClaim.model);assert.equal(request.store,false);assert.equal(request.max_output_tokens,1500);
+  assert.deepEqual(JSON.parse(request.input),{grade:2,...input});
+  return Response.json({status:'completed',output:[{type:'reasoning',summary:'PRIVATE'},message(JSON.stringify(value))]});
+});
+assert.deepEqual(await deep(deepClaim),{...result,model_version:'deepseek-flash'});
+for(const payload of [
+  {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[message(JSON.stringify(value))]},
+  {status:'completed',output:[message(JSON.stringify({...value,confidence:2}))]},
+  {status:'completed',output:[message('x'.repeat(6001))]},
+  {status:'completed',output:[message('{}'),message('{}')]},
+]) await assert.rejects(classificationAnalyzer('deepseek','fixture-deep-key',async()=>Response.json(payload))(deepClaim));
+let paidAttempts=0,finishCount=0;
+await executeAnalysis(deepClaim,input,{
+  analyze:classificationAnalyzer('deepseek','fixture-deep-key',async()=>{paidAttempts++;throw new DOMException('timeout','TimeoutError');}),
+  finish:async(id,token,output)=>{finishCount++;assert.equal(output,null);},
+});
+assert.equal(paidAttempts,1);assert.equal(finishCount,1);
 console.log('AI adapter/worker checks passed: minimal input, strict contract, refusals, safety redaction, bounded payload, no automatic paid retries.');

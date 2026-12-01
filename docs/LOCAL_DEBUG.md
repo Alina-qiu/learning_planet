@@ -6,10 +6,10 @@
 
 ## 1. 启动电脑上的服务
 
-在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存三项 Deno 服务的依赖，再启动本机服务。
+在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
 ```powershell
-& ./node_modules/deno/deno.exe check --config supabase/functions/worksheet-render/deno.json supabase/functions/worksheet-render/index.ts supabase/functions/permanent-cleanup/index.ts supabase/functions/account-deletion/index.ts
+& ./node_modules/deno/deno.exe check --config supabase/functions/worksheet-render/deno.json supabase/functions/worksheet-render/index.ts supabase/functions/permanent-cleanup/index.ts supabase/functions/account-deletion/index.ts supabase/functions/ai-analysis/index.ts
 & ./scripts/local_backend.ps1 -KeepData
 ```
 
@@ -75,7 +75,7 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 
 首次启动应用项目内全部数据库迁移，保留数据模式重启时校验已应用的迁移并补上新增迁移。家庭每天从 00:05 起生成复习，开始前更新到期题单，首次开始后固定题目、顺序和标准答案。Android 模拟器已核对两名孩子的离线打卡、重开、重连、余额及错题的归属。[复习操作](REVIEW_AUTO_COMPLETION.md) · [双孩子与设备验证](../build/child-isolation-20261127/DELIVERY.md) · [迁移与恢复](../build/demo-20261127/DELIVERY.md)
 
-模型、外部邮件、APNs 和 Realtime 需另外配置。
+本机默认关闭模型调用。可以用本机模型替身验证三项 AI 流程，目前外部邮件、APNs 和 Realtime 仍需另行配置。将来决定使用真实模型时，服务启动者可在本机单独启用 DeepSeek。[零费用验证与配置](AI_ANALYSIS.md#本机使用-deepseek)
 
 <details>
 <summary>先前版本的联调记录</summary>
