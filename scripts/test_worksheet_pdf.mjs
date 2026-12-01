@@ -1,11 +1,66 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFDict, PDFHexString, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 import { renderWorksheet, validateWorksheetConfig, printablePinyin } from '../supabase/functions/_shared/worksheet_pdf.mjs';
 import { snapshot } from './fixtures/worksheet_snapshot.mjs';
+import { copyWorksheet } from './fixtures/worksheet_copy.mjs';
 
 const font = await readFile('supabase/functions/worksheet-render/fonts/NotoSansSC-Regular.ttf');
+// Independently read the PDF page operators and referenced ToUnicode maps. This
+// checks what a reader can copy, including font changes inside a single line.
+function copiedLines(page) {
+  const resources = page.node.Resources().lookup(PDFName.of('Font'), PDFDict);
+  const maps = new Map();
+  for (const [name, ref] of resources.entries()) {
+    const dict = page.doc.context.lookup(ref, PDFDict);
+    const cmap = decodePDFRawStream(dict.lookup(PDFName.of('ToUnicode'), PDFRawStream)).decode();
+    const entries = new Map();
+    for (const match of Buffer.from(cmap).toString('ascii').matchAll(/^<([0-9a-f]{4})>\s+<([0-9a-f]+)>$/gmi)) {
+      entries.set(parseInt(match[1],16), PDFHexString.of('FEFF'+match[2]).decodeText());
+    }
+    maps.set(name.asString(),entries);
+  }
+  const lines = [];
+  const streams = page.node.Contents();
+  for (let i=0; i<streams.size(); i++) {
+    const commands = Buffer.from(decodePDFRawStream(streams.lookup(i,PDFRawStream)).decode()).toString('ascii');
+    for (const [,block] of commands.matchAll(/\bBT\b([\s\S]*?)\bET\b/g)) {
+      let text = '', map;
+      for (const match of block.matchAll(/(\/[^\s]+)\s+[\d.]+\s+Tf|<([\da-f]+)>\s+Tj/gi)) {
+        if (match[1]) map=maps.get(match[1]);
+        else for (const code of match[2].match(/.{4}/g)) text += map.get(parseInt(code,16)) ?? '�';
+      }
+      lines.push(text);
+    }
+  }
+  return lines;
+}
+
+const copy = await renderWorksheet(copyWorksheet,font);
+const opened = await PDFDocument.load(copy.bytes);
+const heading = '姓名：________________    日期：________________';
+const expectedPages = [
+  [copyWorksheet.config.title, '练习卷', heading, '1. ORBIT 11 + 7 = ? 中文第9题',
+    '2. fi ﬁ fl ﬂ ffi ﬃ ffl ﬄ ff ﬀ | Office 第8题', '3. 给词语写拼音：绿叶', '语境：青山绿水。', '学习星球 | 第 1 / 2 页'],
+  [copyWorksheet.config.title, '参考答案', heading, '1.', '答案：18', '解析：ORBIT 11 + 7 = 18。',
+    '2.', '答案：office 0123456789', '解析：复制 fi 与 ﬁ，分清 ffi 和 ﬃ。',
+    '3.', '答案：lǜ yè', '解析：银行读 yín háng。', '学习星球 | 第 2 / 2 页'],
+];
+assert.deepEqual(opened.getPages().map(copiedLines),expectedPages,'complete original Unicode sequences on each page');
+const fontResources = opened.getPage(0).node.Resources().lookup(PDFName.of('Font'), PDFDict);
+const descendants = new Set();
+for (const [, ref] of fontResources.entries()) {
+  const face = opened.context.lookup(ref, PDFDict);
+  descendants.add(face.lookup(PDFName.of('DescendantFonts'), PDFArray).get(0).toString());
+}
+assert.equal(descendants.size, 1, 'all copy mappings must share the same embedded CJK font');
+const face = opened.context.lookup(fontResources.entries()[0][1], PDFDict);
+const descendant = face.lookup(PDFName.of('DescendantFonts'), PDFArray).lookup(0, PDFDict);
+const descriptor = descendant.lookup(PDFName.of('FontDescriptor'), PDFDict);
+const program = descriptor.lookup(PDFName.of('FontFile2'), PDFRawStream);
+assert.deepEqual(Buffer.from(decodePDFRawStream(program).decode()),font,'all original glyph outlines must be embedded');
+assert.deepEqual(copy.bytes,(await renderWorksheet(copyWorksheet,font)).bytes);
 assert.equal(printablePinyin('yin2hang2'),'yín háng');
 assert.equal(printablePinyin('nv3 liu2 shui3 lü4 ye4'),'nǚ liú shuǐ lǜ yè');
 assert.equal(printablePinyin("hǎo3-shuǐ3'lü3·zi0"),'hǎo shuǐ lǚ zi');

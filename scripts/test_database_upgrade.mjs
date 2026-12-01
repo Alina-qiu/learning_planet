@@ -209,15 +209,15 @@ async function seedPendingReviewStart() {
     [data.pendingReviewChild,{...prompt,prompt:'2 + 3',answers:['5']},data.editedQuestion]);
   assert.equal((await scalar('select public.load_review_task($1)',[task.id])).items[0].prompt,'2 + 2');
 }
-async function seedV2Worksheets() {
+const historicalWorksheets = [];
+async function seedWorksheets(rendererVersion) {
   await login(raceOwner);
   const family = await scalar('select family_id from public.children where id=$1', [data.pendingReviewChild]);
   await scalar("select public.verify_parent_pin($1,'2468')", [family]);
-  data.v2Worksheets = {};
   for (const status of ['queued', 'running', 'ready']) {
     const id = randomUUID();
     await scalar('select public.request_worksheet($1,$2,$3,$4)', [data.pendingReviewChild, [data.editedQuestion],
-      {title: 'V2 ' + status}, id]);
+      {title: rendererVersion + ' ' + status}, id]);
     if (status !== 'queued') {
       const claim = await scalar('select public.claim_worksheet($1)', [id]);
       if (status === 'ready') {
@@ -226,14 +226,14 @@ async function seedV2Worksheets() {
         await scalar("select set_config('request.jwt.claims',$1,false)", [JSON.stringify({role: 'service_role'})]);
         await client.query('set role service_role');
         await scalar('select public.finish_worksheet($1,$2,$3)', [id, claim.lease_token,
-          {pages: 1, byte_size: 6000000, sha256: 'b'.repeat(64), renderer_version: 'a4-v2'}]);
+          {pages: 1, byte_size: 6000000, sha256: 'b'.repeat(64), renderer_version: rendererVersion}]);
         await login(raceOwner);
       }
     }
     const row = await scalar('select to_jsonb(j) from public.worksheet_jobs j where id=$1', [id]);
-    assert.equal(row.renderer_version, 'a4-v2');
+    assert.equal(row.renderer_version, rendererVersion);
     assert.equal(row.status, status);
-    data.v2Worksheets[status] = row;
+    historicalWorksheets.push(row);
   }
 }
 
@@ -290,7 +290,8 @@ const checkpoints = new Map([
   ['202611230072_cleanup_file_progress.sql', ['072: real empty daily review and protected snapshots with business history', seedEmptyReview]],
   ['202611240073_review_candidate_lock.sql', ['073: active parent devices and a leased delivery on a retired transport', seedLegacyPushDevice]],
   ['202611260074_parent_push_transports.sql', ['074: published unstarted review, pre-upgrade offline start and later key edit', seedPendingReviewStart]],
-  ['202611270075_refresh_unstarted_review.sql', ['075: queued worksheet, live v2 lease and published v2 PDF', seedV2Worksheets]],
+  ['202611270075_refresh_unstarted_review.sql', ['075: queued worksheet, live v2 lease and published v2 PDF', () => seedWorksheets('a4-v2')]],
+  ['202612010090_ai_classification_subject.sql', ['090: queued worksheet, live v3 lease and published v3 PDF', () => seedWorksheets('a4-v3')]],
   ['202611270077_review_backlog_before_generation.sql', ['077: a submitted child question predates the parent overview count', seedPendingQuestion]],
   ['202611270079_parent_apns_token_length.sql', ['079: a configured OpenAI gateway and an in-flight family request', seedOpenAiClaim]],
   ['202612010080_ai_gateway_providers.sql', ['080: a listed reward with the formerly accepted zero-length window', async () => {
@@ -542,11 +543,12 @@ try {
     assert.equal(after.renderer_version, RENDERER_VERSION); assert.equal(after.pdf_path, before.pdf_path);
     assert.equal(after.expires_at, before.expires_at);
   });
-  await check('v2 published PDF and live lease keep their version; an unclaimed worksheet takes the current renderer', async () => {
+  await check('v2 and v3 published PDFs and live leases keep their version; unclaimed worksheets take the current renderer', async () => {
     await login(raceOwner);
     const family = await scalar('select family_id from public.children where id=$1', [data.pendingReviewChild]);
     await scalar("select public.verify_parent_pin($1,'2468')", [family]);
-    for (const prior of Object.values(data.v2Worksheets)) {
+    assert.equal(historicalWorksheets.length, 6);
+    for (const prior of historicalWorksheets) {
       const result = await scalar('select public.claim_worksheet($1)', [prior.id]);
       const current = await scalar('select to_jsonb(j) from public.worksheet_jobs j where id=$1', [prior.id]);
       if (prior.status === 'queued') {

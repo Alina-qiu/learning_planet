@@ -51,15 +51,17 @@ export async function worksheetVersionCases({client,scalar,login,denied,check,ot
       assert.deepEqual(lease.snapshot.items[0].accepted_answers,['20']);
     });
   }
-  await check('active legacy lease can finish with its original renderer and ready PDFs remain unchanged',async()=>{
-    const id=await create(), lease=await claim(id);
-    await admin("update public.worksheet_jobs set renderer_version='a4-v2' where id=$1",[id]);
-    const running=await row(id);assert.equal((await claim(id)).status,'running');
-    assert.deepEqual(await row(id),running);
-    await object(lease.pdf_path);await trusted();await finish(id,lease.lease_token,'a4-v2');await auth();
-    const ready=await row(id);assert.equal((await claim(id)).status,'ready');assert.deepEqual(await row(id),ready);
-    assert.equal(ready.renderer_version,'a4-v2');assert.equal(ready.attempts,1);
-  });
+  for (const previous of ['a4-v2', 'a4-v3']) {
+    await check(`active ${previous} lease can finish with its original renderer and ready PDFs remain unchanged`,async()=>{
+      const id=await create(), lease=await claim(id);
+      await admin('update public.worksheet_jobs set renderer_version=$2 where id=$1',[id,previous]);
+      const running=await row(id);assert.equal((await claim(id)).status,'running');
+      assert.deepEqual(await row(id),running);
+      await object(lease.pdf_path);await trusted();await finish(id,lease.lease_token,previous);await auth();
+      const ready=await row(id);assert.equal((await claim(id)).status,'ready');assert.deepEqual(await row(id),ready);
+      assert.equal(ready.renderer_version,previous);assert.equal(ready.attempts,1);
+    });
+  }
   await check('expired legacy lease upgrades on reclaim and rejects the previous worker token',async()=>{
     const id=await create(), old=await claim(id);
     await admin("update public.worksheet_jobs set renderer_version='a4-v2',lease_until=now()-interval '1 second' where id=$1",[id]);

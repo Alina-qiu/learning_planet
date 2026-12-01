@@ -1,7 +1,7 @@
 import { PDFDocument, rgb } from 'pdf-lib';
-import fontkit from '@pdf-lib/fontkit';
+import { worksheetTextFont } from './worksheet_pdf_text.mjs';
 
-export const RENDERER_VERSION = 'a4-v3';
+export const RENDERER_VERSION = 'a4-v4';
 const MM = 72 / 25.4;
 const A4 = [210 * MM, 297 * MM];
 const ink = rgb(0.12, 0.15, 0.19), muted = rgb(0.45, 0.48, 0.51), rule = rgb(0.7, 0.72, 0.74);
@@ -64,10 +64,8 @@ export async function renderWorksheet(snapshot, fontBytes) {
     throw new Error('INVALID_WORKSHEET_ITEMS');
   }
   const pdf = await PDFDocument.create();
-  pdf.registerFontkit(fontkit);
-  // Keep the complete fixed font: fontkit subsetting of CJK composite glyphs can
-  // silently drop visible characters even when PDF text extraction succeeds.
-  const font = await pdf.embedFont(fontBytes, { subset: false });
+  const textFont = await worksheetTextFont(pdf, fontBytes);
+  const { font } = textFont;
   const charset = new Set(font.getCharacterSet());
   const trace = [];
   const pageSections = [];
@@ -101,7 +99,7 @@ export async function renderWorksheet(snapshot, fontBytes) {
   };
   const draw = (text, x, baseline, size = 12, color = ink) => {
     if (!text) return;
-    page.drawText(text, { x, y: baseline, size, font, color });
+    textFont.draw(page, text, x, baseline, size, color);
     trace.push({ page: pdf.getPageCount(), section, text, x, baseline, size, text_width: font.widthOfTextAtSize(text, size) });
   };
   const line = (x1, y1, x2, y2, color = rule, thickness = 0.5, dashArray) => {
@@ -205,6 +203,7 @@ export async function renderWorksheet(snapshot, fontBytes) {
     section = pageSections[index];
     draw(`学习星球 | 第 ${index + 1} / ${pdf.getPageCount()} 页`, margin, margin + 4, 9, muted);
   }
+  await textFont.embed();
   const bytes = await pdf.save({ useObjectStreams: false, addDefaultPage: false, objectsPerTick: 100 });
   return { bytes, pages: pdf.getPageCount(), trace, size: { width, height, margin }, renderer_version: RENDERER_VERSION };
 }
