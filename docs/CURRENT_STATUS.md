@@ -4,9 +4,13 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
+小范围家庭试用可先保持 AI 关闭，并把每户每月的请求上限设为 1 次、预估预算设为 1 元。错题分类、相似题及周报均经过本机模型模拟服务验证，真实供应商费用为 0 元。家长授权变更后，旧的 AI 审核页面会收起内容，迟到的分类建议也不会填进另一个孩子的草稿。当前客户端通过 1,019 项 Flutter 测试和静态分析。[AI 设置与计费](AI_ANALYSIS.md) · [本轮验证记录](../build/ai-family-scope-20261201/DELIVERY.md)
+
+Android 16 模拟器以已登录家庭强停冷启动当前 Release 版本，完整首页和可操作的任务按钮三次均在 6 秒内出现，最慢一次约 5.50 秒。[逐次冷启动记录](../build/ai-family-scope-20261201/performance-final/verified-results.json)
+
 本机试用服务遇到错题图片存储启动较慢时，会在第 60 秒提示继续等待。首次建库若在最后登记时中断，可在原目录用 `-KeepData` 重启，启动器会校验并恢复已完成迁移的原库。[安装与恢复步骤](LOCAL_DEBUG.md) · [本机验收](../build/local-storage-startup-20261201/DELIVERY.md)
 
-Android 16 模拟器上，「稍后提醒」遇到 60 个本机提醒已排满时会显示同步失败。腾出位置后重试，原预约进入系统闹钟，服务器没有重复创建预约。再取消时，同一任务的两个常规时点仍保留。最终客户端通过 982 项 Flutter 测试。[预约规则](REVIEW_REMINDERS.md) · [本机验收](../build/reminder-delivery-20261201/DELIVERY.md)
+Android 16 模拟器上，「稍后提醒」遇到 60 个本机提醒已排满时会显示同步失败。腾出位置后重试，原预约进入系统闹钟，服务器没有重复创建预约。再取消时，同一任务的两个常规时点仍保留。该提醒版本通过 982 项 Flutter 测试。[预约规则](REVIEW_REMINDERS.md) · [本机验收](../build/reminder-delivery-20261201/DELIVERY.md)
 
 首页收到同一孩子当天的同步回执后，会继续显示已核验的余额和任务，直到读出新值。跨家庭午夜、孩子删除或权限收回时，页面及时收起旧数据。已用故意延迟的本机读取复现并验证，覆盖任务早于家庭日期返回的情况。[首页回归](../test/home_sync_refresh_test.dart) · [Android 冷启动逐次记录](../build/startup-resilience-20261201/DELIVERY.md)
 
