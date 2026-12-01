@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/app/theme.dart';
+import 'package:learning_planet/features/wrong_questions/presentation/review_question_editor.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/ai/data/ai_repository.dart';
 import 'package:learning_planet/features/ai/presentation/ai_analysis_screen.dart';
@@ -41,6 +42,16 @@ Map<String, dynamic> output({List<String> flags = const []}) => {
     'error_reasons': ['calculation'],
   },
   'safety_flags': flags,
+};
+
+Map<String, dynamic> classified(String value, double confidence) => {
+  ...output(),
+  'prompt_version': 'question-structure-v2',
+  'confidence': .95,
+  'structured_output': {
+    ...output()['structured_output'] as Map,
+    'subject': {'value': value, 'confidence': confidence},
+  },
 };
 
 class FakeAi implements AiRepository {
@@ -226,6 +237,211 @@ Future<_GatedAi> _reviewable() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final mode in [
+    'subject only',
+    'details only',
+    'both',
+    'manual override',
+  ]) {
+    testWidgets(
+      'classification subject choice reaches editor and save: $mode',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(800, 1800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final repo = await _reviewable();
+        final useDetails = mode == 'details only' || mode == 'both';
+        final useSubject = mode != 'details only';
+        repo.result = classified('english', .57);
+        final drafts = <Map<String, dynamic>>[];
+        final saves = <Map<String, dynamic>>[];
+        await tester.pumpWidget(
+          app(
+            repo,
+            ReviewQuestionEditor(
+              familyId: 'family',
+              childId: 'child',
+              pinyin: false,
+              initial: {
+                'final_text': question['text'],
+                'subject': question['subject'],
+                'answers': ['15'],
+                'knowledge_point': '已有知识点',
+                'error_reason': '已有备注',
+              },
+              onDraftChanged: drafts.add,
+              onSave: (data) async => saves.add(data),
+            ),
+          ),
+        );
+        await tap(tester, 'AI 分类建议（家长审核）');
+        const choice = '已核对并采纳建议学科：英语';
+        expect(
+          tester
+              .widget<CheckboxListTile>(
+                find.widgetWithText(CheckboxListTile, choice),
+              )
+              .value,
+          false,
+        );
+        expect(find.textContaining('学科置信度：57% · 低置信'), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, '采纳到当前草稿'),
+              )
+              .onPressed,
+          isNull,
+        );
+        if (useSubject) await tap(tester, choice);
+        if (useDetails) await tap(tester, '我已逐项核对建议，并确认候选错因适用于这道题');
+        await tap(tester, '采纳到当前草稿');
+        expect(repo.ends, 1);
+        expect(repo.submits, 0);
+        expect(saves, isEmpty);
+        expect(drafts.last['subject'], useSubject ? 'english' : 'math');
+        expect(
+          tester
+              .widget<DropdownButton<String>>(
+                find.byType(DropdownButton<String>),
+              )
+              .value,
+          drafts.last['subject'],
+        );
+        expect(drafts.last['knowledge_point'], useDetails ? '进位加法' : '已有知识点');
+        expect(drafts.last['error_reason'], useDetails ? '计算过程待核对' : '已有备注');
+        if (mode == 'manual override') {
+          await tester.tap(find.byType(DropdownButton<String>));
+          await tester.pumpAndSettle();
+          await tap(tester, '语文');
+        }
+        await tap(tester, '保存');
+        expect(
+          saves.single['subject'],
+          mode == 'manual override'
+              ? 'chinese'
+              : useSubject
+              ? 'english'
+              : 'math',
+        );
+        expect(saves.single['answers'], ['15']);
+      },
+    );
+  }
+
+  testWidgets(
+    'classification subject choice can be abandoned or explicitly dismissed without editing the draft',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repo = await _reviewable();
+      repo.result = classified('english', .9);
+      final changes = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        app(
+          repo,
+          ReviewQuestionEditor(
+            familyId: 'family',
+            childId: 'child',
+            pinyin: false,
+            initial: {
+              'final_text': question['text'],
+              'subject': question['subject'],
+            },
+            onDraftChanged: changes.add,
+          ),
+        ),
+      );
+      await tap(tester, 'AI 分类建议（家长审核）');
+      const choice = '已核对并采纳建议学科：英语';
+      await tap(tester, choice);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+      expect(repo.ends, 0);
+      await tap(tester, 'AI 分类建议（家长审核）');
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.widgetWithText(CheckboxListTile, choice),
+            )
+            .value,
+        false,
+      );
+      await tap(tester, choice);
+      await tap(tester, '结束并清除本次建议');
+      await tap(tester, '确认结束');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(repo.ends, 1);
+      expect(repo.submits, 0);
+      expect(changes, isEmpty);
+      expect(
+        tester
+            .widget<DropdownButton<String>>(find.byType(DropdownButton<String>))
+            .value,
+        'math',
+      );
+    },
+  );
+
+  testWidgets(
+    'classification subject confirmation resets if the inspected suggestion changes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repo = await _reviewable();
+      repo.result = classified('chinese', .9);
+      await tester.pumpWidget(app(repo, screen));
+      await tester.pumpAndSettle();
+      await tap(tester, '已核对并采纳建议学科：语文');
+      repo.result = classified('english', .9);
+      await tap(tester, '采纳到当前草稿');
+      expect(repo.ends, 0);
+      expect(repo.draft, isNotNull);
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.widgetWithText(CheckboxListTile, '已核对并采纳建议学科：英语'),
+            )
+            .value,
+        false,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '采纳到当前草稿'))
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets('classification omits absent or unusable subject suggestions', (
+    tester,
+  ) async {
+    final repo = await _reviewable();
+    await tester.pumpWidget(app(repo, screen));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('采纳建议学科'), findsNothing);
+    for (final subject in [
+      null,
+      'math',
+      {'value': 'history', 'confidence': .9},
+      {'value': 'math', 'confidence': 1.2},
+      {'value': 'math', 'confidence': '0.9'},
+    ]) {
+      repo.result = {
+        ...output(),
+        'prompt_version': 'question-structure-v2',
+        'structured_output': {
+          ...output()['structured_output'] as Map,
+          'subject': subject,
+        },
+      };
+      await tap(tester, '核对原请求');
+      expect(find.textContaining('采纳建议学科'), findsNothing);
+      expect(find.text('建议知识点：进位加法'), findsOneWidget);
+    }
+  });
   testWidgets(
     'AI needs explicit consent, lost response only inspects original request, low confidence needs review',
     (tester) async {
@@ -323,13 +539,17 @@ void main() {
       final repo = FakeAi();
       await repo.prepare('family', 'child', question);
       repo.status = 'completed';
-      repo.result = output(flags: ['bullying']);
+      repo.result = {
+        ...classified('english', .95),
+        'safety_flags': ['bullying'],
+      };
       final container = ProviderContainer(overrides: _overrides(repo));
       addTearDown(container.dispose);
       await tester.pumpWidget(app(repo, screen, container: container));
       await tester.pumpAndSettle();
       expect(find.textContaining('可信任的成年人'), findsOneWidget);
       expect(find.text('采纳到当前草稿'), findsNothing);
+      expect(find.textContaining('采纳建议学科'), findsNothing);
       container.read(parent.notifier).state = null;
       await tester.pumpAndSettle();
       expect(find.text(question['text']!), findsNothing);

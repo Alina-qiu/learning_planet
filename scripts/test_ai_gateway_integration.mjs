@@ -10,7 +10,8 @@ import {realApiClient} from './fixtures/real_api_client.mjs';
 import {closeServer, forwardHttp, freePort, isolatedEnv, listen, localProcess, signedJwt} from './fixtures/http_test_tools.mjs';
 
 const responses = {
-  question_analysis: {knowledge_points: ['加法'], difficulty: 'easy', error_reasons: ['unknown'], confidence: 0.9, safety_flags: []},
+  question_analysis: {subject:{value:'english',confidence:.96}, knowledge_points: ['名词复数'], difficulty: 'easy',
+    error_reasons: ['unknown'], confidence: .8, safety_flags: []},
   similar_question: {prompt: '4 + 5 = ?', answers: ['9'], explanation: '4 加 5 等于 9。', knowledge_point: '加法', difficulty: 'easy', confidence: 0.9, safety_flags: []},
   weekly_report: {summaries: [{text: '可以一起查看本周的任务记录。', evidence_ids: ['tasks']}],
     recommendation: {text: '先从一道复习题开始。', evidence_ids: ['due_now']}, confidence: 0.8, safety_flags: []},
@@ -68,7 +69,7 @@ await withAuthBackend(async (config, {database, secret}) => {
     const initial = await settings();
     const {generation} = await rpc('read_ai_context', parent.token, {target_child_id: home.child});
     const text = '2 + 3 = ?';
-    const analysis = {subject: 'math', text};
+    const analysis = {subject: 'math', text:'Write the plural of mouse.'};
     const body = input => ({request_id: randomUUID(), child_id: home.child, consent: true, generation, input});
     assert.equal(initial.enabled, false);
     assert.equal((await submit(body(analysis))).status, 403);
@@ -81,7 +82,14 @@ await withAuthBackend(async (config, {database, secret}) => {
     const qid = await rpc('save_review_question', parent.token, {target_child_id: home.child,
       config: {kind:'question', subject:'math', prompt:text, answers:['5'], ocr_confirmed:true}});
     const version = (await sql.query('select content_version from public.wrong_questions where id=$1',[qid])).rows[0].content_version;
-    const similar = {...analysis, kind:'similar', source_question_id: qid, source_version: Number(version), knowledge_point:'加法', difficulty:'easy'};
+    const similar = {subject:'math', text, kind:'similar', source_question_id: qid, source_version: Number(version), knowledge_point:'加法', difficulty:'easy'};
+    const questionConfig = {kind:'question',subject:analysis.subject,prompt:analysis.text,answers:['mice'],ocr_confirmed:true};
+    const question = await rpc('save_review_question',parent.token,{target_child_id:home.child,config:questionConfig});
+    const matching = async subject => {
+      const page = await rpc('question_catalog_page',parent.token,{target_child_id:home.child,
+        filters:{kind:'question',subject,archive:'active',mastery:'all',keyword:analysis.text}});
+      return page.items.filter(row => row.id === question);
+    };
     const {input: weekly} = await rpc('weekly_report_ai_context', parent.token, {target_child_id:home.child, anchor_date:'2026-03-08'});
     for (const [name,input] of [['question_analysis',analysis], ['similar_question',similar], ['weekly_report',weekly]]) {
       const request = body(input);
@@ -97,7 +105,19 @@ await withAuthBackend(async (config, {database, secret}) => {
       assert.equal(receipt.status, 'completed', name);
       assert.equal(receipt.result.model_version, 'deepseek-flash');
       assert.deepEqual(receipt.result.safety_flags, []);
-      if (input === analysis) assert.deepEqual(receipt.result.structured_output.knowledge_points, ['加法']);
+      if (input === analysis) {
+        const suggestion = receipt.result.structured_output;
+        assert.equal(receipt.result.prompt_version,'question-structure-v2');
+        assert.deepEqual(suggestion.subject,responses.question_analysis.subject);
+        assert.deepEqual(suggestion.knowledge_points,['名词复数']);
+        const [unchanged] = await matching('math');
+        assert.ok(unchanged);
+        assert.deepEqual(await matching('english'),[]);
+        await rpc('save_review_question',parent.token,{target_child_id:home.child,target_question_id:question,
+          config:{...questionConfig,subject:suggestion.subject.value,expected_version:unchanged.content_version}});
+        assert.deepEqual(await matching('math'),[]);
+        assert.equal((await matching('english'))[0].id,question);
+      }
       if (input === similar) assert.deepEqual(receipt.result.structured_output.answers, ['9']);
       if (input === weekly) assert.deepEqual(receipt.result.evidence, weekly);
       assert.equal((await submit(request)).data.status, 'completed');
@@ -105,7 +125,7 @@ await withAuthBackend(async (config, {database, secret}) => {
     assert.deepEqual(hits.map(h => h.name), Object.keys(responses));
     assert.ok(hits.every(h => h.auth === 'Bearer local-test-only' && h.model === 'deepseek-flash'));
     assert.deepEqual(hits[0].input, {grade: 2, ...analysis});
-    assert.deepEqual(hits[1].input, {grade:2, ...analysis, knowledge_point:similar.knowledge_point, difficulty:similar.difficulty});
+    assert.deepEqual(hits[1].input, {grade:2, subject:'math', text, knowledge_point:similar.knowledge_point, difficulty:similar.difficulty});
     assert.deepEqual(hits[2].input, weekly.snapshot);
     const limited = await submit(body(analysis));
     assert.equal(limited.status, 403);
@@ -117,6 +137,7 @@ await withAuthBackend(async (config, {database, secret}) => {
     const otherSettings = await rpc('read_ai_settings', outsider.token, {target_family_id:otherHome.id});
     assert.equal(otherSettings.enabled, false);
     assert.equal(otherSettings.requests, 0);
+    console.log('PASS classification subject: English grammar, math hint, independent confidence, no write on inspection, explicit parent save and subject filters.');
     console.log('PASS DeepSeek gateway: two OTP families, three local model responses, replay, scope, consent and monthly limit. External provider calls: 0.');
   } finally {
     await edge?.stop();

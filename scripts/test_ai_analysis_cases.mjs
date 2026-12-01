@@ -97,6 +97,10 @@ export async function aiAnalysisCases({client,scalar,login,denied,check,otherUid
     await service(); assert.equal(await scalar('select public.purge_expired_ai_output()'),1);
     await auth(); await denied('select public.read_child_export_page($1,$2)',[exp.id,'ai_analysis']);
   });
+  await check('classification v2 validates optional subject advice, preserves v1 receipts and never edits a question', async () => {
+    await classificationSubjectCases({client, scalar, login, service, output});
+    await auth();
+  });
   await check('AI settings use optimistic versioning, parents can disable but cannot enable or raise quotas',async()=>{
     await auth(); const s=await settings();
     await update({monthly_limit:50});
@@ -179,4 +183,61 @@ export async function aiAnalysisCases({client,scalar,login,denied,check,otherUid
     await client.query('reset role');assert.equal(await scalar('select count(*)::int from public.ai_analysis_requests where owner_id=$1',[user]),0);
     assert.equal(await scalar('select count(*)::int from public.children where id=$1',[sharedChild]),1);
   });
+}
+
+async function classificationSubjectCases({client, scalar, login, service, output}) {
+  const owner = randomUUID(), session = 'subject-review';
+  const auth = () => login(owner, session);
+  await client.query('reset role');
+  await client.query('insert into auth.users values($1,$2)', [owner,'subject@example.test']);
+  await auth();
+  await scalar("select public.onboard_family('Subject family','Asia/Shanghai','Child',2::smallint)");
+  const family = await scalar('select id from public.families where owner_user_id=$1', [owner]);
+  const child = await scalar('select id from public.children where family_id=$1', [family]);
+  await scalar("select public.set_parent_pin($1,'1234')", [family]);
+  await scalar("select public.verify_parent_pin($1,'1234')", [family]);
+  await scalar('select public.update_ai_settings($1,0,$2)', [family,
+    {enabled:true,monthly_limit:10,budget_cents:2000,retention_days:1}]);
+
+  const input = {subject:'math',text:'Write the plural of mouse.'};
+  const question = await scalar('select public.save_review_question($1,$2)', [child,
+    {kind:'question',subject:input.subject,prompt:input.text,answers:['mice'],ocr_confirmed:true}]);
+  const v2 = 'question-structure-v2';
+  const args = id => [owner,session,child,id,input,0,['openai']];
+  const oldClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6,$7)';
+  const newClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6,$7,$8)';
+  const inspect = id => scalar("select public.resolve_ai_analysis($1,$2,$3,'inspect',0)", [child,id,input]);
+  const finish = (claim,result) => scalar('select public.finish_ai_analysis($1,$2,$3)', [claim.request_id,claim.token,result]);
+  const proposal = {value:'english',confidence:.64};
+  const result = {...output,prompt_version:v2,structured_output:{...output.structured_output,subject:proposal}};
+  await assert.rejects(client.query(newClaim,[...args(randomUUID()),v2]), {code:'42501'});
+  await service();
+  await assert.rejects(client.query(newClaim,[...args(randomUUID()),'unknown']), {code:'22023'});
+  const old = await scalar(oldClaim,args(randomUUID()));
+  assert.equal(old.prompt_version,'question-structure-v1');
+  assert.equal((await scalar(newClaim,[...args(old.request_id),v2])).status,'running');
+  await finish(old,output);
+  assert.deepEqual((await scalar(newClaim,[...args(old.request_id),v2])).result,output);
+
+  const current = await scalar(newClaim,[...args(randomUUID()),v2]);
+  assert.equal(current.prompt_version,v2);
+  await assert.rejects(finish(current,output), /invalid AI output/);
+  await assert.rejects(finish(current,{...result,structured_output:output.structured_output}), {code:'23514'});
+  for (const subject of ['english', {value:'science',confidence:.9}, {value:'english',confidence:'1'},
+    {value:'english',confidence:-.01}, {value:'english',confidence:1.01}, {...proposal,extra:'unexpected'}]) {
+    await assert.rejects(finish(current,{...result,structured_output:{...result.structured_output,subject}}), {code:'23514'});
+  }
+  await assert.rejects(finish(current,{...result,safety_flags:['refused']}), {code:'23514'});
+  await finish(current,result);
+  assert.deepEqual((await scalar(oldClaim,args(current.request_id))).result,result);
+  const unsure = await scalar(newClaim,[...args(randomUUID()),v2]);
+  const noSubject = {...result,structured_output:{...result.structured_output,subject:null}};
+  await finish(unsure,noSubject);
+
+  await auth();
+  assert.deepEqual((await inspect(current.request_id)).result,result);
+  assert.deepEqual((await inspect(unsure.request_id)).result,noSubject);
+  assert.equal((await inspect(old.request_id)).result.structured_output.subject,undefined);
+  assert.equal(await scalar('select subject from public.wrong_questions where id=$1',[question]),'math');
+  assert.equal((await scalar('select public.read_ai_settings($1)',[family])).requests,3);
 }

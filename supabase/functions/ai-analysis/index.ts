@@ -37,6 +37,7 @@ Deno.serve(async request => {
     const { data: claim, error: denied } = await admin.rpc('claim_ai_analysis', {
       caller_id: data.user.id, caller_session: claims.session_id, target_child_id: body.child_id,
       request_id: body.request_id, input: body.input, expected_generation: body.generation, available_providers: [...keys.keys()],
+      ...(body.input.kind ? {} : { classification_prompt_version: promptVersion }),
     });
     if (denied) {
       const code = ['AI_DISABLED', 'AI_UNAVAILABLE', 'AI_LIMIT_REACHED', 'AI_REPORT_CHANGED'].find(c => denied.message.includes(c));

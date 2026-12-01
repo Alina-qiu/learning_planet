@@ -4,6 +4,8 @@ import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
 import '../../auth_family/application/family_providers.dart';
 import '../../auth_family/application/parent_child_access.dart';
+import '../../auth_family/presentation/child_profile_fields.dart'
+    show textbookSubjects;
 import '../data/ai_repository.dart';
 import 'ai_settings_screen.dart';
 
@@ -37,6 +39,7 @@ class AiAnalysisScreen extends ConsumerStatefulWidget {
 class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   Map<String, dynamic>? _settings, _draft, _receipt;
   bool _busy = false, _consent = false, _reviewed = false;
+  bool _adoptSubject = false;
   String? _error, _closedMessage;
   late final ParentChildAccess? _openedAccess;
   ModalRoute<dynamic>? _route;
@@ -94,6 +97,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
       _closedMessage = message;
       _settings = _draft = _receipt = null;
       _consent = _reviewed = false;
+      _adoptSubject = false;
       _error = null;
     });
   }
@@ -127,6 +131,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
       _draft = draft;
       _receipt = null;
       _consent = _reviewed = false;
+      _adoptSubject = false;
     });
     if (draft != null) await _inspect();
   });
@@ -136,7 +141,17 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
       _draft!['request_id'] as String,
       'inspect',
     );
-    if (_canAct) setState(() => _receipt = receipt);
+    if (!_canAct) return;
+    setState(() {
+      if (_receipt?['status'] != receipt['status'] ||
+          !const DeepCollectionEquality().equals(
+            _receipt?['result'],
+            receipt['result'],
+          )) {
+        _reviewed = _adoptSubject = false;
+      }
+      _receipt = receipt;
+    });
   }
 
   Future<void> _submit() => _run(() async {
@@ -164,6 +179,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
         _draft = draft;
         _receipt = null;
         _consent = _reviewed = false;
+        _adoptSubject = false;
         _error = '已恢复另一份待处理请求。请先核对原请求和发送内容，再决定是否发送。';
       });
       return;
@@ -208,16 +224,18 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
           _receipt = null;
           _consent = false;
           _reviewed = false;
+          _adoptSubject = false;
         });
       }
     });
   }
 
   Future<void> _apply() => _run(() async {
-    if (!_reviewed || !_same) return;
+    if ((!_reviewed && !_adoptSubject) || !_same) return;
     // Recheck server state: another parent may have disabled AI or removed output.
     await _inspect();
     if (!_canAct ||
+        (!_reviewed && !_adoptSubject) ||
         _receipt?['status'] != 'completed' ||
         _receipt?['result'] == null) {
       return;
@@ -226,9 +244,26 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
     if ((current['safety_flags'] as List).isNotEmpty) return;
     await _repo.dismiss(widget.childId, _draft!['request_id'] as String);
     if (mounted && _canAct) {
-      Navigator.pop(context, {'input': _input, 'result': current});
+      Navigator.pop(context, {
+        'input': _input,
+        'result': current,
+        'apply_details': _reviewed,
+        if (_adoptSubject) 'adopted_subject': _subjectSuggestion?.value,
+      });
     }
   });
+
+  ({String value, double confidence})? get _subjectSuggestion {
+    final subject = _receipt?['result']?['structured_output']?['subject'];
+    if (subject case {'value': String value, 'confidence': num confidence}
+        when textbookSubjects.containsKey(value) &&
+            confidence >= 0 &&
+            confidence <= 1) {
+      return (value: value, confidence: confidence.toDouble());
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(parentChildAccessProvider(_target), (_, access) {
@@ -237,6 +272,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
     final result = (_receipt?['result'] as Map?)?.cast<String, dynamic>();
     final output = result?['structured_output'] as Map?;
     final flags = result?['safety_flags'] as List? ?? [];
+    final subject = _subjectSuggestion;
     final status = _receipt?['status'];
     final confidence = (result?['confidence'] as num?)?.toDouble() ?? 0;
     final ready =
@@ -266,9 +302,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                 if (_settings != null)
                   Text('年级：${_settings!['grade']}（按当前孩子档案）'),
                 if (_input['subject'] != null)
-                  Text(
-                    '学科：${{'math': '数学', 'chinese': '语文', 'english': '英语'}[_input['subject']]}',
-                  ),
+                  Text('学科：${textbookSubjects[_input['subject']]}'),
                 const Text('第三方模型可能保留安全审查记录。AI 会出错；错因仅是候选，需要结合作答判断。'),
                 if (_settings != null &&
                     (_settings!['enabled'] != true ||
@@ -338,18 +372,37 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                   Text(
                     '模型置信度：${(confidence * 100).round()}%${confidence < .8 ? ' · 低置信，须逐项核对' : ' · 仍需家长核对'}',
                   ),
-                  const Text(
-                    '采纳后只填写当前草稿的知识点和候选错因，可能覆盖原有内容。请继续编辑核实，再按保存；答案、奖励和复习状态不会因此改变。',
-                  ),
+                  const Text('勾选要填入草稿的建议。未勾选的字段保留原值，返回后仍可修改并保存。'),
+                  if (subject != null)
+                    CheckboxListTile(
+                      value: _adoptSubject,
+                      onChanged: _busy
+                          ? null
+                          : (v) => setState(() => _adoptSubject = v!),
+                      title: Text(
+                        '已核对并采纳建议学科：${textbookSubjects[subject.value]}',
+                      ),
+                      subtitle: Text(
+                        '学科置信度：${(subject.confidence * 100).round()}%${subject.confidence < .8 ? ' · 低置信，请对照题目核对学科' : ''}',
+                        style: subject.confidence < .8
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              )
+                            : null,
+                      ),
+                    ),
                   CheckboxListTile(
                     value: _reviewed,
                     onChanged: _busy
                         ? null
                         : (v) => setState(() => _reviewed = v!),
                     title: const Text('我已逐项核对建议，并确认候选错因适用于这道题'),
+                    subtitle: const Text('将建议的知识点和候选错因填入草稿。'),
                   ),
                   FilledButton(
-                    onPressed: _busy || !_reviewed || !_same ? null : _apply,
+                    onPressed: _busy || (!_reviewed && !_adoptSubject) || !_same
+                        ? null
+                        : _apply,
                     child: const Text('采纳到当前草稿'),
                   ),
                 ],

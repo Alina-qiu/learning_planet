@@ -187,6 +187,8 @@ void main() {
         await tester.pump();
       }
       navigator.currentState!.pop(<String, dynamic>{
+        'apply_details': true,
+        'adopted_subject': 'english',
         'input': {
           'subject': 'math',
           'text': change == 'returned question' ? '7 + 3 = ?' : '6 + 3 = ?',
@@ -201,6 +203,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         changes.where((draft) => draft['knowledge_point'] == '个位加法'),
+        change == 'same question' ? isNotEmpty : isEmpty,
+      );
+      expect(
+        changes.where((draft) => draft['subject'] == 'english'),
         change == 'same question' ? isNotEmpty : isEmpty,
       );
     });

@@ -280,10 +280,15 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
       return;
     }
     final output = (suggestion['result'] as Map)['structured_output'] as Map;
-    _knowledge.text = (output['knowledge_points'] as List).join('、');
-    _reason.text = (output['error_reasons'] as List)
-        .map((v) => aiReasonLabels[v])
-        .join('；');
+    if (suggestion['adopted_subject'] case final String subject) {
+      setState(() => _subject = subject);
+    }
+    if (suggestion['apply_details'] == true) {
+      _knowledge.text = (output['knowledge_points'] as List).join('、');
+      _reason.text = (output['error_reasons'] as List)
+          .map((v) => aiReasonLabels[v])
+          .join('；');
+    }
     _draftChanged();
   }
 

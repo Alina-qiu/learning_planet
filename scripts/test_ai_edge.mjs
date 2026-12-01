@@ -10,10 +10,10 @@ const user=randomUUID(), childId=randomUUID(), session=randomUUID(), service='lo
 const token=`header.${Buffer.from(JSON.stringify({sub:user,session_id:session})).toString('base64url')}.signature`;
 const classification={subject:'math',text:'1 + 2 = ?'};
 const similar={...classification,kind:'similar',source_question_id:randomUUID(),source_version:0,knowledge_point:'加法',difficulty:'easy'};
-const prompts=['question-structure-v1','similar-question-v1','weekly-report-v1'];
+const prompts=['question-structure-v2','similar-question-v1','weekly-report-v1'];
 const inputFor=[classification,similar,weeklyInput];
 const values=[
-  {knowledge_points:['加法'],difficulty:'easy',error_reasons:['unknown'],confidence:.8,safety_flags:[]},
+  {subject:{value:'math',confidence:.93},knowledge_points:['加法'],difficulty:'easy',error_reasons:['unknown'],confidence:.8,safety_flags:[]},
   {prompt:'3+4=?',answers:['7'],explanation:'3与4相加等于7',knowledge_point:'加法',difficulty:'easy',confidence:.8,safety_flags:[]},
   weeklyValue,
 ];
@@ -30,6 +30,7 @@ const mock=createServer(async(req,res)=>{
   if(path==='/rest/v1/rpc/claim_ai_analysis') {
     assert.equal(req.headers.authorization,`Bearer ${service}`); claimCalls++;
     assert.equal(body.caller_id,user);assert.equal(body.caller_session,session);assert.equal(body.target_child_id,childId);
+    assert.equal(body.classification_prompt_version, body.input.kind ? undefined : prompts[0]);
     lastProviders=body.available_providers;
     if(deny)return reply(403,{message:'AI_DISABLED: private backend detail',code:'42501'});
     const id=body.request_id;
@@ -111,6 +112,7 @@ try {
         const output=await completed(submit,replay);
         assert.deepEqual(lastProviders,['openai','deepseek']);
         assert.equal(output.prompt_version,prompts[i]);assert.equal(output.model_version,provider==='deepseek'?'deepseek-flash':'test-model');
+        if (i === 0) assert.deepEqual(output.structured_output.subject,values[0].subject);
         assert.equal(sent.at(-1).provider,provider);
         const request=sent.at(-1).body;
         const projected=[{grade:3,...classification},{grade:3,...classification,knowledge_point:'加法',difficulty:'easy'},weeklyInput.snapshot];
@@ -122,6 +124,7 @@ try {
     }
     outcome='filtered';const filtered=await completed(submit,submission(classification));
     assert.deepEqual(filtered.safety_flags,['refused']);assert.equal(filtered.raw_output,'');assert.equal(filtered.confidence,0);
+    assert.equal(filtered.structured_output.subject,null);
     outcome='failure';const failed=submission(classification), before=sent.length;
     assert.equal(await completed(submit,failed),null);assert.equal((await (await submit(failed)).json()).status,'failed');
     assert.equal(sent.length,before+1);outcome='ok';
