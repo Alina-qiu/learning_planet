@@ -195,7 +195,7 @@ class _PinyinImportScreenState extends ConsumerState<PinyinImportScreen> {
                   '已新增 ${(result['created'] as List).length} 条，跳过 ${(result['skipped'] as List).length} 条',
                 ),
                 const Text(
-                  '相同词语和语境已存在时，保留原读音、掌握状态与归档状态。新增词语进入后续每日复习；已生成的当天题目保持固定。导入不发奖。',
+                  '相同词语和语境已存在时，保留原读音、掌握状态与归档状态。新增词语按到期时间进入每日复习。当天复习开始后题目固定。导入不发奖。',
                 ),
                 if ((result['skipped'] as List).isNotEmpty)
                   Text(
@@ -209,6 +209,11 @@ class _PinyinImportScreenState extends ConsumerState<PinyinImportScreen> {
                         builder: (_) => WorksheetScreen(
                           childId: widget.childId,
                           familyId: widget.familyId,
+                          initialScope: questionCatalogScope(
+                            child: widget.childId,
+                            family: widget.familyId,
+                            kind: 'pinyin',
+                          ),
                           initialQuestionIds: (result['created'] as List)
                               .map((row) => row['question_id'] as String)
                               .toList(),

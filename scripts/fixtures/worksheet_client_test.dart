@@ -1,7 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:learning_planet/features/tasks/application/task_providers.dart';
+import 'package:learning_planet/features/tasks/data/task_repository.dart';
+import 'package:learning_planet/features/worksheets/data/worksheet_question_titles.dart';
 import 'package:learning_planet/features/worksheets/data/worksheet_repository.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -48,10 +52,10 @@ void main() {
   }
 
   Future<void> saveSample(String id, String filename) async {
-    final bytes = await repository.download(id);
+    final bytes = await repository.download(id, child);
     expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
     expect(
-      await repository.download(id),
+      await repository.download(id, child),
       bytes,
       reason: 'Preview and export must receive the identical verified file',
     );
@@ -70,6 +74,45 @@ void main() {
       await value.dispose();
     }
   });
+
+  test(
+    'preselected titles are limited to the specified IDs, child and family',
+    () async {
+      final family = config['family'] as String;
+      final ids = (config['retryIds'] as List).cast<String>();
+      Future<Map<String, String>> titles(
+        SupabaseClient session,
+        String familyId,
+      ) async {
+        final container = ProviderContainer(
+          overrides: [
+            taskRepositoryProvider.overrideWithValue(
+              SupabaseTaskRepository(session),
+            ),
+          ],
+        );
+        final provider = worksheetQuestionTitlesProvider((
+          child: child,
+          family: familyId,
+          ids: ids,
+        ));
+        final subscription = container.listen(provider, (_, _) {});
+        try {
+          return await container.read(provider.future);
+        } finally {
+          subscription.close();
+          container.dispose();
+        }
+      }
+
+      expect(await titles(parent, family), {ids.first: '银行', ids.last: '绿水'});
+      expect(
+        await titles(parent, '00000000-0000-0000-0000-000000000001'),
+        isEmpty,
+      );
+      expect(await titles(other, family), isEmpty);
+    },
+  );
 
   test(
     'actual repository generates and downloads a frozen worksheet through Edge and Storage',
@@ -114,7 +157,7 @@ void main() {
       final denied = SupabaseWorksheetRepository(other);
       expect(await denied.history(child), isEmpty);
       await expectLater(
-        denied.download(mixed),
+        denied.download(mixed, child),
         throwsA(isA<PostgrestException>()),
       );
       await expectLater(

@@ -3,7 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
-import '../../auth_family/application/family_providers.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../data/worksheet_repository.dart';
 
 abstract interface class WorksheetOutput {
@@ -50,32 +50,52 @@ final worksheetPreviewBuilderProvider = Provider<Widget Function(Uint8List)>(
       ),
 );
 
-class WorksheetPdfScreen extends ConsumerStatefulWidget {
+class WorksheetPdfScreen extends StatelessWidget {
   const WorksheetPdfScreen({
     required this.id,
     required this.familyId,
+    required this.childId,
     super.key,
   });
-  final String id, familyId;
+  final String id, familyId, childId;
+
   @override
-  ConsumerState<WorksheetPdfScreen> createState() => _WorksheetPdfScreenState();
+  Widget build(BuildContext context) {
+    final target = (family: familyId, child: childId);
+    return _PdfPreview(id: id, target: target, key: ValueKey((id, target)));
+  }
 }
 
-class _WorksheetPdfScreenState extends ConsumerState<WorksheetPdfScreen> {
-  bool _busy = false;
+class _PdfPreview extends ConsumerStatefulWidget {
+  const _PdfPreview({required this.id, required this.target, super.key});
+  final String id;
+  final ({String family, String child}) target;
+  @override
+  ConsumerState<_PdfPreview> createState() => _PdfPreviewState();
+}
+
+class _PdfPreviewState extends ConsumerState<_PdfPreview> {
+  late final ParentChildAccess? _opened;
+  bool _closed = false, _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _opened = ref.read(parentChildAccessProvider(widget.target));
+  }
+
+  bool get _allowed =>
+      mounted && !_closed && hasParentChildAccess(ref, widget.target, _opened);
+
   Future<void> _export(Uint8List bytes, String action) async {
-    if (_busy || ref.read(activeParentFamilyProvider) != widget.familyId) {
-      return;
-    }
+    final route = ModalRoute.of(context);
+    if (_busy || !_allowed || route?.isCurrent != true) return;
     setState(() => _busy = true);
     try {
-      // Recheck live authorization, expiry and source cleanup before every export.
       final current = await ref
           .read(worksheetRepositoryProvider)
-          .download(widget.id);
-      if (!mounted || ref.read(activeParentFamilyProvider) != widget.familyId) {
-        throw StateError('PIN授权已到期');
-      }
+          .download(widget.id, widget.target.child);
+      if (!_allowed || route?.isCurrent != true) return;
       if (!listEqualsBytes(current, bytes)) throw StateError('文件已改变，请重新打开预览');
       final output = ref.read(worksheetOutputProvider),
           filename = 'worksheet-${widget.id}.pdf';
@@ -84,13 +104,15 @@ class _WorksheetPdfScreenState extends ConsumerState<WorksheetPdfScreen> {
           : action == 'print'
           ? output.print(bytes, filename)
           : output.share(bytes, filename));
-      if (mounted) {
+      if (mounted && _allowed && route?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(success ? '已交给系统处理原始 PDF' : '已取消')),
         );
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && isWorksheetFileUnavailable(error)) {
+        setState(() => _closed = true);
+      } else if (mounted && _allowed && route?.isCurrent == true) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('操作失败：$error')));
@@ -102,13 +124,20 @@ class _WorksheetPdfScreenState extends ConsumerState<WorksheetPdfScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final authorized = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    ref.listen(parentChildAccessProvider(widget.target), (_, access) {
+      if (!_closed && access != _opened) setState(() => _closed = true);
+    });
+    final authorized = _allowed;
+    final access = _opened;
+    final file = access == null
+        ? null
+        : (job: widget.id, child: widget.target.child, access: access);
     return Scaffold(
       appBar: AppBar(title: const Text('A4 PDF 预览')),
-      body: !authorized
-          ? const Center(child: Text('家长授权已到期，请返回首页验证 PIN'))
+      body: !authorized || file == null
+          ? const Center(child: Text('当前试卷不可访问，请返回检查孩子、家长授权或文件状态'))
           : ref
-                .watch(worksheetBytesProvider(widget.id))
+                .watch(worksheetBytesProvider(file))
                 .when(
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
@@ -119,7 +148,7 @@ class _WorksheetPdfScreenState extends ConsumerState<WorksheetPdfScreen> {
                         Text('PDF读取失败：$error'),
                         TextButton(
                           onPressed: () =>
-                              ref.invalidate(worksheetBytesProvider(widget.id)),
+                              ref.invalidate(worksheetBytesProvider(file)),
                           child: const Text('重试下载'),
                         ),
                       ],

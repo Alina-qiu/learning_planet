@@ -6,7 +6,9 @@ import 'package:learning_planet/features/auth_family/application/family_provider
 import 'package:learning_planet/features/worksheets/data/worksheet_repository.dart';
 import 'package:learning_planet/features/worksheets/presentation/worksheet_pdf_screen.dart';
 import 'package:learning_planet/features/worksheets/presentation/worksheet_screen.dart';
-import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
+import 'package:learning_planet/features/worksheets/data/worksheet_question_titles.dart';
+import 'support/worksheet_catalog.dart';
+import 'ai_analysis_test.dart' show analysisEntryOverrides;
 import 'worksheet_test.dart' show FakeWorksheet, FakeOutput;
 
 class LayoutWorksheets extends FakeWorksheet {
@@ -35,9 +37,24 @@ void main() {
         : const FakeViewPadding(top: 24, bottom: 48);
     tester.view.padding = tester.view.viewPadding;
     addTearDown(tester.view.reset);
+    const rows = [
+      {
+        'id': 'q1',
+        'final_text': '计算并解释：23 + 18 等于多少？',
+        'subject': 'math',
+        'review_kind': 'question',
+      },
+      {
+        'id': 'q2',
+        'final_text': '银行',
+        'subject': 'chinese',
+        'review_kind': 'pinyin',
+      },
+    ];
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...analysisEntryOverrides(),
           activeParentFamilyProvider.overrideWithValue('family'),
           worksheetRepositoryProvider.overrideWithValue(repository),
           worksheetOutputProvider.overrideWithValue(output ?? FakeOutput()),
@@ -47,21 +64,13 @@ void main() {
               child: Center(child: Text('试卷预览')),
             ),
           ),
-          reviewQuestionsProvider('child').overrideWith(
-            (_) async => [
-              {
-                'id': 'q1',
-                'final_text': '计算并解释：23 + 18 等于多少？',
-                'subject': 'math',
-                'review_kind': 'question',
-              },
-              {
-                'id': 'q2',
-                'final_text': '银行',
-                'subject': 'chinese',
-                'review_kind': 'pinyin',
-              },
-            ],
+          worksheetCatalogOverride(rows),
+          worksheetQuestionTitlesProvider.overrideWith(
+            (_, selection) async => {
+              for (final row in rows)
+                if (selection.ids.contains(row['id']))
+                  row['id']!: row['final_text']!,
+            },
           ),
         ],
         child: MaterialApp(
@@ -73,7 +82,11 @@ void main() {
             child: child!,
           ),
           home: preview
-              ? const WorksheetPdfScreen(id: 'job', familyId: 'family')
+              ? const WorksheetPdfScreen(
+                  id: 'job',
+                  familyId: 'family',
+                  childId: 'child',
+                )
               : const WorksheetScreen(
                   childId: 'child',
                   familyId: 'family',

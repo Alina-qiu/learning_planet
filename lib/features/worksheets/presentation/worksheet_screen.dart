@@ -3,30 +3,67 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
-import '../../auth_family/application/family_providers.dart';
-import '../../wrong_questions/data/review_repository.dart';
+import '../../auth_family/application/parent_child_access.dart';
+import '../../wrong_questions/data/question_catalog.dart';
 import '../../wrong_questions/presentation/question_presentation.dart'
-    show questionSubjectLabel;
+    show questionMasteryLabels, questionSubjectLabel;
+import '../data/worksheet_question_titles.dart';
 import '../data/worksheet_repository.dart';
 import 'worksheet_pdf_screen.dart';
 
-class WorksheetScreen extends ConsumerStatefulWidget {
+class WorksheetScreen extends StatelessWidget {
   const WorksheetScreen({
     required this.childId,
     required this.familyId,
     this.initialQuestionIds = const [],
+    this.initialScope,
     super.key,
   });
   final String childId, familyId;
   final List<String> initialQuestionIds;
+  final QuestionCatalogScope? initialScope;
   @override
-  ConsumerState<WorksheetScreen> createState() => _WorksheetScreenState();
+  Widget build(BuildContext context) => _WorksheetBuilder(
+    key: ValueKey((childId, familyId)),
+    childId: childId,
+    familyId: familyId,
+    initialQuestionIds: initialQuestionIds,
+    initialScope: initialScope,
+  );
 }
 
-class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
+class _WorksheetBuilder extends ConsumerStatefulWidget {
+  const _WorksheetBuilder({
+    required this.childId,
+    required this.familyId,
+    required this.initialQuestionIds,
+    required this.initialScope,
+    super.key,
+  });
+  final String childId, familyId;
+  final List<String> initialQuestionIds;
+  final QuestionCatalogScope? initialScope;
+  @override
+  ConsumerState<_WorksheetBuilder> createState() => _WorksheetScreenState();
+}
+
+class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
   final _title = TextEditingController(text: '学习星球练习卷');
+  late final TextEditingController _search;
+  Timer? _searchDebounce;
   final _deleteKeys = <String, String>{};
+  final _pickedTitles = <String, String>{};
   late final List<String> _selected;
+  late final List<String> _initialIds;
+  late final ParentChildAccess? _openedAccess;
+  ModalRoute<dynamic>? _route;
+  bool _closed = false;
+  ({String family, String child}) get _target =>
+      (family: widget.familyId, child: widget.childId);
+  bool get _allowed =>
+      mounted && !_closed && hasParentChildAccess(ref, _target, _openedAccess);
+  bool get _canAct => _allowed && _route?.isCurrent == true;
+  late String _kind, _subject, _mastery, _archive;
   String _key = const Uuid().v4(),
       _orientation = 'portrait',
       _pinyinMode = 'word_to_pinyin',
@@ -45,43 +82,57 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
   @override
   void initState() {
     super.initState();
-    _selected = widget.initialQuestionIds.toSet().take(100).toList();
+    _openedAccess = ref.read(parentChildAccessProvider(_target));
+    _initialIds = List.unmodifiable(
+      widget.initialQuestionIds.toSet().take(100),
+    );
+    _selected = List.of(_initialIds);
+    final scope = widget.initialScope;
+    final initial =
+        scope?.child == widget.childId && scope?.family == widget.familyId
+        ? scope
+        : null;
+    _kind = initial?.kind ?? 'all';
+    _subject = initial?.subject ?? 'all';
+    _mastery = initial?.mastery ?? 'all';
+    _archive = initial?.archive ?? 'all';
+    _keyword = initial?.keyword ?? '';
+    _search = TextEditingController(text: _keyword);
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted &&
-          _activeJobs &&
-          ref.read(activeParentFamilyProvider) == widget.familyId) {
+      if (_activeJobs && _allowed) {
         ref.invalidate(worksheetHistoryProvider(widget.childId));
       }
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  @override
   void dispose() {
     _timer.cancel();
+    _searchDebounce?.cancel();
+    _search.dispose();
     _title.dispose();
     super.dispose();
   }
 
-  void _check() {
-    if (ref.read(activeParentFamilyProvider) != widget.familyId) {
-      throw StateError('家长PIN授权已到期');
-    }
-  }
-
   Future<void> _run(Future<void> Function() action) async {
-    if (_busy) return;
+    if (_busy || !_canAct) return;
     setState(() => _busy = true);
     try {
-      _check();
       await action();
     } catch (error) {
-      if (mounted) {
+      if (mounted && _canAct) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('尚未确认完成：$error。请在历史记录重试同一份组卷，不会重复建卷或扣费。')),
         );
       }
     } finally {
-      if (mounted) {
+      if (_allowed) {
         ref.invalidate(worksheetHistoryProvider(widget.childId));
         setState(() => _busy = false);
       }
@@ -89,7 +140,7 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
   }
 
   Future<void> _delete(String id) async {
-    if (_busy) return;
+    if (_busy || !_canAct) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -110,11 +161,20 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
         ],
       ),
     );
-    if (!mounted || confirmed != true) return;
+    if (!_canAct || confirmed != true) return;
     await _run(() async {
       final key = _deleteKeys.putIfAbsent(id, () => const Uuid().v4());
       await ref.read(worksheetRepositoryProvider).delete(id, key);
-      ref.invalidate(worksheetBytesProvider(id));
+      final access = _openedAccess;
+      if (_allowed && access != null) {
+        ref.invalidate(
+          worksheetBytesProvider((
+            job: id,
+            child: widget.childId,
+            access: access,
+          )),
+        );
+      }
     });
   }
 
@@ -143,13 +203,14 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
     await ref
         .read(worksheetRepositoryProvider)
         .create(widget.childId, _frozenIds!, _frozenConfig!, _key);
-    if (mounted) {
+    if (mounted && _canAct) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('服务端已受理，请在生成历史查看进度；不扣金币或XP。')),
       );
     }
   });
   Future<void> _new() async {
+    if (!_canAct) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -168,7 +229,7 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
         ],
       ),
     );
-    if (confirmed == true && mounted) {
+    if (confirmed == true && _canAct) {
       setState(() {
         _key = const Uuid().v4();
         _pending = false;
@@ -205,36 +266,178 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
       ),
     ],
   );
-  Widget _builder(bool editable) => ref
-      .watch(reviewQuestionsProvider(widget.childId))
-      .when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('题目读取失败：$error'),
-              TextButton(
-                onPressed: () =>
-                    ref.invalidate(reviewQuestionsProvider(widget.childId)),
-                child: const Text('重新读取题目'),
-              ),
-            ],
+  void _changeSearch(String value) {
+    _searchDebounce?.cancel();
+    setState(() {});
+    if (value.trim() == _keyword) return;
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (_allowed) setState(() => _keyword = value.trim());
+    });
+  }
+
+  QuestionCatalogScope _catalogScope(String kind) => questionCatalogScope(
+    child: widget.childId,
+    family: widget.familyId,
+    kind: kind,
+    subject: _subject,
+    mastery: _mastery,
+    archive: _archive,
+    keyword: _keyword,
+  );
+
+  void _selectRows(Iterable<Map<String, dynamic>> rows) {
+    if (!_canAct || _pending || _busy) return;
+    setState(() {
+      for (final row in rows) {
+        if (_selected.length >= 100) break;
+        final id = row['id'] as String;
+        if (_selected.contains(id)) continue;
+        _selected.add(id);
+        _pickedTitles[id] = row['final_text'] as String;
+      }
+    });
+  }
+
+  Widget _filter(
+    String label,
+    String selected,
+    Map<String, String> choices,
+    ValueChanged<String> change,
+    bool editable,
+  ) => Semantics(
+    label: label,
+    child: DropdownButton<String>(
+      key: ValueKey('worksheet-filter-$label'),
+      value: selected,
+      itemHeight: null,
+      items: [
+        for (final choice in choices.entries)
+          DropdownMenuItem(value: choice.key, child: Text(choice.value)),
+      ],
+      onChanged: editable ? (next) => setState(() => change(next!)) : null,
+    ),
+  );
+
+  List<Widget> _catalogSlivers(
+    QuestionCatalogScope scope,
+    AsyncValue<QuestionCatalogPage> result,
+    bool editable,
+  ) {
+    final category = scope.kind == 'pinyin' ? '拼音词语' : '错题';
+    final controller = questionCatalogProvider(scope);
+    return result.when(
+      loading: () => [SliverToBoxAdapter(child: Text('正在读取$category…'))],
+      error: (_, _) => [
+        SliverToBoxAdapter(
+          child: TextButton(
+            onPressed: () => ref.read(controller.notifier).load(),
+            child: Text('$category读取失败，重新读取'),
           ),
         ),
-        data: (rows) {
-          final byId = {for (final row in rows) row['id'] as String: row};
-          final filtered = rows
-              .where(
-                (row) => '${row['final_text']} ${row['knowledge_point'] ?? ''}'
-                    .toLowerCase()
-                    .contains(_keyword.toLowerCase()),
-              )
-              .toList();
-          return ListView(
-            padding: const EdgeInsets.all(16),
+      ],
+      data: (page) => [
+        SliverToBoxAdapter(
+          child: Text(
+            '$category · 已加载 ${page.items.length} 条${page.offline ? '（离线缓存）' : ''}',
+          ),
+        ),
+        if (page.items.isEmpty)
+          SliverToBoxAdapter(child: Text('没有符合这些条件的$category')),
+        SliverList.builder(
+          itemCount: page.items.length,
+          itemBuilder: (context, index) {
+            final row = page.items[index], id = row['id'] as String;
+            final picked = _selected.contains(id);
+            return CheckboxListTile(
+              key: ValueKey('worksheet-pick-$id'),
+              value: picked,
+              onChanged: editable && (picked || _selected.length < 100)
+                  ? (value) {
+                      if (!_allowed) return;
+                      if (value == true) {
+                        _selectRows([row]);
+                      } else {
+                        setState(() {
+                          _selected.remove(id);
+                          _pickedTitles.remove(id);
+                        });
+                      }
+                    }
+                  : null,
+              title: Text(
+                row['final_text'] as String,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                scope.kind == 'pinyin'
+                    ? '拼音词语'
+                    : '错题 · ${questionSubjectLabel(row['subject'])}',
+              ),
+            );
+          },
+        ),
+        if (page.next != null)
+          SliverToBoxAdapter(
+            child: OutlinedButton(
+              key: ValueKey('worksheet-more-${scope.kind}'),
+              onPressed: page.loadingMore
+                  ? null
+                  : () => ref.read(controller.notifier).load(more: true),
+              child: Text(
+                page.loadingMore
+                    ? '正在加载…'
+                    : page.error == null
+                    ? '继续查看$category'
+                    : '重试加载更多$category',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _builder(bool editable) {
+    final searching = _search.text.trim() != _keyword;
+    final scopes = [
+      for (final kind in ['question', 'pinyin'])
+        if (_kind == 'all' || _kind == kind) _catalogScope(kind),
+    ];
+    final pages = {
+      if (!searching)
+        for (final scope in scopes)
+          scope: ref.watch(questionCatalogProvider(scope)),
+    };
+    final loaded = pages.values.expand(
+      (page) => page.valueOrNull?.items ?? const <Map<String, dynamic>>[],
+    );
+    final hasUnselected = loaded.any((row) => !_selected.contains(row['id']));
+    final scopeLabel = [
+      if (_kind != 'all') _kind == 'pinyin' ? '拼音词库' : '错题',
+      if (_subject != 'all') questionSubjectLabel(_subject),
+      if (_mastery != 'all') questionMasteryLabels[_mastery],
+      if (_archive != 'all') _archive == 'active' ? '未归档' : '已归档',
+      if (_keyword.isNotEmpty) '关键词“$_keyword”',
+    ].whereType<String>().join(' · ');
+    final titlesProvider = worksheetQuestionTitlesProvider((
+      family: widget.familyId,
+      child: widget.childId,
+      ids: _initialIds,
+    ));
+    final initialTitles = _initialIds.isEmpty
+        ? const AsyncData(<String, String>{})
+        : ref.watch(titlesProvider);
+
+    final picker = CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          sliver: SliverList.list(
             children: [
               const Text('选择错题和拼音词语，拖动已选列表调整顺序。服务器冻结题干与答案，之后编辑源题不改变已创建的卷。'),
+              if (scopeLabel.isNotEmpty) Text('当前筛选：$scopeLabel'),
+              if (_selected.length >= 100)
+                const Text('已选满 100 题。如需添加其他题目，请先移除部分已选题。'),
               TextField(
                 controller: _title,
                 enabled: editable,
@@ -331,64 +534,123 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
                 // Preserve Flutter 3.38 support; onReorderItem requires 3.41.
                 // ignore: deprecated_member_use
                 onReorder: (oldIndex, newIndex) {
-                  if (!editable) return;
+                  if (!editable || !_allowed) return;
                   setState(() {
                     if (newIndex > oldIndex) newIndex--;
                     final id = _selected.removeAt(oldIndex);
                     _selected.insert(newIndex, id);
                   });
                 },
-                itemBuilder: (context, index) => ListTile(
-                  key: ValueKey(_selected[index]),
-                  title: Text(
-                    '${index + 1}. ${byId[_selected[index]]?['final_text'] ?? '源题已变化，请重新读取'}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  leading: IconButton(
-                    tooltip: '移除第${index + 1}题',
-                    onPressed: editable
-                        ? () => setState(() => _selected.removeAt(index))
-                        : null,
-                    icon: const Icon(Icons.remove_circle_outline),
-                  ),
-                ),
+                itemBuilder: (context, index) {
+                  final id = _selected[index];
+                  final title =
+                      _pickedTitles[id] ??
+                      initialTitles.valueOrNull?[id] ??
+                      (initialTitles.isLoading ? '正在读取题目名称…' : '源题暂时无法读取');
+                  return ListTile(
+                    key: ValueKey(id),
+                    title: Text(
+                      '${index + 1}. $title',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    leading: IconButton(
+                      tooltip: '移除第${index + 1}题',
+                      onPressed: editable
+                          ? () => setState(() {
+                              _selected.remove(id);
+                              _pickedTitles.remove(id);
+                            })
+                          : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                  );
+                },
               ),
+              if (initialTitles.hasError)
+                TextButton(
+                  onPressed: () => ref.invalidate(titlesProvider),
+                  child: const Text('重试读取已选题目名称'),
+                ),
               TextField(
+                key: const ValueKey('worksheet-search'),
+                controller: _search,
                 enabled: editable,
+                maxLength: 100,
                 decoration: const InputDecoration(labelText: '搜索可选题目或知识点'),
-                onChanged: (value) => setState(() => _keyword = value),
+                onChanged: _changeSearch,
               ),
-              for (final row in filtered)
-                CheckboxListTile(
-                  value: _selected.contains(row['id']),
-                  onChanged:
-                      editable &&
-                          (_selected.length < 100 ||
-                              _selected.contains(row['id']))
-                      ? (value) => setState(() {
-                          if (value == true) {
-                            _selected.add(row['id'] as String);
-                          } else {
-                            _selected.remove(row['id']);
-                          }
-                        })
-                      : null,
-                  title: Text(
-                    row['final_text'] as String,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+              Wrap(
+                spacing: 16,
+                children: [
+                  _filter(
+                    '题目类型',
+                    _kind,
+                    {'all': '全部类型', 'question': '错题', 'pinyin': '拼音词库'},
+                    (value) => _kind = value,
+                    editable,
                   ),
-                  subtitle: Text(
-                    row['review_kind'] == 'pinyin'
-                        ? '拼音词语'
-                        : '错题 · ${questionSubjectLabel(row['subject'])}',
+                  _filter(
+                    '学科',
+                    _subject,
+                    {
+                      'all': '全部学科',
+                      'math': '数学',
+                      'chinese': '语文',
+                      'english': '英语',
+                    },
+                    (value) => _subject = value,
+                    editable,
                   ),
-                ),
+                  _filter(
+                    '掌握状态',
+                    _mastery,
+                    {'all': '全部状态', ...questionMasteryLabels},
+                    (value) => _mastery = value,
+                    editable,
+                  ),
+                  _filter(
+                    '归档状态',
+                    _archive,
+                    {'all': '全部记录', 'active': '未归档', 'archived': '已归档'},
+                    (value) => _archive = value,
+                    editable,
+                  ),
+                ],
+              ),
+              if (searching) const Text('正在查找…'),
             ],
-          );
-        },
-      );
+          ),
+        ),
+        for (final entry in pages.entries)
+          ..._catalogSlivers(entry.key, entry.value, editable).map(
+            (sliver) => SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: sliver,
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 16)),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (editable)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: OutlinedButton(
+              key: const ValueKey('worksheet-select-loaded'),
+              onPressed: hasUnselected && _selected.length < 100
+                  ? () => _selectRows(loaded)
+                  : null,
+              child: const Text('选中已加载的筛选结果'),
+            ),
+          ),
+        Expanded(child: picker),
+      ],
+    );
+  }
+
   Widget _historyJob(Map<String, dynamic> job) {
     final id = job['id'] as String;
     final status = job['status'];
@@ -434,6 +696,7 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
                             MaterialPageRoute(
                               builder: (_) => WorksheetPdfScreen(
                                 id: id,
+                                childId: widget.childId,
                                 familyId: widget.familyId,
                               ),
                             ),
@@ -469,8 +732,19 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final parent = ref.watch(activeParentFamilyProvider) == widget.familyId;
-    if (!parent) {
+    ref.listen(parentChildAccessProvider(_target), (_, access) {
+      if (!_closed && access != _openedAccess) {
+        _searchDebounce?.cancel();
+        setState(() {
+          _closed = true;
+          _selected.clear();
+          _pickedTitles.clear();
+          _frozenIds = null;
+          _frozenConfig = null;
+        });
+      }
+    });
+    if (!_allowed) {
       return Scaffold(
         appBar: AppBar(title: const Text('A4组卷与PDF')),
         body: const Center(child: Text('请先返回首页验证家长PIN')),

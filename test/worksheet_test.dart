@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -5,17 +6,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
-import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
+import 'package:learning_planet/features/worksheets/data/worksheet_question_titles.dart';
+import 'support/worksheet_catalog.dart';
 import 'package:learning_planet/features/worksheets/data/worksheet_repository.dart';
 import 'package:learning_planet/features/worksheets/presentation/worksheet_screen.dart';
 import 'package:learning_planet/features/worksheets/presentation/worksheet_pdf_screen.dart';
 import 'support/mock_supabase.dart';
+import 'ai_analysis_test.dart' show analysisEntryOverrides;
 
 class FakeWorksheet implements WorksheetRepository {
   final bytes = Uint8List.fromList('%PDF-test-byte-identity'.codeUnits);
   final creates = <Map<String, dynamic>>[];
   bool fail = false, ready = false, changed = false;
   bool expired = false, historyOffline = false;
+  Completer<Uint8List>? waitingForPdf;
+  final downloadedChildren = <String>[];
   String expiresAt = '2099-01-01T00:00:00Z';
   String? generated;
   final deletes = <String>[];
@@ -61,8 +67,11 @@ class FakeWorksheet implements WorksheetRepository {
   }
 
   @override
-  Future<Uint8List> download(String id) async =>
-      changed ? Uint8List.fromList('%PDF-changed'.codeUnits) : bytes;
+  Future<Uint8List> download(String id, String child) async {
+    downloadedChildren.add(child);
+    if (waitingForPdf case final pending?) return pending.future;
+    return changed ? Uint8List.fromList('%PDF-changed'.codeUnits) : bytes;
+  }
 }
 
 class FakeOutput implements WorksheetOutput {
@@ -97,10 +106,26 @@ void main() {
     bool parent = true,
     Widget? screen,
     FakeOutput? output,
+    DateTime Function()? now,
   }) async {
+    const rows = [
+      {
+        'id': 'q1',
+        'final_text': '数学题',
+        'subject': 'math',
+        'review_kind': 'question',
+      },
+      {
+        'id': 'q2',
+        'final_text': '银行',
+        'subject': 'chinese',
+        'review_kind': 'pinyin',
+      },
+    ];
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          ...analysisEntryOverrides(now: now),
           activeParentFamilyProvider.overrideWithValue(
             parent ? 'family' : null,
           ),
@@ -109,21 +134,13 @@ void main() {
           worksheetPreviewBuilderProvider.overrideWithValue(
             (bytes) => const Center(child: Text('原始字节预览')),
           ),
-          reviewQuestionsProvider('child').overrideWith(
-            (ref) async => [
-              {
-                'id': 'q1',
-                'final_text': '数学题',
-                'subject': 'math',
-                'review_kind': 'question',
-              },
-              {
-                'id': 'q2',
-                'final_text': '银行',
-                'subject': 'chinese',
-                'review_kind': 'pinyin',
-              },
-            ],
+          worksheetCatalogOverride(rows),
+          worksheetQuestionTitlesProvider.overrideWith(
+            (_, selection) async => {
+              for (final row in rows)
+                if (selection.ids.contains(row['id']))
+                  row['id']!: row['final_text']!,
+            },
           ),
         ],
         child: MaterialApp(
@@ -219,6 +236,15 @@ void main() {
           .first,
     );
     expect(find.widgetWithText(CheckboxListTile, '错题 · 数学'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(CheckboxListTile, '拼音词语'),
+      190,
+      scrollable: find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
     expect(find.widgetWithText(CheckboxListTile, '拼音词语'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
@@ -270,7 +296,11 @@ void main() {
         tester,
         repo,
         output: output,
-        screen: const WorksheetPdfScreen(id: 'job', familyId: 'family'),
+        screen: const WorksheetPdfScreen(
+          id: 'job',
+          familyId: 'family',
+          childId: 'sibling',
+        ),
       );
       expect(find.text('原始字节预览'), findsOneWidget);
       for (final label in ['下载保存', '打印', '分享文件']) {
@@ -278,12 +308,85 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(output.exports, ['save', 'print', 'share']);
+      expect(repo.downloadedChildren, List.filled(4, 'sibling'));
       expect(
         output.inputs.every((input) => identical(input, repo.bytes)),
         isTrue,
       );
     },
   );
+  for (final scenario in [
+    ('下载保存', 'PIN'),
+    ('打印', '孩子'),
+    ('分享文件', '退出'),
+    ('下载保存', '时限'),
+  ]) {
+    testWidgets(
+      'delayed PDF ${scenario.$1} is discarded after ${scenario.$2} changes',
+      (tester) async {
+        final repo = FakeWorksheet()..ready = true;
+        final output = FakeOutput();
+        var now = DateTime.utc(2026);
+        await mount(tester, repo, output: output, now: () => now);
+        await tester.tap(find.text('生成历史'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('预览 / 导出'));
+        await tester.pumpAndSettle();
+        expect(find.text('原始字节预览'), findsOneWidget);
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(WorksheetPdfScreen)),
+        );
+        final pending = repo.waitingForPdf = Completer<Uint8List>();
+        await tester.tap(find.text(scenario.$1));
+        await tester.pump();
+        expect(find.textContaining('正在核对授权'), findsOneWidget);
+        switch (scenario.$2) {
+          case 'PIN':
+            scope.read(parentAuthorizationRevisionProvider.notifier).state++;
+          case '孩子':
+            scope.read(selectedChildIdProvider.notifier).state = 'sibling';
+          case '退出':
+            scope.read(signingOutProvider.notifier).state = true;
+          case '时限':
+            now = DateTime.utc(2026, 1, 2);
+        }
+        await tester.pump();
+        if (scenario.$2 == '孩子') {
+          scope.read(selectedChildIdProvider.notifier).state = 'child';
+          await tester.pump();
+        }
+        pending.complete(repo.bytes);
+        await tester.pumpAndSettle();
+        expect(output.exports, isEmpty);
+        expect(find.text('原始字节预览'), findsNothing);
+      },
+    );
+  }
+  testWidgets('server withdrawal hides a previously previewed worksheet', (
+    tester,
+  ) async {
+    final repo = FakeWorksheet(), output = FakeOutput();
+    await mount(
+      tester,
+      repo,
+      output: output,
+      screen: const WorksheetPdfScreen(
+        id: 'job',
+        familyId: 'family',
+        childId: 'child',
+      ),
+    );
+    expect(find.text('原始字节预览'), findsOneWidget);
+    final pending = repo.waitingForPdf = Completer<Uint8List>();
+    await tester.tap(find.text('分享文件'));
+    await tester.pump();
+    pending.completeError(WorksheetFileUnavailable('PDF 已超过30天保留期'));
+    await tester.pumpAndSettle();
+    expect(output.exports, isEmpty);
+    expect(find.text('原始字节预览'), findsNothing);
+    expect(find.text('分享文件'), findsNothing);
+  });
+
   testWidgets('changed server bytes are never exported from a stale preview', (
     tester,
   ) async {
@@ -292,7 +395,11 @@ void main() {
       tester,
       repo,
       output: output,
-      screen: const WorksheetPdfScreen(id: 'job', familyId: 'family'),
+      screen: const WorksheetPdfScreen(
+        id: 'job',
+        familyId: 'family',
+        childId: 'child',
+      ),
     );
     repo.changed = true;
     await tester.tap(find.text('打印'));
@@ -309,12 +416,15 @@ void main() {
       final repository = SupabaseWorksheetRepository(backend.client);
       final bytes = Uint8List.fromList('%PDF-retention-test'.codeUnits);
       bool? expired = false;
+      var returnedChild = 'child';
       var storageReads = 0;
       backend.handle = (request) {
         if (request.url.path == '/rest/v1/worksheet_job_history') {
           expect(request.url.queryParameters['id'], 'eq.job');
+          expect(request.url.queryParameters['child_id'], 'eq.child');
           expect(request.url.queryParameters['select'], contains('is_expired'));
           return MockSupabase.json(request, {
+            'child_id': returnedChild,
             'status': 'ready',
             'is_expired': expired,
             'pdf_path': 'file.pdf',
@@ -327,10 +437,10 @@ void main() {
         return http.Response.bytes(bytes, 200, request: request);
       };
 
-      expect(await repository.download('job'), bytes);
+      expect(await repository.download('job', 'child'), bytes);
       expired = true;
       await expectLater(
-        repository.download('job'),
+        repository.download('job', 'child'),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -341,7 +451,7 @@ void main() {
       );
       expired = null;
       await expectLater(
-        repository.download('job'),
+        repository.download('job', 'child'),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -349,6 +459,12 @@ void main() {
             contains('无法确认'),
           ),
         ),
+      );
+      expired = false;
+      returnedChild = 'another-child';
+      await expectLater(
+        repository.download('job', 'child'),
+        throwsA(isA<WorksheetFileUnavailable>()),
       );
       expect(storageReads, 1);
     },

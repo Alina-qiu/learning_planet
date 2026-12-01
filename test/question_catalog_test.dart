@@ -7,10 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/core/offline/family_access_state.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/domain/family.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
+import 'package:learning_planet/features/worksheets/data/worksheet_repository.dart';
+import 'package:learning_planet/features/worksheets/presentation/worksheet_screen.dart';
 import 'package:learning_planet/features/wrong_questions/data/question_catalog.dart';
 import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
 import 'package:learning_planet/features/wrong_questions/presentation/review_hub_screen.dart';
@@ -1042,6 +1045,79 @@ void main() {
     },
   );
 
+  for (final pinyin in [false, true]) {
+    testWidgets(
+      'A4 preserves the visible catalog tab, filters and just-typed search (pinyin=$pinyin)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 1200);
+        addTearDown(tester.view.reset);
+        final catalog = ScriptedCatalog(
+          (s, _) async =>
+              QuestionCatalogPage(items: [], syncedAt: DateTime.utc(2026)),
+        );
+        await mountCatalog(
+          tester,
+          catalog,
+          overrides: [
+            authAccountIdProvider.overrideWithValue('parent'),
+            parentAuthorizedUntilProvider.overrideWith(
+              (_) => DateTime.utc(2100),
+            ),
+            worksheetHistoryProvider.overrideWith((_, _) async => []),
+          ],
+          families: () async => const [
+            Family(
+              id: 'family',
+              name: '示例家庭',
+              timezone: 'Asia/Shanghai',
+              children: [
+                ChildProfile(
+                  id: 'child',
+                  familyId: 'family',
+                  nickname: '小星',
+                  grade: 2,
+                ),
+              ],
+            ),
+          ],
+        );
+        if (pinyin) {
+          await tester.tap(find.text('拼音词库'));
+          await tester.pumpAndSettle();
+        }
+        Future<void> choose(int index, String label) async {
+          final field = find.byType(DropdownButton<String>).at(index);
+          await tester.tap(field);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label).last);
+          await tester.pumpAndSettle();
+        }
+
+        await choose(0, '语文');
+        await choose(1, '待复习');
+        await choose(2, '未归档');
+        await tester.enterText(find.byType(TextField), '  银行  ');
+        final open = find.text('A4组卷与PDF');
+        await tester.tap(open);
+        await tester.pumpAndSettle();
+        final sheet = tester.widget<WorksheetScreen>(
+          find.byType(WorksheetScreen),
+        );
+        expect(sheet.initialScope, (
+          child: 'child',
+          family: 'family',
+          kind: pinyin ? 'pinyin' : 'question',
+          subject: 'chinese',
+          mastery: 'review_due',
+          archive: 'active',
+          keyword: '银行',
+        ));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'list footer loads next page without replacing first page records',
     (tester) async {
@@ -1085,6 +1161,7 @@ Future<void> mountCatalog(
   Widget? home,
   bool settle = true,
   ValueNotifier<String>? currentChild,
+  List<Override> overrides = const [],
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -1100,6 +1177,7 @@ Future<void> mountCatalog(
         ),
         if (overview != null)
           reviewOverviewProvider.overrideWith((_, child) => overview(child)),
+        ...overrides,
       ],
       child: MaterialApp(
         theme: ThemeData(splashFactory: InkRipple.splashFactory),

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
-import '../../ai/application/ai_review_access.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../../ai/data/ai_repository.dart';
 import '../../ai/presentation/ai_settings_screen.dart';
 import '../data/ai_weekly_report_repository.dart';
@@ -52,7 +52,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   bool _busy = false, _consent = false;
   bool _closed = false;
   bool _needsFirstLoad = true;
-  late final AiChildReviewAccess? _openedAccess;
+  late final ParentChildAccess? _openedAccess;
   ModalRoute<dynamic>? _route;
   ValueNotifier<Map?>? _openEvidence;
   String? _error;
@@ -62,9 +62,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   ({String family, String child}) get _target =>
       (family: widget.familyId, child: widget.childId);
   bool get _allowed =>
-      mounted &&
-      !_closed &&
-      hasAiChildReviewAccess(ref, _target, _openedAccess);
+      mounted && !_closed && hasParentChildAccess(ref, _target, _openedAccess);
   bool get _canAct => _allowed && _route?.isCurrent == true;
   bool get _canInspect =>
       _canAct || _allowed && _openEvidence != null && _route?.isActive == true;
@@ -85,7 +83,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   @override
   void initState() {
     super.initState();
-    _openedAccess = ref.read(aiChildReviewAccessProvider(_target));
+    _openedAccess = ref.read(parentChildAccessProvider(_target));
   }
 
   @override
@@ -335,7 +333,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   );
   @override
   Widget build(BuildContext context) {
-    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+    ref.listen(parentChildAccessProvider(_target), (_, access) {
       if (access != _openedAccess) _closeAccess();
     });
     final allowed = _allowed;

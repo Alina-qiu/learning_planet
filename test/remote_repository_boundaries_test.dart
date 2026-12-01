@@ -303,6 +303,7 @@ void main() {
           bytes = Uint8List.fromList(utf8.encode('%PDF-1.7\nfixture\n%%EOF'));
       bool expired = false, tampered = false;
       Map<String, Object> metadata() => {
+        'child_id': child,
         'status': 'ready',
         'pdf_path': 'family/child/job.pdf',
         'byte_size': bytes.length,
@@ -316,16 +317,16 @@ void main() {
               request: r,
             )
           : MockSupabase.json(r, metadata());
-      expect(await repo.download(worksheet), bytes);
+      expect(await repo.download(worksheet, child), bytes);
       expect(
         backend.calls.last.url.path,
         contains('/worksheets/family/child/job.pdf'),
       );
       tampered = true;
-      await expectLater(repo.download(worksheet), throwsStateError);
+      await expectLater(repo.download(worksheet, child), throwsStateError);
       expired = true;
       backend.calls.clear();
-      await expectLater(repo.download(worksheet), throwsStateError);
+      await expectLater(repo.download(worksheet, child), throwsStateError);
       expect(backend.calls, hasLength(1));
       expired = false;
       final entered = Completer<void>(), hold = Completer<void>();
@@ -335,7 +336,7 @@ void main() {
         await hold.future;
         return MockSupabase.json(r, metadata());
       };
-      final pending = repo.download(worksheet);
+      final pending = repo.download(worksheet, child);
       final rejection = expectLater(pending, throwsStateError);
       await entered.future;
       await backend.signIn(MockSupabase.secondUser);

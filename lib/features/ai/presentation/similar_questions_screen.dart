@@ -7,7 +7,7 @@ import '../../wrong_questions/data/question_catalog.dart';
 import '../../wrong_questions/presentation/question_presentation.dart'
     show questionSubjectLabel;
 import '../../wrong_questions/presentation/review_question_editor.dart';
-import '../application/ai_review_access.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../data/ai_repository.dart';
 import '../data/similar_question_repository.dart';
 import 'ai_analysis_screen.dart' show aiDifficultyLabels;
@@ -60,7 +60,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
       _feedbackSent = false;
   String? _error;
   bool _closed = false;
-  late final AiChildReviewAccess? _entryAccess;
+  late final ParentChildAccess? _entryAccess;
   ({String family, String child}) get _target =>
       (family: widget.familyId, child: widget.childId);
   ValueNotifier<bool>? _openReview;
@@ -68,7 +68,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
   SimilarQuestionRepository get _repo =>
       ref.read(similarQuestionRepositoryProvider);
   bool get _allowed =>
-      mounted && !_closed && hasAiChildReviewAccess(ref, _target, _entryAccess);
+      mounted && !_closed && hasParentChildAccess(ref, _target, _entryAccess);
   bool get _same =>
       _draft == null ||
       ((_draft!['input'] as Map)['kind'] == 'similar' &&
@@ -89,7 +89,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
   @override
   void initState() {
     super.initState();
-    _entryAccess = ref.read(aiChildReviewAccessProvider(_target));
+    _entryAccess = ref.read(parentChildAccessProvider(_target));
     Future.microtask(_load);
   }
 
@@ -454,7 +454,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+    ref.listen(parentChildAccessProvider(_target), (_, access) {
       if (access != _entryAccess) _closeAccess();
     });
     final allowed = _allowed;

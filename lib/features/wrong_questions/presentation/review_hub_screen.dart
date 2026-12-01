@@ -69,6 +69,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   ModalRoute<dynamic>? _overviewRoute;
   MaterialPageRoute<void>? _detailRoute;
   Timer? _searchDebounce;
+  final _search = TextEditingController();
   @override
   void didUpdateWidget(ReviewHubScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -76,6 +77,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
         oldWidget.familyId != widget.familyId) {
       _catalogPainted = false;
       _searchDebounce?.cancel();
+      _search.clear();
       _keyword = '';
       _subject = _mastery = _archive = 'all';
       _selected.clear();
@@ -87,6 +89,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _search.dispose();
     super.dispose();
   }
 
@@ -327,15 +330,34 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
     }
   }
 
-  QuestionCatalogScope _scope(bool pinyin) => questionCatalogScope(
-    child: widget.childId,
-    family: widget.familyId,
-    kind: pinyin ? 'pinyin' : 'question',
-    subject: _subject,
-    mastery: _mastery,
-    archive: _archive,
-    keyword: _keyword,
-  );
+  QuestionCatalogScope _scope(bool pinyin, {String? keyword}) =>
+      questionCatalogScope(
+        child: widget.childId,
+        family: widget.familyId,
+        kind: pinyin ? 'pinyin' : 'question',
+        subject: _subject,
+        mastery: _mastery,
+        archive: _archive,
+        keyword: keyword ?? _keyword,
+      );
+
+  Future<void> _openWorksheet(BuildContext tabContext) => _run(() async {
+    final scope = _scope(
+      DefaultTabController.of(tabContext).index == 1,
+      keyword: _search.text,
+    );
+    final ids = _selected.toList();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WorksheetScreen(
+          childId: scope.child,
+          familyId: scope.family,
+          initialQuestionIds: ids,
+          initialScope: scope,
+        ),
+      ),
+    );
+  });
   void _afterCatalogFrame(QuestionCatalogScope scope) {
     // The summary can refresh and write its own cache. Give the visible catalog its first frame.
     if (_catalogPainted) return;
@@ -647,19 +669,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                   ),
                   if (authorized)
                     TextButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => _run(() async {
-                              await Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => WorksheetScreen(
-                                    childId: widget.childId,
-                                    familyId: widget.familyId,
-                                    initialQuestionIds: _selected.toList(),
-                                  ),
-                                ),
-                              );
-                            }),
+                      onPressed: _busy ? null : () => _openWorksheet(context),
                       icon: const Icon(Icons.picture_as_pdf),
                       label: const Text('A4组卷与PDF'),
                     ),
@@ -673,6 +683,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: TextField(
                       key: ValueKey((widget.familyId, widget.childId)),
+                      controller: _search,
                       decoration: const InputDecoration(
                         labelText: '搜索题目、知识点或语境',
                         prefixIcon: Icon(Icons.search),

@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
 import '../../auth_family/application/family_providers.dart';
-import '../application/ai_review_access.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../data/ai_repository.dart';
 import 'ai_settings_screen.dart';
 
@@ -38,14 +38,14 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   Map<String, dynamic>? _settings, _draft, _receipt;
   bool _busy = false, _consent = false, _reviewed = false;
   String? _error, _closedMessage;
-  late final AiChildReviewAccess? _openedAccess;
+  late final ParentChildAccess? _openedAccess;
   ModalRoute<dynamic>? _route;
   ({String family, String child}) get _target =>
       (family: widget.familyId, child: widget.childId);
   bool get _allowed =>
       mounted &&
       _closedMessage == null &&
-      hasAiChildReviewAccess(ref, _target, _openedAccess);
+      hasParentChildAccess(ref, _target, _openedAccess);
   bool get _canAct => _allowed && _route?.isCurrent == true;
   AiRepository get _repo => ref.read(aiRepositoryProvider);
   Map<String, dynamic> get _input =>
@@ -57,7 +57,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   @override
   void initState() {
     super.initState();
-    _openedAccess = ref.read(aiChildReviewAccessProvider(_target));
+    _openedAccess = ref.read(parentChildAccessProvider(_target));
     Future.microtask(_load);
   }
 
@@ -231,7 +231,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   });
   @override
   Widget build(BuildContext context) {
-    ref.listen(aiChildReviewAccessProvider(_target), (_, access) {
+    ref.listen(parentChildAccessProvider(_target), (_, access) {
       if (access != _openedAccess) _close(_accessMessage);
     });
     final result = (_receipt?['result'] as Map?)?.cast<String, dynamic>();

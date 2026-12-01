@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../../tasks/application/task_providers.dart';
 import '../../tasks/data/offline_task_repository.dart';
 
@@ -16,7 +17,7 @@ abstract interface class WorksheetRepository {
   Future<void> generate(String id);
   Future<void> delete(String id, String key);
   Future<List<Map<String, dynamic>>> history(String child);
-  Future<Uint8List> download(String id);
+  Future<Uint8List> download(String id, String child);
 }
 
 final worksheetRepositoryProvider = Provider<WorksheetRepository>((ref) {
@@ -29,9 +30,27 @@ final worksheetHistoryProvider = FutureProvider.autoDispose
       (ref, child) => ref.watch(worksheetRepositoryProvider).history(child),
     );
 final worksheetBytesProvider = FutureProvider.autoDispose
-    .family<Uint8List, String>(
-      (ref, id) => ref.watch(worksheetRepositoryProvider).download(id),
+    .family<Uint8List, ({String job, String child, ParentChildAccess access})>(
+      (ref, file) =>
+          ref.watch(worksheetRepositoryProvider).download(file.job, file.child),
     );
+
+class WorksheetFileUnavailable extends StateError {
+  WorksheetFileUnavailable(super.message);
+}
+
+bool isWorksheetFileUnavailable(Object error) =>
+    error is WorksheetFileUnavailable ||
+    (error is PostgrestException &&
+        const {
+          '42501',
+          'PGRST116',
+          'PGRST301',
+          'PGRST302',
+          'PGRST303',
+        }.contains(error.code)) ||
+    (error is StorageException &&
+        const {'401', '403', '404'}.contains(error.statusCode));
 
 void verifyWorksheetBytes(
   Uint8List bytes,
@@ -140,19 +159,27 @@ class SupabaseWorksheetRepository implements WorksheetRepository {
   }
 
   @override
-  Future<Uint8List> download(String id) async {
+  Future<Uint8List> download(String id, String child) async {
     final owner = client.auth.currentUser?.id;
     if (owner == null) throw StateError('请先登录');
     final row = await client
         .from('worksheet_job_history')
-        .select('status,pdf_path,byte_size,sha256,is_expired')
+        .select('child_id,status,pdf_path,byte_size,sha256,is_expired')
         .eq('id', id)
+        .eq('child_id', child)
         .single()
         .timeout(const Duration(seconds: 15));
     if (client.auth.currentUser?.id != owner) throw StateError('登录账号已变化');
-    if (row['is_expired'] == true) throw StateError('PDF 已超过30天保留期');
+    if (row['child_id'] != child) {
+      throw WorksheetFileUnavailable('试卷不属于当前孩子');
+    }
+    if (row['is_expired'] == true) {
+      throw WorksheetFileUnavailable('PDF 已超过30天保留期');
+    }
     if (row['is_expired'] != false) throw StateError('无法确认 PDF 保留状态，请重试');
-    if (row['status'] != 'ready') throw StateError('PDF 尚未完成或已删除');
+    if (row['status'] != 'ready') {
+      throw WorksheetFileUnavailable('PDF 尚未完成或已删除');
+    }
     final bytes = await client.storage
         .from('worksheets')
         .download(row['pdf_path'] as String)

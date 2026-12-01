@@ -1,19 +1,16 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../auth_family/application/auth_providers.dart';
-import '../../auth_family/application/family_providers.dart';
+import 'auth_providers.dart';
+import 'family_providers.dart';
 
-typedef AiChildReviewAccess = ({
+typedef ParentChildAccess = ({
   String owner,
   String homeChild,
   int revision,
   DateTime until,
 });
 
-final aiChildReviewAccessProvider = Provider.autoDispose
-    .family<AiChildReviewAccess?, ({String family, String child})>((
-      ref,
-      target,
-    ) {
+final parentChildAccessProvider = Provider.autoDispose
+    .family<ParentChildAccess?, ({String family, String child})>((ref, target) {
       final owner = ref.watch(authAccountIdProvider);
       final until = ref.watch(parentAuthorizedUntilProvider);
       if (ref.watch(signingOutProvider) ||
@@ -47,11 +44,11 @@ final aiChildReviewAccessProvider = Provider.autoDispose
       );
     });
 
-bool hasAiChildReviewAccess(
+bool hasParentChildAccess(
   WidgetRef ref,
   ({String family, String child}) target,
-  AiChildReviewAccess? opened,
+  ParentChildAccess? opened,
 ) =>
     opened != null &&
-    ref.read(aiChildReviewAccessProvider(target)) == opened &&
+    ref.read(parentChildAccessProvider(target)) == opened &&
     opened.until.isAfter(ref.read(parentAuthorizationNowProvider)());

@@ -104,7 +104,7 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
     passed('actual Deno renderer reports upload failure without a ready PDF or orphan object');
     blockUpload=false;stateReads=0;
     await runFlutter('scripts/fixtures/worksheet_client_test.dart',{
-      url:clientUrl,anon,owner:owner.session,other:other.session,child:scope.child,mixedId,retryId,
+      url:clientUrl,anon,owner:owner.session,other:other.session,family:scope.id,child:scope.child,mixedId,retryId,
       retryIds:[bank,green],retryConfig,output,
     },'LP_WORKSHEET_CONFIG');
     assert.equal(lostFinishReplies,1);assert.ok(stateReads>0,'Worker must re-read committed metadata after the lost reply');
