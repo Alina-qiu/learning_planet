@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import '../../auth_family/domain/family.dart';
 import '../../auth_family/presentation/child_profile_fields.dart';
 import '../../tasks/application/task_providers.dart';
@@ -22,6 +22,7 @@ class HomeScreen extends ConsumerWidget {
   const HomeScreen({
     required this.childNickname,
     required this.children,
+    this.families = const [],
     required this.selectedChildId,
     required this.onChildSelected,
     required this.onManageFamily,
@@ -34,6 +35,7 @@ class HomeScreen extends ConsumerWidget {
   });
   final String childNickname;
   final List<ChildProfile> children;
+  final List<Family> families;
   final String selectedChildId;
   final ValueChanged<String> onChildSelected;
   final VoidCallback onManageFamily;
@@ -60,6 +62,9 @@ class HomeScreen extends ConsumerWidget {
     ref.watch(feedbackPreferencesProvider);
     final wallet = ref.watch(walletProvider(selectedChildId));
     final growth = ref.watch(growthProvider(selectedChildId));
+    late final selectedChild = children.firstWhere(
+      (child) => child.id == selectedChildId,
+    );
     return Scaffold(
       appBar: AppBar(
         title: const Text('冒险大厅'),
@@ -67,10 +72,23 @@ class HomeScreen extends ConsumerWidget {
           PopupMenuButton<String>(
             tooltip: '切换孩子',
             onSelected: onChildSelected,
-            itemBuilder: (_) => [
-              for (final child in children)
-                PopupMenuItem(value: child.id, child: Text(child.nickname)),
-            ],
+            itemBuilder: (_) {
+              final names = {
+                if (families.length > 1)
+                  for (final family in families) family.id: family.name,
+              };
+              return [
+                for (final child in children)
+                  PopupMenuItem(
+                    value: child.id,
+                    child: Text(
+                      names.containsKey(child.familyId)
+                          ? '${child.nickname} · ${names[child.familyId]}'
+                          : child.nickname,
+                    ),
+                  ),
+              ];
+            },
             icon: const Icon(Icons.switch_account_outlined),
           ),
           PopupMenuButton<String>(
@@ -123,13 +141,7 @@ class HomeScreen extends ConsumerWidget {
                         if (growth.valueOrNull case final data?)
                           GrowthPortrait(data: data, size: 72)
                         else
-                          ChildAvatar(
-                            avatarKey: children
-                                .firstWhere(
-                                  (child) => child.id == selectedChildId,
-                                )
-                                .avatarKey,
-                          ),
+                          ChildAvatar(avatarKey: selectedChild.avatarKey),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
@@ -141,6 +153,14 @@ class HomeScreen extends ConsumerWidget {
                                   context,
                                 ).textTheme.headlineSmall,
                               ),
+                              if (families.length > 1)
+                                Text(
+                                  families
+                                      .firstWhere(
+                                        (f) => f.id == selectedChild.familyId,
+                                      )
+                                      .name,
+                                ),
                               TaskAdventureView(
                                 childId: selectedChildId,
                                 compact: true,
@@ -151,12 +171,7 @@ class HomeScreen extends ConsumerWidget {
                       ],
                     ),
                     if (onGettingStarted != null &&
-                        children
-                                .firstWhere(
-                                  (child) => child.id == selectedChildId,
-                                )
-                                .onboardingCompletedAt ==
-                            null)
+                        selectedChild.onboardingCompletedAt == null)
                       TextButton.icon(
                         onPressed: onGettingStarted,
                         icon: const Icon(Icons.flag_outlined),
@@ -196,11 +211,7 @@ class HomeScreen extends ConsumerWidget {
                         MaterialPageRoute(
                           builder: (_) => GrowthScreen(
                             childId: selectedChildId,
-                            familyId: children
-                                .firstWhere(
-                                  (child) => child.id == selectedChildId,
-                                )
-                                .familyId,
+                            familyId: selectedChild.familyId,
                             nickname: childNickname,
                           ),
                         ),
@@ -210,9 +221,7 @@ class HomeScreen extends ConsumerWidget {
                       icon: const Icon(Icons.card_giftcard),
                       label: const Text('奖励商城与金币 XP'),
                       onPressed: () async {
-                        final familyId = children
-                            .firstWhere((child) => child.id == selectedChildId)
-                            .familyId;
+                        final familyId = selectedChild.familyId;
                         await Navigator.of(context).push<void>(
                           MaterialPageRoute(
                             builder: (_) => EconomyScreen(
@@ -230,9 +239,7 @@ class HomeScreen extends ConsumerWidget {
                       icon: const Icon(Icons.school_outlined),
                       label: const Text('错题本与拼音复习'),
                       onPressed: () async {
-                        final familyId = children
-                            .firstWhere((child) => child.id == selectedChildId)
-                            .familyId;
+                        final familyId = selectedChild.familyId;
                         await ReviewHubScreen.open(
                           context,
                           ref,
@@ -252,11 +259,7 @@ class HomeScreen extends ConsumerWidget {
                         onPressed: () => Navigator.of(context).push<void>(
                           MaterialPageRoute(
                             builder: (_) => FamilyOverviewScreen(
-                              familyId: children
-                                  .firstWhere(
-                                    (child) => child.id == selectedChildId,
-                                  )
-                                  .familyId,
+                              familyId: selectedChild.familyId,
                             ),
                           ),
                         ),
@@ -269,11 +272,7 @@ class HomeScreen extends ConsumerWidget {
                           MaterialPageRoute(
                             builder: (_) => LearningReportScreen(
                               childId: selectedChildId,
-                              familyId: children
-                                  .firstWhere(
-                                    (child) => child.id == selectedChildId,
-                                  )
-                                  .familyId,
+                              familyId: selectedChild.familyId,
                               childNickname: childNickname,
                             ),
                           ),
@@ -288,9 +287,7 @@ class HomeScreen extends ConsumerWidget {
                 sliver: HomeTaskList(
                   key: ValueKey(selectedChildId),
                   childId: selectedChildId,
-                  familyId: children
-                      .firstWhere((child) => child.id == selectedChildId)
-                      .familyId,
+                  familyId: selectedChild.familyId,
                   onManageTasks: onManageTasks,
                 ),
               ),

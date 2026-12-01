@@ -105,6 +105,42 @@ test('local maintenance retries contended retention separately and purges only e
   assert.equal(failure.mock.callCount(), 1);
 });
 
+test('local minute maintenance expires AI content after the daily sweep, with the gateway off', async t => {
+  const owner = '00000000-0000-4000-8000-000000000002';
+  const {client, postgres} = await startTestDatabase({port: await freePort(), users: [{id: owner, email: 'family@example.test'}]});
+  t.after(async () => { await client.end(); await postgres.stop(); });
+  const {id: family} = (await client.query("insert into public.families(name,owner_user_id) values('AI trial',$1) returning id", [owner])).rows[0];
+  const {id: child} = (await client.query("insert into public.children(family_id,nickname,grade) values($1,'Child',2) returning id", [family])).rows[0];
+  assert.equal((await client.query('select enabled from public.ai_gateway_config where singleton')).rows[0].enabled, false);
+  const tick = localRetentionMaintenance(postgres);
+  const today = new Date('2026-12-01T07:00:00Z');
+  await tick(today);
+  await client.query(`insert into public.ai_analysis_requests
+      (id,family_id,child_id,owner_id,input_hash,policy_version,purpose,state,expires_at,result)
+    select gen_random_uuid(),$1,$2,$3,purpose,1,purpose,state,now()+lifetime,result
+      from (values
+        ('classification','completed',interval '-1 second','{"answer":"synthetic"}'::jsonb),
+        ('weekly_report','running',interval '-1 second','{"evidence":[1]}'::jsonb),
+        ('similar','completed',interval '1 day','{"answer":"kept"}'::jsonb)
+      ) rows(purpose,state,lifetime,result)`, [family, child, owner]);
+  const failure = t.mock.method(console, 'error', () => {});
+  await client.query('begin; lock table public.ai_analysis_requests in access exclusive mode');
+  try {
+    const pending = tick(today);
+    assert.equal(tick(today), pending);
+    await pending;
+  } finally { await client.query('rollback'); }
+  const expiredCount = () => client.query("select id from public.ai_analysis_requests where state='expired'");
+  assert.equal((await expiredCount()).rowCount, 0);
+  await tick(new Date('2026-12-01T07:01:00Z'));
+  assert.deepEqual((await client.query('select purpose,state,result from public.ai_analysis_requests order by purpose')).rows, [
+    {purpose:'classification', state:'expired', result:null},
+    {purpose:'similar', state:'completed', result:{answer:'kept'}},
+    {purpose:'weekly_report', state:'expired', result:null},
+  ]);
+  assert.deepEqual(failure.mock.calls.map(call => call.arguments.at(-1)), ['55P03']);
+});
+
 test('a persistent session and its worker credential remain active after the first 24 hours', t => {
   const createdAt = 1800000000, credentials = {createdAt, secret: 'x'.repeat(64)};
   t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: createdAt * 1000});

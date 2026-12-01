@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {checkAiRetentionSchedule} from './test_ai_retention_schedule.mjs';
 
 export async function aiAnalysisCases({client,scalar,login,denied,check,otherUid}) {
   const user=randomUUID(), session='ai-parent', auth=()=>login(user,session);
@@ -23,6 +24,8 @@ export async function aiAnalysisCases({client,scalar,login,denied,check,otherUid
   const output={model_version:'test-model',prompt_version:'question-structure-v1',confidence:.6,
     raw_output:'{"knowledge_points":["进位加法"]}',structured_output:{knowledge_points:['进位加法'],difficulty:'easy',error_reasons:['calculation']},safety_flags:[]};
   let first;
+  await check('enabling cron after migrations registers an idempotent AI purge and only expired bodies and weekly evidence are erased',
+    () => checkAiRetentionSchedule({client,family,child,user}));
   await check('AI defaults off, requires fresh parent session and operator availability, tables and claim tokens remain private',async()=>{
     assert.equal((await settings()).enabled,false);
     await denied(claimSql,[user,session,child,randomUUID(),input]);

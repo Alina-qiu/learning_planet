@@ -44,7 +44,7 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 
 ## 部署条件
 
-1. 按序应用项目迁移，包括 080，确认 RLS/RPC 权限及 `learning-planet-ai-retention` Cron。080 允许两种供应商，并在预留家庭额度之前校验服务端已配置所选供应商的密钥。
+1. 按序应用项目迁移，包括 080，确认 RLS/RPC 权限。若在迁移后启用 pg_cron，用同一运维数据库角色执行[维护作业注册脚本](../supabase/operations/enable_task_maintenance.sql)。在 `cron.job` 中核对 `learning-planet-ai-retention` 每分钟执行一次，并在 `cron.job_run_details` 中检查成功记录。该作业清除过期模型正文和周报依据。080 允许两种供应商，并在预留家庭额度之前校验服务端已配置所选供应商的密钥。
 2. 在服务端 Edge secrets 中配置所选供应商的密钥，DeepSeek 对应 `DEEPSEEK_API_KEY`，OpenAI 对应 `OPENAI_API_KEY`。部署 `ai-analysis`，该入口会验证 Auth 和当前家长会话。
 3. 在受控运维 SQL 中配置 `ai_gateway_config` 的供应商、经过实际教材评测的固定模型版本和校准后的 `reserve_cents`。模型默认空值、网关默认关闭，不推荐或写死未验证型号。
 4. 验证模型严格结构化输出支持、访问地区和账户条件、供应商数据保留、超时、成本及错误日志脱敏，再由部署人员启用网关。家庭设置仍默认关闭，需要管理员另行启用。

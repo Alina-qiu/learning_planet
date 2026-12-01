@@ -17,7 +17,8 @@ import '../../data_management/presentation/child_deletion_screen.dart';
 import '../../data_management/presentation/account_deletion_screen.dart';
 
 class FamilyManagementScreen extends ConsumerStatefulWidget {
-  const FamilyManagementScreen({super.key});
+  const FamilyManagementScreen({required this.familyId, super.key});
+  final String familyId;
 
   @override
   ConsumerState<FamilyManagementScreen> createState() =>
@@ -228,7 +229,7 @@ class _FamilyManagementScreenState
           ),
         ],
       ),
-      body: ref.watch(activeParentFamilyProvider) == null
+      body: ref.watch(activeParentFamilyProvider) != widget.familyId
           ? const Center(child: Text('家长授权已到期，请返回首页重新验证 PIN'))
           : ref
                 .watch(familiesProvider)
@@ -237,7 +238,7 @@ class _FamilyManagementScreenState
                     padding: const EdgeInsets.all(16),
                     children: [
                       for (final family in families.where(
-                        (f) => f.id == ref.watch(activeParentFamilyProvider),
+                        (f) => f.id == widget.familyId,
                       )) ...[
                         ListTile(
                           leading: const Icon(Icons.notifications_outlined),

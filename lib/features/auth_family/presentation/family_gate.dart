@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'parent_mode_prompt.dart';
 import 'app_sign_out.dart';
 import 'entry_recovery_screen.dart';
@@ -10,6 +10,7 @@ import '../../home/presentation/home_screen.dart';
 import '../application/family_providers.dart';
 import '../application/family_access_provider.dart';
 import '../application/auth_providers.dart';
+import '../domain/family.dart' show Family;
 import 'family_management_screen.dart';
 import 'family_onboarding_screen.dart';
 import '../../tasks/presentation/task_management_screen.dart';
@@ -25,6 +26,7 @@ class FamilyGate extends ConsumerStatefulWidget {
 
 class _FamilyGateState extends ConsumerState<FamilyGate> {
   bool _switchingChild = false;
+  bool _openingSettings = false;
 
   Future<bool> _clearNotifications() async {
     try {
@@ -82,6 +84,85 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
     }
   }
 
+  Future<void> _manageFamily({
+    String? target,
+    String? homeChild,
+    String? homeFamily,
+  }) async {
+    if (_openingSettings) return;
+    _openingSettings = true;
+    try {
+      final auth = ref.read(authRepositoryProvider);
+      final owner = auth.currentSession?.userId;
+      bool sameAccount() =>
+          mounted &&
+          owner != null &&
+          !ref.read(signingOutProvider) &&
+          identical(ref.read(authRepositoryProvider), auth) &&
+          auth.currentSession?.userId == owner;
+      Family? visibleFamily(String id) => sameAccount()
+          ? ref
+                .read(familiesProvider)
+                .asData
+                ?.value
+                .where((f) => f.id == id)
+                .firstOrNull
+          : null;
+      final families = ref.read(familiesProvider).asData?.value;
+      if (families == null || families.isEmpty || !sameAccount()) return;
+      final id =
+          target ??
+          (families.length == 1
+              ? families.single.id
+              : await showDialog<String>(
+                  context: context,
+                  builder: (_) => const _ManageFamilyPicker(),
+                ));
+      if (id == null) return;
+      final family = visibleFamily(id);
+      if (family == null) return;
+      final managingOther = homeFamily != null && homeFamily != id;
+      if (managingOther && ref.read(selectedChildIdProvider) == null) {
+        // Adding the first child to an earlier family may change directory order.
+        ref.read(selectedChildIdProvider.notifier).state = homeChild;
+      }
+      final previous = ref.read(parentFamilyIdProvider);
+      if (previous != null && previous != id) {
+        if (!await _exitParentMode() || visibleFamily(id) == null) return;
+      }
+      if (ref.read(activeParentFamilyProvider) != id) {
+        if (!mounted) return;
+        await enterParentMode(
+          context,
+          ref,
+          id,
+          familyName: families.length > 1 ? family.name : null,
+          isCurrent: () => visibleFamily(id) != null,
+        );
+      }
+      if (!mounted ||
+          visibleFamily(id) == null ||
+          ref.read(activeParentFamilyProvider) != id) {
+        return;
+      }
+      try {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => FamilyManagementScreen(familyId: id),
+          ),
+        );
+      } finally {
+        if (managingOther &&
+            sameAccount() &&
+            ref.read(parentFamilyIdProvider) == id) {
+          await _exitParentMode();
+        }
+      }
+    } finally {
+      _openingSettings = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(familiesProvider, (_, next) {
@@ -122,8 +203,11 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
         ref.invalidate(walletProvider(child));
         ref.invalidate(familyTodayProvider(child));
       }
-      if (change.childIds.contains(selected) || parent) {
+      final selectedWasRevoked = change.childIds.contains(selected);
+      if (selectedWasRevoked) {
         ref.read(selectedChildIdProvider.notifier).state = null;
+      }
+      if (selectedWasRevoked || parent) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (context.mounted &&
               ref.read(authRepositoryProvider).currentSession?.userId ==
@@ -185,19 +269,7 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
                         title: Text(family.name),
                         trailing: FilledButton(
                           child: const Text('管理家庭'),
-                          onPressed: () async {
-                            await enterParentMode(context, ref, family.id);
-                            if (!context.mounted ||
-                                ref.read(activeParentFamilyProvider) !=
-                                    family.id) {
-                              return;
-                            }
-                            await Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                builder: (_) => const FamilyManagementScreen(),
-                              ),
-                            );
-                          },
+                          onPressed: () => _manageFamily(target: family.id),
                         ),
                       ),
                     const AppSignOutButton(),
@@ -240,6 +312,7 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
               child: HomeScreen(
                 childNickname: child.nickname,
                 children: children,
+                families: families,
                 selectedChildId: child.id,
                 onChildSelected: _selectChild,
                 onGettingStarted: () => Navigator.of(context).push<void>(
@@ -250,20 +323,10 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
                     ),
                   ),
                 ),
-                onManageFamily: () async {
-                  if (!isParentMode) {
-                    await enterParentMode(context, ref, child.familyId);
-                  }
-                  if (!context.mounted ||
-                      ref.read(activeParentFamilyProvider) != child.familyId) {
-                    return;
-                  }
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const FamilyManagementScreen(),
-                    ),
-                  );
-                },
+                onManageFamily: () => _manageFamily(
+                  homeChild: child.id,
+                  homeFamily: child.familyId,
+                ),
                 onManageTasks: () async {
                   await Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -310,5 +373,41 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
             onRetry: () => ref.invalidate(familiesProvider),
           ),
         );
+  }
+}
+
+class _ManageFamilyPicker extends ConsumerWidget {
+  const _ManageFamilyPicker();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final directory = ref.watch(familiesProvider);
+    return SimpleDialog(
+      title: const Text('选择要管理的家庭'),
+      children: [
+        if (directory.asData case final data?)
+          for (final family in data.value)
+            ListTile(
+              title: Text(family.name),
+              subtitle: Text(
+                family.children.isEmpty
+                    ? '暂无孩子'
+                    : '${family.children.length} 位孩子',
+              ),
+              onTap: () => Navigator.pop(context, family.id),
+            )
+        else if (directory.isLoading)
+          const LinearProgressIndicator()
+        else
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('暂时无法读取家庭，请返回后重试。'),
+          ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ],
+    );
   }
 }

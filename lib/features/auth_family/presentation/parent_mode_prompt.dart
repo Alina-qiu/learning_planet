@@ -7,12 +7,15 @@ import '../application/auth_providers.dart';
 Future<void> enterParentMode(
   BuildContext context,
   WidgetRef ref,
-  String familyId,
-) async {
+  String familyId, {
+  String? familyName,
+  bool Function()? isCurrent,
+}) async {
   if (ref.read(signingOutProvider)) return;
   final revision = ref.read(parentAuthorizationRevisionProvider);
   bool current() =>
       context.mounted &&
+      (isCurrent?.call() ?? true) &&
       !ref.read(signingOutProvider) &&
       ref.read(parentAuthorizationRevisionProvider) == revision;
   var enteredPin = '';
@@ -20,12 +23,21 @@ Future<void> enterParentMode(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('输入家长 PIN'),
-      content: TextField(
-        onChanged: (value) => enteredPin = value,
-        keyboardType: TextInputType.number,
-        obscureText: true,
-        maxLength: 6,
-        decoration: const InputDecoration(labelText: '4 至 6 位数字'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (familyName != null) Text('家庭：$familyName'),
+            TextField(
+              onChanged: (value) => enteredPin = value,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 6,
+              decoration: const InputDecoration(labelText: '4 至 6 位数字'),
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(

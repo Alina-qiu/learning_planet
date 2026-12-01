@@ -75,7 +75,9 @@ Future<ProviderContainer> _showSettings(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: const MaterialApp(home: FamilyManagementScreen()),
+      child: const MaterialApp(
+        home: FamilyManagementScreen(familyId: 'family-1'),
+      ),
     ),
   );
   await tester.pumpAndSettle();

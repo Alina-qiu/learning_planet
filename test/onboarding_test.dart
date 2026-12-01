@@ -368,7 +368,7 @@ void main() {
       );
       await show(
         tester,
-        const FamilyManagementScreen(),
+        const FamilyManagementScreen(familyId: 'family'),
         family: family,
         scale: 1.3,
       );

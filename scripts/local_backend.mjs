@@ -149,15 +149,23 @@ export function localRetentionMaintenance(postgres) {
   let completedDay, running;
   return function runRetention(now = new Date()) {
     const utcDay = now.toISOString().slice(0, 10);
-    if (running || completedDay === utcDay) return running;
+    if (running) return running;
     // A separate connection keeps cleanup and row-lock waits off the minute workers' connection.
     running = (async () => {
       const client = postgres.getPgClient();
       try {
         await client.connect();
         await client.query("set lock_timeout = '2s'; set statement_timeout = '15s'");
-        await client.query('select public.purge_runtime_diagnostics(), public.purge_configuration_intervals()');
-        completedDay = utcDay;
+        // AI output expires throughout the day, including when new requests are disabled.
+        try {
+          await client.query('select public.purge_expired_ai_output()');
+        } catch (error) {
+          console.error('Local AI retention maintenance failed:', error.code ?? error.name);
+        }
+        if (completedDay !== utcDay) {
+          await client.query('select public.purge_runtime_diagnostics(), public.purge_configuration_intervals()');
+          completedDay = utcDay;
+        }
       } finally { await client.end(); }
     })().catch(error => console.error('Local retention maintenance failed:', error.code ?? error.name))
       .finally(() => { running = undefined; });
