@@ -25,6 +25,19 @@ export async function initializeLocalBucket(createBucket, {timeoutMs = 10000} = 
 
 const bucket = 'learning-planet-integration';
 
+// Storage loads its dependencies and runs its own migrations before binding HTTP.
+// Keep probing the same process while those operations finish on a cold machine.
+export async function waitForStorage(storage, port, report = console.log) {
+  const notice = setTimeout(() => {
+    report('错题图片存储服务已启动 60 秒，仍在准备中。请保持窗口打开，等待就绪提示。');
+  }, 60_000);
+  try {
+    return await storage.ready(`http://127.0.0.1:${port}/status`, {expectedStatus: 200, timeoutMs: 120_000});
+  } finally {
+    clearTimeout(notice);
+  }
+}
+
 async function volumeId(dataDirectory) {
   const format = JSON.parse(await readFile(join(dataDirectory, '.minio.sys', 'format.json'), 'utf8'));
   assert.ok(format.version === '1' && format.format === 'xl-single' &&
@@ -212,7 +225,7 @@ export async function createStorageBackend({secret, apiKeys, minimumObjects = 4,
         // Start from a fresh directory so the upstream dotenv loader cannot read developer credentials.
         storage = localProcess(process.execPath, [join(source, 'dist/start/server.js')],
           {env, cwd: directory, name: 'Supabase Storage'});
-        const startup = await storage.ready(`http://127.0.0.1:${port}/status`, {timeoutMs: 60000});
+        const startup = await waitForStorage(storage, port);
         const count = (await client.query('select count(*)::integer as n from storage.migrations')).rows[0].n;
         assert.equal(count, 68, 'Official Storage migrations must run instead of stub tables');
         console.log(`Storage v1.72.1 source; ${count} official migrations; real MinIO S3 backend; ready in ${startup.elapsedMs} ms`);

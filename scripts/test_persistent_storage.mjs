@@ -4,7 +4,41 @@ import {mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile} from 'node:fs/
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {createStorageBackend} from './fixtures/storage_backend.mjs';
+import {createStorageBackend, waitForStorage} from './fixtures/storage_backend.mjs';
+
+test('a slow Storage launch gets one progress notice and can become ready without restarting', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const messages = [];
+  let probesStarted = 0;
+  const storage = {ready(url, options) {
+    probesStarted++;
+    assert.equal(url, 'http://127.0.0.1:51000/status');
+    assert.equal(options.expectedStatus, 200);
+    return new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('readiness timed out')), options.timeoutMs);
+      setTimeout(() => { clearTimeout(deadline); resolve({elapsedMs: 65_000}); }, 65_000);
+    });
+  }};
+  const result = waitForStorage(storage, 51000, message => messages.push(message));
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(messages, []);
+  t.mock.timers.tick(1);
+  assert.equal(messages.length, 1);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(await result, {elapsedMs: 65_000});
+  assert.equal(probesStarted, 1);
+  t.mock.timers.tick(120_000);
+  assert.equal(messages.length, 1);
+});
+
+test('an early Storage exit is returned immediately and cancels its progress notice', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const messages = [], failure = new Error('Storage exited');
+  const storage = {ready: async () => { throw failure; }};
+  await assert.rejects(waitForStorage(storage, 51000, message => messages.push(message)), error => error === failure);
+  t.mock.timers.tick(120_000);
+  assert.deepEqual(messages, []);
+});
 
 test('persistent MinIO reopens the original private objects and refuses a missing or incompatible volume', async () => {
   const root = await mkdtemp(join(tmpdir(), 'learning-planet-storage-restart-'));
