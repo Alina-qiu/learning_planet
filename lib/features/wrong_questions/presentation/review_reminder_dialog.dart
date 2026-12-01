@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/offline/network_failure.dart';
+import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../notifications/data/parent_notification_device.dart';
 import '../../tasks/data/notification_scheduler.dart';
@@ -27,22 +28,39 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
   ({String id, int minutes, int revision})? _pending;
   bool _busy = true, _needsSync = false;
   String? _error;
+  late final String? _owner;
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(authAccountIdProvider);
     _load();
   }
 
-  bool get _current =>
-      mounted &&
-      (ref.read(selectedChildIdProvider) == null ||
-          ref.read(selectedChildIdProvider) == widget.childId);
-  Future<void> _load() async {
+  bool get _current {
+    if (!mounted ||
+        _owner == null ||
+        ref.read(signingOutProvider) ||
+        ref.read(authAccountIdProvider) != _owner) {
+      return false;
+    }
+    final directory = ref.read(familiesProvider);
+    if (directory.hasError) return false;
+    final children = directory.valueOrNull?.expand((family) => family.children);
+    final selected = ref.read(selectedChildIdProvider);
+    final child =
+        children?.where((child) => child.id == selected).firstOrNull ??
+        children?.firstOrNull;
+    return child?.id == widget.childId && child?.familyId == widget.familyId;
+  }
+
+  Future<void> _load({bool reconcile = false}) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      await ref.read(familiesProvider.future);
+      if (!_current) return;
       final state = await ref
           .read(reviewReminderRepositoryProvider)
           .load(widget.taskId);
@@ -50,7 +68,15 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
       setState(() {
         _state = state;
         _pending = null;
+        if (reconcile) _needsSync = true;
       });
+      if (reconcile) {
+        try {
+          await _sync();
+        } catch (error) {
+          if (_current) setState(() => _error = '本机提醒同步失败：$error');
+        }
+      }
     } catch (error) {
       if (mounted) setState(() => _error = '读取失败：$error');
     } finally {
@@ -75,23 +101,26 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
         .loadReminders(widget.childId);
     await _checkDevice();
     await scheduler.setScope(widget.childId);
-    if (!_current) return;
-    await scheduler.synchronize(widget.childId, rows);
-    if (_state?.at != null &&
-        !rows
-            .where(
+    await _checkDevice();
+    if (scheduler is! TaskReminderPlanScheduler) {
+      throw StateError('当前设备无法确认本机提醒');
+    }
+    final applied = await scheduler.synchronizePlan(widget.childId, rows);
+    await _checkDevice();
+    if (applied == null) throw StateError('本机提醒范围已变化，请重试');
+    final at = _state?.at;
+    if (at != null &&
+        (!at.isAfter(DateTime.now()) ||
+            !applied.any(
               (row) =>
                   DateTime.tryParse(
-                    row['remind_at'] as String? ?? '',
-                  )?.isAfter(DateTime.now()) ==
-                  true,
-            )
-            .take(60)
-            .any(
-              (row) => (row['tasks'] as List? ?? []).any(
-                (task) => task is Map && task['task_id'] == widget.taskId,
-              ),
-            )) {
+                        row['remind_at'] as String? ?? '',
+                      )?.isAtSameMomentAs(at) ==
+                      true &&
+                  (row['tasks'] as List? ?? []).any(
+                    (task) => task is Map && task['task_id'] == widget.taskId,
+                  ),
+            ))) {
       throw StateError('预约当前无法在本机排程，请重新核对任务、提醒设置或待发数量');
     }
     if (mounted) setState(() => _needsSync = false);
@@ -104,8 +133,8 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
       _error = null;
     });
     try {
+      await _checkDevice();
       if (minutes > 0) {
-        await _checkDevice();
         if (!await ref
             .read(notificationSchedulerProvider)
             .requestPermission()) {
@@ -124,8 +153,6 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
         widget.childId,
         () async {
           await _checkDevice();
-          await ref.read(notificationSchedulerProvider).setScope(null);
-          if (!_current) throw StateError('当前孩子已变化');
           return ref
               .read(reviewReminderRepositoryProvider)
               .set(
@@ -176,73 +203,83 @@ class _ReviewReminderDialogState extends ConsumerState<ReviewReminderDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('稍后提醒我复习'),
-    content: SizedBox(
-      width: 360,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('为今天的复习队列预约一次提醒。题目和复测日期保持不变，仍可随时开始。'),
-            const SizedBox(height: 12),
-            if (_busy) const LinearProgressIndicator(),
-            if (_state case final state?) ...[
-              Text(
-                state.at == null
-                    ? '当前没有未来预约'
-                    : '已预约：${state.local ?? state.at!.toLocal()}',
-              ),
-              if (!state.allowed)
-                const Text('这次复习已结束，不能再预约提醒。')
-              else if (!state.enabled)
-                const Text('家长已关闭任务提醒。')
-              else
-                Wrap(
-                  spacing: 8,
+  Widget build(BuildContext context) {
+    ref.watch(authAccountIdProvider);
+    ref.watch(signingOutProvider);
+    ref.watch(familiesProvider);
+    ref.watch(selectedChildIdProvider);
+    return AlertDialog(
+      title: const Text('稍后提醒我复习'),
+      content: !_current
+          ? const Text('当前账号、家庭或孩子已变化，请重新打开复习。')
+          : SizedBox(
+              width: 360,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final minutes in [15, 30, 60])
-                      OutlinedButton(
-                        onPressed: _busy || _pending != null
-                            ? null
-                            : () => _submit(minutes),
-                        child: Text('约 $minutes 分钟后'),
+                    const Text('为今天的复习队列预约一次提醒。题目和复测日期保持不变，仍可随时开始。'),
+                    const SizedBox(height: 12),
+                    if (_busy) const LinearProgressIndicator(),
+                    if (_state case final state?) ...[
+                      Text(
+                        state.at == null
+                            ? '当前没有未来预约'
+                            : '已预约：${state.local ?? state.at!.toLocal()}',
                       ),
+                      if (!state.allowed)
+                        const Text('这次复习已结束，不能再预约提醒。')
+                      else if (!state.enabled)
+                        const Text('家长已关闭任务提醒。')
+                      else
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final minutes in [15, 30, 60])
+                              OutlinedButton(
+                                onPressed: _busy || _pending != null
+                                    ? null
+                                    : () => _submit(minutes),
+                                child: Text('约 $minutes 分钟后'),
+                              ),
+                          ],
+                        ),
+                      if (state.at != null)
+                        TextButton(
+                          onPressed: _busy || _pending != null
+                              ? null
+                              : () => _submit(0),
+                          child: const Text('取消这次预约'),
+                        ),
+                    ],
+                    if (_error != null) Text(_error!, semanticsLabel: _error),
+                    if (_pending != null)
+                      TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () => _submit(_pending!.minutes),
+                        child: const Text('重试原请求'),
+                      ),
+                    if (_needsSync)
+                      TextButton(
+                        onPressed: _busy ? null : _retrySync,
+                        child: const Text('重试本机提醒'),
+                      ),
+                    TextButton(
+                      onPressed: _busy ? null : () => _load(reconcile: true),
+                      child: const Text('重新核对'),
+                    ),
                   ],
                 ),
-              if (state.at != null)
-                TextButton(
-                  onPressed: _busy || _pending != null
-                      ? null
-                      : () => _submit(0),
-                  child: const Text('取消这次预约'),
-                ),
-            ],
-            if (_error != null) Text(_error!, semanticsLabel: _error),
-            if (_pending != null)
-              TextButton(
-                onPressed: _busy ? null : () => _submit(_pending!.minutes),
-                child: const Text('重试原请求'),
               ),
-            if (_needsSync)
-              TextButton(
-                onPressed: _busy ? null : _retrySync,
-                child: const Text('重试本机提醒'),
-              ),
-            TextButton(
-              onPressed: _busy ? null : _load,
-              child: const Text('重新核对'),
             ),
-          ],
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('完成'),
         ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('完成'),
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }

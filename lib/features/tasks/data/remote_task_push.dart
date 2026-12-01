@@ -264,19 +264,21 @@ class RemoteTaskPush {
     unawaited(flushRevocation());
   }
 
-  Future<void> synchronize(String child, List<Map<String, Object>> slots) {
+  Future<bool> synchronize(String child, List<Map<String, Object>> slots) {
     final generation = _generation;
     final result = _syncQueue.then((_) async {
       if (_scope == child && generation == _generation) {
         try {
           await _synchronize(child, slots);
+          return _scope == child && generation == _generation;
         } catch (_) {
           if (generation == _generation) await disable();
           rethrow;
         }
       }
+      return false;
     });
-    _syncQueue = result.catchError((Object _) {});
+    _syncQueue = result.then<void>((_) {}, onError: (Object _) {});
     return result;
   }
 

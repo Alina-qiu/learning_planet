@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 abstract interface class TaskAlarmBackend {
   Future<void> clear();
   Future<void> replace(List<Map<String, Object>> alarms);
+  Future<List<Map<String, dynamic>>> pending();
 }
 
 class MethodChannelTaskAlarms implements TaskAlarmBackend {
@@ -30,8 +31,10 @@ class MethodChannelTaskAlarms implements TaskAlarmBackend {
     }
   }
 
-  Future<List<Map<String, dynamic>>> pending() async =>
-      (await channel.invokeListMethod<dynamic>('pending') ?? [])
-          .map((row) => Map<String, dynamic>.from(row as Map))
-          .toList();
+  @override
+  Future<List<Map<String, dynamic>>> pending() async {
+    final rows = await channel.invokeListMethod<dynamic>('pending');
+    if (rows == null) throw StateError('未收到本机提醒清单，请重试');
+    return rows.map((row) => Map<String, dynamic>.from(row as Map)).toList();
+  }
 }

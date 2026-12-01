@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
+import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/domain/family.dart';
 import 'package:learning_planet/features/notifications/data/parent_notification_device.dart';
 import 'package:learning_planet/features/tasks/data/notification_scheduler.dart';
 import 'package:learning_planet/features/tasks/data/schedule_repository.dart';
@@ -18,6 +23,9 @@ import 'package:learning_planet/features/wrong_questions/presentation/review_rem
 import 'package:learning_planet/features/wrong_questions/presentation/review_hub_screen.dart';
 import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
 import 'support/mock_supabase.dart';
+import 'support/task_push.dart' as task_push;
+import 'scheduling_and_notifications_test.dart'
+    show FakeNotifications, reminder, schedulerFor;
 import 'widget_test.dart' show FakeTaskRepository;
 import 'review_module_test.dart' show FakeReviewRepository;
 
@@ -85,39 +93,68 @@ class FakeReminders extends Fake implements ReviewReminderRepository {
 class FakeSchedules extends Fake implements ScheduleRepository {
   FakeSchedules(this.reminders);
   final FakeReminders reminders;
+  List<Map<String, dynamic>> Function()? rows;
   @override
   Future<T> changeReminders<T>(String childId, Future<T> Function() action) =>
       action();
   @override
-  Future<List<Map<String, dynamic>>> loadReminders(String childId) async => [
-    if (reminders.state.at != null)
-      {
-        'remind_at': reminders.state.at!.toIso8601String(),
-        'tasks': [
-          {'task_id': 'task'},
-        ],
-      },
-  ];
+  Future<List<Map<String, dynamic>>> loadReminders(String childId) async =>
+      rows?.call() ??
+      [
+        if (reminders.state.at != null)
+          {
+            'remind_at': reminders.state.at!.toIso8601String(),
+            'tasks': [
+              {'task_id': 'task'},
+            ],
+          },
+      ];
 }
 
-class FakeScheduler extends Fake implements NotificationScheduler {
+class FakeScheduler extends Fake implements TaskReminderPlanScheduler {
   bool granted = true, failSync = false;
   int syncs = 0;
+  List<Map<String, dynamic>> lastPlan = [];
+  final scopes = <String?>[];
+  Future<void> Function()? applying;
   @override
   Future<bool> requestPermission() async => granted;
   @override
-  Future<void> setScope(String? childId) async {}
+  Future<void> setScope(String? childId) async {
+    scopes.add(childId);
+  }
+
   @override
   Future<void> synchronize(
     String child,
     List<Map<String, dynamic>> rows,
   ) async {
+    await synchronizePlan(child, rows);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>?> synchronizePlan(
+    String child,
+    List<Map<String, dynamic>> rows,
+  ) async {
     syncs++;
     if (failSync) throw StateError('native unavailable');
+    await applying?.call();
+    lastPlan = rows;
+    return lastPlan;
   }
 }
 
 void main() {
+  const family = Family(
+    id: 'family',
+    name: '家庭',
+    timezone: 'UTC',
+    children: [
+      ChildProfile(id: 'child', familyId: 'family', nickname: '小星', grade: 3),
+      ChildProfile(id: 'other', familyId: 'family', nickname: '小月', grade: 2),
+    ],
+  );
   test(
     'reminder changes retire cached plans and fence late replies across repository restarts',
     () async {
@@ -254,16 +291,21 @@ void main() {
   Future<void> show(
     WidgetTester tester,
     FakeReminders repo,
-    FakeScheduler scheduler, {
+    NotificationScheduler scheduler, {
     double scale = 1,
+    FakeSchedules? schedules,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          authAccountIdProvider.overrideWithValue('owner'),
+          familiesProvider.overrideWith((_) => [family]),
           reviewReminderRepositoryProvider.overrideWithValue(repo),
           notificationSchedulerProvider.overrideWithValue(scheduler),
           parentNotificationDeviceProvider.overrideWithValue(null),
-          scheduleRepositoryProvider.overrideWithValue(FakeSchedules(repo)),
+          scheduleRepositoryProvider.overrideWithValue(
+            schedules ?? FakeSchedules(repo),
+          ),
         ],
         child: MaterialApp(
           builder: (context, child) => MediaQuery(
@@ -285,6 +327,154 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    'a booking stays unconfirmed if notification permission is revoked after saving',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final plugin = FakeNotifications();
+      final repo = FakeReminders();
+      final schedules = FakeSchedules(repo)
+        ..rows = () {
+          plugin.android.enabled = false;
+          return [
+            {
+              ...reminder('appointment', 30),
+              'remind_at': repo.state.at!.toIso8601String(),
+              'tasks': [
+                {'task_id': 'task'},
+              ],
+            },
+          ];
+        };
+      await show(tester, repo, schedulerFor(plugin), schedules: schedules);
+      await tester.tap(find.text('约 30 分钟后'));
+      await tester.pumpAndSettle();
+      expect(repo.calls, hasLength(1));
+      expect(plugin.pending, isEmpty);
+      expect(find.text('重试本机提醒'), findsOneWidget);
+    },
+  );
+  test(
+    'iPhone receipt matches the native 60 slots, including recently due reminders',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        'task_notifications_enabled': true,
+      });
+      final h = task_push.Harness(), plugin = FakeNotifications();
+      final scheduler = LocalNotificationScheduler(
+        plugin: plugin,
+        remoteTaskPush: () => h.push,
+      );
+      await h.push.initialize();
+      await scheduler.setScope(task_push.child);
+      final now = DateTime.now().toUtc();
+      final slots = [
+        for (var i = 0; i < 60; i++)
+          {
+            ...reminder('recent-$i', 0),
+            'remind_at': now
+                .subtract(Duration(seconds: 60 - i))
+                .toIso8601String(),
+          },
+        reminder('appointment', 15),
+      ];
+      final receipt = await scheduler.synchronizePlan(task_push.child, slots);
+      expect(receipt, slots.take(60).toList());
+      expect(
+        h.native.slots.map((row) => row['at']),
+        receipt!.map(
+          (row) => DateTime.parse(row['remind_at']).millisecondsSinceEpoch,
+        ),
+      );
+      await scheduler.setScope(task_push.sibling);
+      expect(await scheduler.synchronizePlan(task_push.child, slots), isNull);
+      expect(h.native.slots, isEmpty);
+    },
+  );
+  testWidgets(
+    'rescheduling requires this task at the saved instant, including merged slots',
+    (tester) async {
+      final repo = FakeReminders(), scheduler = FakeScheduler();
+      final schedules = FakeSchedules(repo);
+      await show(tester, repo, scheduler, schedules: schedules);
+      await tester.tap(find.text('约 15 分钟后'));
+      await tester.pumpAndSettle();
+      final previous = repo.state.at!;
+      Map<String, dynamic> slot(DateTime at, List<String> ids) => {
+        'remind_at': at.toIso8601String(),
+        'tasks': [
+          for (final id in ids) {'task_id': id},
+        ],
+      };
+      schedules.rows = () => [
+        slot(previous, ['task']),
+        slot(repo.state.at!, ['other']),
+      ];
+      await tester.tap(find.text('约 60 分钟后'));
+      await tester.pumpAndSettle();
+      expect(find.text('重试本机提醒'), findsOneWidget);
+      schedules.rows = () => [
+        slot(repo.state.at!, ['other', 'task']),
+      ];
+      await tester.tap(find.text('重试本机提醒'));
+      await tester.pumpAndSettle();
+      expect(find.text('重试本机提醒'), findsNothing);
+      expect(repo.calls, hasLength(2));
+      // The old instant may still carry another legitimate task after cancel.
+      schedules.rows = () => [
+        slot(previous, ['other']),
+      ];
+      await tester.tap(find.text('取消这次预约'));
+      await tester.pumpAndSettle();
+      expect(scheduler.lastPlan, schedules.rows!());
+      expect(find.text('重试本机提醒'), findsNothing);
+    },
+  );
+  testWidgets(
+    'rechecking an uncertain booking and cancellation reapplies authoritative slots without a second write',
+    (tester) async {
+      final repo = FakeReminders()..loseReply = true;
+      final scheduler = FakeScheduler();
+      await show(tester, repo, scheduler);
+      await tester.tap(find.text('约 30 分钟后'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重新核对'));
+      await tester.pumpAndSettle();
+      expect(scheduler.lastPlan, hasLength(1));
+      expect(repo.calls, hasLength(1));
+      repo.loseReply = true;
+      await tester.tap(find.text('取消这次预约'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重新核对'));
+      await tester.pumpAndSettle();
+      expect(scheduler.lastPlan, isEmpty);
+      expect(repo.calls, hasLength(2));
+      expect(scheduler.syncs, 2);
+    },
+  );
+  testWidgets(
+    'child switch during native replacement hides the old booking and preserves the new scope',
+    (tester) async {
+      final repo = FakeReminders(), scheduler = FakeScheduler();
+      await show(tester, repo, scheduler);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ReviewReminderDialog)),
+      );
+      final applied = Completer<void>();
+      scheduler.applying = () => applied.future;
+      await tester.tap(find.text('约 15 分钟后'));
+      await tester.pump();
+      expect(scheduler.syncs, 1);
+      container.read(selectedChildIdProvider.notifier).state = 'other';
+      applied.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已预约：'), findsNothing);
+      expect(find.text('约 15 分钟后'), findsNothing);
+      expect(scheduler.scopes, ['child']);
+    },
+  );
   testWidgets(
     'lost reply retries same intent, successful booking schedules and cancellation uses next revision',
     (tester) async {
@@ -363,6 +553,8 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            authAccountIdProvider.overrideWithValue('owner'),
+            familiesProvider.overrideWith((_) => [family]),
             taskRepositoryProvider.overrideWithValue(FakeTaskRepository()),
             reviewOverviewProvider.overrideWith(
               (ref, child) async => {

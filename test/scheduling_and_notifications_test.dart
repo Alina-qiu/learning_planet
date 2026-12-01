@@ -107,6 +107,17 @@ class FakeNotifications extends Fake
 class FakeTaskAlarms implements TaskAlarmBackend {
   FakeTaskAlarms(this.plugin);
   final FakeNotifications plugin;
+  void Function()? afterReplace;
+  int pendingReads = 0;
+  @override
+  Future<List<Map<String, dynamic>>> pending() async {
+    pendingReads++;
+    return [
+      for (final row in plugin.pending.values)
+        jsonDecode(row.payload!) as Map<String, dynamic>,
+    ];
+  }
+
   @override
   Future<void> clear() => plugin.cancelAll();
   @override
@@ -125,6 +136,7 @@ class FakeTaskAlarms implements TaskAlarmBackend {
         payload,
       );
     }
+    afterReplace?.call();
   }
 }
 
@@ -168,6 +180,49 @@ ScheduleConfig config({
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Android confirms the native pending IDs and instants only for a requested receipt',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        'task_notifications_enabled': true,
+      });
+      final plugin = FakeNotifications();
+      final alarms = FakeTaskAlarms(plugin);
+      final scheduler = LocalNotificationScheduler(
+        plugin: plugin,
+        taskAlarms: alarms,
+      );
+      final rows = [reminder('appointment', 30)];
+      await scheduler.setScope('child');
+      await scheduler.synchronize('child', rows);
+      expect(alarms.pendingReads, 0);
+      // Android rechecks permission in the native worker after Flutter did so.
+      alarms.afterReplace = () => plugin.pending.clear();
+      expect(await scheduler.synchronizePlan('child', rows), isEmpty);
+      expect(alarms.pendingReads, 1);
+      final id = reminderNotificationId('child:appointment');
+      alarms.afterReplace = () {
+        plugin.pending[id] = PendingNotificationRequest(
+          id,
+          null,
+          null,
+          jsonEncode({'id': id, 'at': 0}),
+        );
+      };
+      await expectLater(
+        scheduler.synchronizePlan('child', rows),
+        throwsStateError,
+      );
+      await expectLater(
+        scheduler.synchronizePlan('child', []),
+        throwsStateError,
+      );
+      alarms.afterReplace = null;
+      expect(await scheduler.synchronizePlan('child', rows), rows);
+    },
+  );
   test(
     'family revocation preserves another scope and retries failed clearing of its own scope',
     () async {

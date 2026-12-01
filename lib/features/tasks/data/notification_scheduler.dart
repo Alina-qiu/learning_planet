@@ -24,6 +24,15 @@ abstract interface class NotificationScheduler {
   );
 }
 
+abstract interface class TaskReminderPlanScheduler
+    implements NotificationScheduler {
+  /// Rows actually applied to this child. A superseded scope has no receipt.
+  Future<List<Map<String, dynamic>>?> synchronizePlan(
+    String childId,
+    List<Map<String, dynamic>> reminders,
+  );
+}
+
 abstract interface class ParentMessageScheduler {
   Future<bool> showParentMessages(String scope, Set<String> kinds);
 }
@@ -69,7 +78,7 @@ int reminderNotificationId(String value) {
 
 class LocalNotificationScheduler
     implements
-        NotificationScheduler,
+        TaskReminderPlanScheduler,
         ParentMessageScheduler,
         TaskReminderLifecycle,
         TaskReminderCancellation,
@@ -221,9 +230,24 @@ class LocalNotificationScheduler
   Future<void> synchronize(
     String childId,
     List<Map<String, dynamic>> reminders,
-  ) {
+  ) async {
+    await _synchronize(childId, reminders, receipt: false);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>?> synchronizePlan(
+    String childId,
+    List<Map<String, dynamic>> reminders,
+  ) => _synchronize(childId, reminders, receipt: true);
+
+  Future<List<Map<String, dynamic>>?> _synchronize(
+    String childId,
+    List<Map<String, dynamic>> reminders, {
+    required bool receipt,
+  }) async {
     final version = _version;
-    return _serialize(() async {
+    List<Map<String, dynamic>>? applied;
+    await _serialize(() async {
       if (!_supported || _scope != childId || version != _version) return;
       await _initialize();
       final preferences = await SharedPreferences.getInstance();
@@ -232,6 +256,7 @@ class LocalNotificationScheduler
         // A system-settings change can revoke a previously granted permission.
         // Remove persisted alarms so a later grant cannot revive stale plans.
         await _clearAll();
+        applied = const [];
         return;
       }
       final now = DateTime.now();
@@ -266,21 +291,30 @@ class LocalNotificationScheduler
       if (_scope != childId || version != _version) return;
       if (defaultTargetPlatform == TargetPlatform.android) {
         await _taskAlarms.replace(alarms);
-        return;
-      }
-      // iOS task reminders are data-only remote pushes. Clear legacy scheduled
-      // notifications on scope entry; never fall back to an un-gated timer.
-      final remote = remoteTaskPush?.call();
-      if (remote == null) {
-        if (alarms.isNotEmpty) {
+        if (!receipt || _scope != childId || version != _version) return;
+        final pending = await _taskAlarms.pending();
+        if (_scope != childId || version != _version) return;
+        final instants = {for (final alarm in alarms) alarm['id']: alarm['at']};
+        if (pending.any(
+          (alarm) =>
+              alarm['at'] is! int || instants[alarm['id']] != alarm['at'],
+        )) {
+          throw StateError('本机仍有未核对的旧提醒，请重试');
+        }
+        applied = [for (final alarm in pending) desired[alarm['id']]!];
+      } else {
+        final remote = remoteTaskPush?.call();
+        if (remote != null) {
+          await remote.setScope(childId);
+          if (_scope != childId || version != _version) return;
+          if (!await remote.synchronize(childId, alarms)) return;
+        } else if (alarms.isNotEmpty) {
           throw StateError('此版本尚未配置 iPhone 远程任务提醒，应用内提醒仍可使用。');
         }
-        return;
+        if (receipt) applied = desired.values.toList(growable: false);
       }
-      await remote.setScope(childId);
-      if (_scope != childId || version != _version) return;
-      await remote.synchronize(childId, alarms);
     });
+    return _scope == childId && version == _version ? applied : null;
   }
 
   @override
