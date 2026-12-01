@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/config/app_config.dart';
 import '../application/family_providers.dart';
 import '../application/auth_providers.dart';
 import '../domain/family.dart';
@@ -15,6 +16,73 @@ import 'child_profile_fields.dart';
 import '../../data_management/presentation/child_export_screen.dart';
 import '../../data_management/presentation/child_deletion_screen.dart';
 import '../../data_management/presentation/account_deletion_screen.dart';
+
+final _canExportProvider = FutureProvider.autoDispose.family<bool, String>((
+  ref,
+  familyId,
+) async {
+  final repository = ref.watch(familyMembersRepositoryProvider);
+  ref.watch(parentAuthorizationRevisionProvider);
+  if (repository == null ||
+      ref.watch(signingOutProvider) ||
+      ref.watch(activeParentFamilyProvider) != familyId ||
+      ref.watch(authAccountIdProvider) == null) {
+    return false;
+  }
+  return (await repository.load(familyId)).canManage;
+});
+
+class _FamilyExportSection extends ConsumerWidget {
+  const _FamilyExportSection({required this.family});
+  final Family family;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final access = _canExportProvider(family.id);
+    return ref
+        .watch(access)
+        .when(
+          skipLoadingOnRefresh: false,
+          data: (canExport) => canExport
+              ? ExpansionTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: const Text('备份与导出'),
+                  children: [
+                    for (final child in family.children)
+                      ListTile(
+                        title: Text('导出${child.nickname}的数据'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => ChildExportScreen(
+                              childId: child.id,
+                              familyId: family.id,
+                              nickname: child.nickname,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (AppConfig.fromEnvironment().localBackend)
+                      const ListTile(
+                        title: Text('在电脑上备份本机试用'),
+                        subtitle: Text(
+                          '电脑以 -KeepData 启动服务时，请先同步手机记录，停止电脑上的服务，再完整复制项目中的 .learning-planet-trial 文件夹。'
+                          '其中含这台服务上所有家庭的数据、图片和登录签名凭据，请私下保管。临时模式的数据在服务重启后不会保留。',
+                        ),
+                      ),
+                    if (family.children.isEmpty)
+                      const ListTile(title: Text('添加孩子后即可导出其记录。')),
+                  ],
+                )
+              : const SizedBox.shrink(),
+          loading: () => const SizedBox.shrink(),
+          error: (_, _) => TextButton(
+            onPressed: () => ref.invalidate(access),
+            child: const Text('家庭权限读取失败，点此重试'),
+          ),
+        );
+  }
+}
 
 class FamilyManagementScreen extends ConsumerStatefulWidget {
   const FamilyManagementScreen({required this.familyId, super.key});
@@ -265,6 +333,7 @@ class _FamilyManagementScreenState
                             ),
                           ),
                         ),
+                        _FamilyExportSection(family: family),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -370,20 +439,6 @@ class _FamilyManagementScreenState
                                         ),
                                       ),
                                       icon: const Icon(Icons.edit_outlined),
-                                    ),
-                                    IconButton(
-                                      tooltip: '导出孩子数据',
-                                      onPressed: () =>
-                                          Navigator.of(context).push<void>(
-                                            MaterialPageRoute(
-                                              builder: (_) => ChildExportScreen(
-                                                childId: child.id,
-                                                familyId: family.id,
-                                                nickname: child.nickname,
-                                              ),
-                                            ),
-                                          ),
-                                      icon: const Icon(Icons.download_outlined),
                                     ),
                                     IconButton(
                                       tooltip: '删除',

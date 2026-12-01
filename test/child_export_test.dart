@@ -265,6 +265,10 @@ void main() {
         'README.txt',
         'manifest.json',
       });
+      final readme = contents('README.txt');
+      expect(readme, contains('已同步的服务端记录'));
+      expect(readme, contains('留存查阅，不能导入 App 恢复数据'));
+      expect(readme, isNot(contains('云端记录')));
       expect(
         contents('tasks.csv'),
         startsWith('"id","title","amount","tags"\r\n'),
@@ -404,6 +408,31 @@ void main() {
     await tester.tap(find.text('确认导出'));
     await tester.pump();
   }
+
+  testWidgets('backup discovery explains the child ZIP before confirmation', (
+    tester,
+  ) async {
+    final repository = FakeExport();
+    await mount(tester, repository, FakeExportOutput());
+    final description = tester
+        .widget<Text>(find.textContaining('请先同步离线记录'))
+        .data!;
+    for (final phrase in ['已同步', '图片索引', '原图', '不能导入']) {
+      expect(description, contains(phrase));
+    }
+    expect(repository.prepares, 0);
+    await tester.ensureVisible(find.text('生成并保存 ZIP'));
+    await tester.tap(find.text('生成并保存 ZIP'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('不能导入'),
+      ),
+      findsOneWidget,
+    );
+    expect(repository.prepares, 0);
+  });
 
   Future<void> finish(WidgetTester tester, FakeExport repository) async {
     // compute() is a real isolate; allow real time while it serializes the sample.

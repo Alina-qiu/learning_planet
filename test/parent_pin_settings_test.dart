@@ -1,19 +1,36 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/data/family_members_repository.dart';
 import 'package:learning_planet/features/auth_family/domain/auth_session.dart';
 import 'package:learning_planet/features/auth_family/domain/family.dart';
 import 'package:learning_planet/features/auth_family/presentation/family_management_screen.dart';
+import 'package:learning_planet/features/data_management/data/child_export_repository.dart';
+import 'package:learning_planet/features/data_management/presentation/child_export_screen.dart';
 import 'widget_test.dart' as fixture;
 
 class _Auth extends fixture.FakeAuthRepository {
   AuthSession? session = const AuthSession(userId: 'parent-1');
   @override
   AuthSession? get currentSession => session;
+}
+
+class _Members extends Fake implements FamilyMembersRepository {
+  _Members(this.canManage);
+  final bool canManage;
+
+  @override
+  Future<FamilyMembers> load(String family) async => FamilyMembers({
+    'family_id': family,
+    'viewer_id': 'parent-1',
+    'can_manage': canManage,
+    'members': [],
+    'invitations': [],
+  });
 }
 
 class _Family extends fixture.FakeFamilyRepository {
@@ -56,10 +73,12 @@ ParentPinVerification verified() => ParentPinVerification(
 Future<ProviderContainer> _showSettings(
   WidgetTester tester,
   _Family family,
-  _Auth auth,
-) async {
+  _Auth auth, {
+  List<Override> overrides = const [],
+}) async {
   final container = ProviderContainer(
     overrides: [
+      ...overrides,
       familyRepositoryProvider.overrideWithValue(family),
       authRepositoryProvider.overrideWithValue(auth),
       authorizationClockProvider.overrideWith(
@@ -95,6 +114,86 @@ Future<void> submitPin(WidgetTester tester) async {
 }
 
 void main() {
+  for (final admin in [true, false]) {
+    testWidgets(
+      'backup discovery uses the family role and named child (admin $admin)',
+      (tester) async {
+        final previewed = <ExportScope>[];
+        await _showSettings(
+          tester,
+          _Family(),
+          _Auth(),
+          overrides: [
+            familyMembersRepositoryProvider.overrideWithValue(_Members(admin)),
+            familiesProvider.overrideWith(
+              (ref) async => const [
+                Family(
+                  id: 'family-1',
+                  name: '星星家',
+                  timezone: 'Asia/Shanghai',
+                  children: [
+                    ChildProfile(
+                      id: 'child-1',
+                      familyId: 'family-1',
+                      nickname: '小星',
+                      grade: 3,
+                    ),
+                    ChildProfile(
+                      id: 'child-2',
+                      familyId: 'family-1',
+                      nickname: '小月',
+                      grade: 4,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            childExportPreviewProvider.overrideWith((ref, scope) async {
+              previewed.add(scope);
+              return {'counts': <String, dynamic>{}};
+            }),
+          ],
+        );
+        expect(find.byTooltip('导出孩子数据'), findsNothing);
+        final entry = find.text('备份与导出');
+        if (!admin) {
+          expect(entry, findsNothing);
+          expect(previewed, isEmpty);
+          return;
+        }
+        await tester.ensureVisible(entry);
+        await tester.tap(entry);
+        await tester.pumpAndSettle();
+        expect(find.text('导出小星的数据'), findsOneWidget);
+        final local = const bool.fromEnvironment('LOCAL_BACKEND');
+        for (final phrase in [
+          '-KeepData',
+          '.learning-planet-trial',
+          '临时模式',
+          '所有家庭',
+          '凭据',
+        ]) {
+          expect(
+            find.textContaining(phrase),
+            local ? findsOneWidget : findsNothing,
+          );
+        }
+        expect(previewed, isEmpty);
+        final target = find.text('导出小月的数据');
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        final screen = tester.widget<ChildExportScreen>(
+          find.byType(ChildExportScreen),
+        );
+        expect(
+          (screen.familyId, screen.childId, screen.nickname),
+          ('family-1', 'child-2', '小月'),
+        );
+        expect(previewed, [(familyId: 'family-1', childId: 'child-2')]);
+      },
+    );
+  }
   testWidgets('PIN update validates both entries and cancel makes no request', (
     tester,
   ) async {

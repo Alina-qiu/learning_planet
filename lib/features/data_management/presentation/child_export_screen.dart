@@ -127,7 +127,7 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                '文件含孩子信息、标准答案和操作记录。仅包含已同步数据及图片索引，不包含图片文件。保存的副本不能由应用远程删除。',
+                'ZIP 含孩子信息、标准答案和操作记录，供查阅，不能导入 App 恢复数据。请妥善保管，保存的副本不能由应用远程删除。',
               ),
               TextField(
                 onChanged: (value) => phrase = value,
@@ -255,7 +255,7 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
                 const Text(
-                  '仅家庭管理员可导出。请先同步离线记录。文件包括 CSV、原始 JSON 和图片索引，不含图片或 PDF 文件、签名链接和登录凭证。',
+                  '仅家庭管理员可导出。请先同步离线记录。ZIP 保存这个孩子已同步的记录，包含 CSV、原始 JSON 和图片索引，不含原图、PDF 文件、签名链接或登录凭证。ZIP 供查阅，不能导入 App 恢复数据。',
                 ),
                 const SizedBox(height: 12),
                 if (_status != null)
