@@ -448,10 +448,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                     pinyin,
                     authorized,
                     scope.family,
-                    questionReviewTime(
-                      page.items[rowIndex]['review_due_at'],
-                      location,
-                    ),
+                    questionReviewTime(page.items[rowIndex], location),
                   );
                 }
                 return Column(

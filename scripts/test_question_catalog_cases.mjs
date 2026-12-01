@@ -37,6 +37,44 @@ export async function questionCatalogCases({client,scalar,login,denied,check,oth
     const words=await page({...filters,kind:'pinyin',keyword:'存钱'});assert.deepEqual(words.items.map(r=>r.id),[pinyin]);
     assert.equal((await page({...filters,keyword:'存钱'})).items.length,0);
   });
+  await check('catalog due state follows confirmed answers and the family midnight for both questions and pinyin', async () => {
+    await client.query('begin');
+    try {
+      await client.query('reset role');
+      const {rows: boundaries} = await client.query(`select
+        ((now() at time zone timezone)::date + 1)::timestamp at time zone timezone as midnight
+        from public.families where id=$1`, [family]);
+      const midnight = boundaries[0].midnight;
+      const justBefore = new Date(midnight.getTime() - 1);
+      await client.query("update public.wrong_questions set mastery_status='practicing', review_due_at=$2 where id=$1", [privateQuestion, justBefore]);
+      await client.query("update public.wrong_questions set review_due_at=now()-interval '2 days' where id=$1", [pinyin]);
+      await login(owner, 'without-pin');
+      const due = {...filters, mastery:'review_due'};
+      const ids = async f => (await page(f)).items.map(row => row.id);
+      const item = (await page(due)).items;
+      assert.deepEqual(item.map(q => [q.id, q.mastery_status]), [[privateQuestion, 'review_due']]);
+      assert.deepEqual(await ids({...due, kind:'pinyin'}), [pinyin]);
+      assert.deepEqual(await ids({...due, archive:'archived'}), []);
+      assert.equal((await page({...filters, keyword:'100%'})).items[0].mastery_status, 'review_due');
+      assert.equal((await page({...filters, mastery:'practicing', keyword:'100%'})).items.length, 0);
+      assert.equal(await scalar('select mastery_status from public.wrong_questions where id=$1', [privateQuestion]), 'practicing');
+      await client.query('reset role');
+      await client.query("update public.wrong_questions set review_due_at=$2 where id=$1", [privateQuestion, midnight]);
+      await client.query("update public.wrong_questions set archived=true where id=$1", [pinyin]);
+      await login(owner, 'without-pin');
+      assert.deepEqual(await ids(due), []);
+      assert.deepEqual(await ids({...due, kind:'pinyin'}), []);
+      assert.deepEqual(await ids({...filters, mastery:'practicing', keyword:'100%'}), [privateQuestion]);
+      await client.query('reset role');
+      await client.query("update public.wrong_questions set mastery_status='mastered', review_due_at=now() where id=$1", [privateQuestion]);
+      await login(owner, 'without-pin');
+      assert.deepEqual(await ids(due), []);
+      assert.deepEqual(await ids({...filters, mastery:'mastered'}), [privateQuestion]);
+    } finally {
+      await client.query('rollback');
+      await login(owner, 'without-pin');
+    }
+  });
   await check('catalog cursor does not shift after a preceding row is inserted or removed',async()=>{
     const first=await page(),second=await page(filters,first.next_cursor);
     await client.query('reset role');await client.query('delete from public.wrong_questions where id=$1',[first.items[0].id]);

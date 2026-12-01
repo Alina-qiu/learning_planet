@@ -3,6 +3,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/core/offline/offline_media_store.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
@@ -726,21 +727,76 @@ void main() {
       },
     );
   }
-  for (final pendingOnly in [false, true]) {
+  testWidgets(
+    'a removed submission clears its title and preserves the family PIN',
+    (tester) async {
+      final h = SubmissionHarness()..parent = true;
+      addTearDown(h.close);
+      final container = ProviderContainer(
+        overrides: [
+          childQuestionSubmissionsProvider.overrideWithValue(h.service),
+        ],
+      );
+      addTearDown(container.dispose);
+      final until = DateTime.now().add(const Duration(minutes: 5));
+      container.read(parentAuthorizedUntilProvider.notifier).state = until;
+      container.read(parentFamilyIdProvider.notifier).state = 'family';
+      container.read(parentModeProvider.notifier).state = true;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: ChildQuestionSubmissionsScreen(
+              childId: 'child',
+              familyId: 'family',
+            ),
+          ),
+        ),
+      );
+      Future<void> settle() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await settle();
+      h.remote.loading = () async => throw const PostgrestException(
+        code: '42501',
+        message: 'Submission access required',
+      );
+      await tester.tap(find.text('2+2=?'));
+      await settle();
+      expect(find.text('2+2=?'), findsNothing);
+      expect(container.read(parentAuthorizedUntilProvider), until);
+      h.remote.page['items'] = [];
+      await tester.tap(find.text('重新读取提交记录'));
+      await settle();
+      expect(h.remote.listModes, [false, false]);
+      expect(find.textContaining('暂无已提交记录'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  for (final (pendingOnly, serverExpired) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
     testWidgets(
-      'parent approves once after a lost response with pendingOnly=$pendingOnly and PIN loss hides data',
+      'parent confirmation after a lost reply, pendingOnly=$pendingOnly, serverExpired=$serverExpired',
       (tester) async {
         final h = SubmissionHarness()..parent = true;
         addTearDown(h.close);
         final container = ProviderContainer(
           overrides: [
             childQuestionSubmissionsProvider.overrideWithValue(h.service),
-            activeParentFamilyProvider.overrideWith(
-              (ref) => ref.watch(parentFamilyIdProvider),
-            ),
           ],
         );
         container.read(parentFamilyIdProvider.notifier).state = 'family';
+        final until = DateTime.now().add(const Duration(minutes: 5));
+        container.read(parentAuthorizedUntilProvider.notifier).state = until;
+        container.read(parentModeProvider.notifier).state = true;
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
@@ -808,6 +864,43 @@ void main() {
         expect(h.remote.requests, hasLength(2));
         expect(h.remote.requests[0].id, h.remote.requests[1].id);
         expect(h.remote.requests[0].config, h.remote.requests[1].config);
+        final renewedUntil = until.add(const Duration(minutes: 1));
+        h.remote.saving = () async {
+          if (!serverExpired) {
+            container.read(parentAuthorizedUntilProvider.notifier).state =
+                renewedUntil;
+          }
+          throw PostgrestException(
+            code: '42501',
+            message: pendingOnly
+                ? 'Parent authorization expired'
+                : 'Parent authorization required or expired',
+          );
+        };
+        await tester.tap(find.text('重试原确认请求'));
+        await settle();
+        if (serverExpired) {
+          expect(container.read(parentAuthorizedUntilProvider), isNull);
+          expect(find.text('2+2=?'), findsNothing);
+          expect(find.text('重试原确认请求'), findsNothing);
+          expect(h.remote.requests, hasLength(3));
+          expect(
+            pendingOnly
+                ? find.textContaining('重新验证 PIN')
+                : find.text('家长验证 PIN 后确认'),
+            findsOneWidget,
+          );
+          // A later PIN grant must not bring the old selection or retry back.
+          container.read(parentAuthorizedUntilProvider.notifier).state =
+              renewedUntil;
+          await tester.pumpAndSettle();
+          expect(find.text('2+2=?'), findsNothing);
+          expect(find.text('重试原确认请求'), findsNothing);
+          await tester.pumpWidget(const SizedBox());
+          container.dispose();
+          return;
+        }
+        expect(container.read(parentAuthorizedUntilProvider), renewedUntil);
         h.remote.saving = null;
         if (pendingOnly) h.remote.page['items'] = <Map<String, dynamic>>[];
         await tester.tap(find.text('重试原确认请求'));

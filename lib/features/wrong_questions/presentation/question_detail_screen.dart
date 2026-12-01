@@ -29,7 +29,7 @@ class QuestionDetailScreen extends ConsumerWidget {
           '错误次数：${question['wrong_count']} · 复习次数：${question['review_attempts']}',
         ),
         Text(
-          '掌握状态：${questionMasteryLabel(question['mastery_status'])} · 下次复习：${questionReviewTime(question['review_due_at'], ref.watch(reviewLocationProvider(familyId)))}',
+          '掌握状态：${questionMasteryLabel(question['mastery_status'])} · 下次复习：${questionReviewTime(question, ref.watch(reviewLocationProvider(familyId)))}',
         ),
         Text(
           '错误原因标签：${questionErrorReasons(question).isEmpty ? '未设置' : questionErrorReasons(question).map((key) => errorReasonLabels[key]).join('、')}',

@@ -90,6 +90,25 @@ class _ReviewSessionScreenState extends ConsumerState<ReviewSessionScreen> {
     }
   }
 
+  Future<void> _abandon() => _run(() async {
+    final review = widget;
+    final scope = _currentScope;
+    final tasks = ref.read(taskRepositoryProvider);
+    bool stillSelected() =>
+        mounted &&
+        _actionScope == scope &&
+        _currentScope == scope &&
+        widget.familyId == review.familyId &&
+        identical(ref.read(taskRepositoryProvider), tasks) &&
+        ModalRoute.isCurrentOf(context) != false;
+
+    if (!await confirmTaskAbandon(context, review: true) || !stillSelected()) {
+      return;
+    }
+    await tasks.loadTasks(review.childId);
+    if (stillSelected()) await tasks.abandon(review.taskId);
+  });
+
   @override
   Widget build(BuildContext context) {
     ref.watch(authAccountIdProvider);
@@ -265,20 +284,7 @@ class _ReviewSessionScreenState extends ConsumerState<ReviewSessionScreen> {
                   TextButton.icon(
                     icon: const Icon(Icons.stop_circle_outlined),
                     label: const Text('放弃这次复习'),
-                    onPressed: _busy || unavailable
-                        ? null
-                        : () => _run(() async {
-                            if (!await confirmTaskAbandon(
-                                  context,
-                                  review: true,
-                                ) ||
-                                !mounted) {
-                              return;
-                            }
-                            final tasks = ref.read(taskRepositoryProvider);
-                            await tasks.loadTasks(widget.childId);
-                            await tasks.abandon(widget.taskId);
-                          }),
+                    onPressed: _busy || unavailable ? null : _abandon,
                   ),
                 for (final item in items)
                   Card(
@@ -298,7 +304,12 @@ class _ReviewSessionScreenState extends ConsumerState<ReviewSessionScreen> {
                           if (item['knowledge_point'] != null)
                             Text('知识点：${item['knowledge_point']}'),
                           if (usesReviewMilestones(task))
-                            Text(reviewItemReward(item)),
+                            Text(
+                              reviewItemReward(
+                                item,
+                                endedWithoutCompletion: abandoned || skipped,
+                              ),
+                            ),
                           if (item['conflict_answer'] != null) ...[
                             Text('发生冲突的本机答案：${item['conflict_answer']}（尚未采用）'),
                             Text(

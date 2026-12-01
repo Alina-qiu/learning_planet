@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:uuid/uuid.dart';
 import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
@@ -49,8 +50,37 @@ class _ChildQuestionSubmissionsScreenState
     _selected = null;
     _approval = null;
     _request = null;
+    _error = null;
     _access = null;
     _busy = false;
+  }
+
+  Future<T> _withAccess<T>(int epoch, Future<T> Function() action) async {
+    final until = ref.read(parentAuthorizedUntilProvider);
+    try {
+      return await action();
+    } on PostgrestException catch (error) {
+      if (error.code != '42501' || !mounted || epoch != _epoch || !_current) {
+        rethrow;
+      }
+      final parent = _access!.parent;
+      if (parent && ref.read(parentAuthorizedUntilProvider) != until) rethrow;
+      final expired =
+          parent &&
+          ref.read(parentFamilyIdProvider) == widget.familyId &&
+          const {
+            'Parent authorization required or expired',
+            'Parent authorization expired',
+          }.contains(error.message);
+      setState(() {
+        _reset();
+        if (!expired) _error = '当前无法访问这份提交，请重新读取可见记录。';
+      });
+      if (expired) {
+        ref.read(parentAuthorizedUntilProvider.notifier).state = null;
+      }
+      rethrow;
+    }
   }
 
   Future<void> _load({bool more = false}) async {
@@ -78,11 +108,14 @@ class _ChildQuestionSubmissionsScreenState
       final access = more ? _access! : service.capture(_scope);
       _service = service;
       _access = access;
-      final page = await service.list(
-        _scope,
-        access,
-        cursor: more ? _cursor : null,
-        pendingOnly: widget.pendingOnly,
+      final page = await _withAccess(
+        epoch,
+        () => service.list(
+          _scope,
+          access,
+          cursor: more ? _cursor : null,
+          pendingOnly: widget.pendingOnly,
+        ),
       );
       if (!mounted || epoch != _epoch) return;
       setState(() {
@@ -111,7 +144,10 @@ class _ChildQuestionSubmissionsScreenState
       _error = null;
     });
     try {
-      final row = await _service!.read(_scope, _access!, id);
+      final row = await _withAccess(
+        epoch,
+        () => _service!.read(_scope, _access!, id),
+      );
       if (mounted && epoch == _epoch) setState(() => _selected = row);
     } catch (error) {
       if (mounted && epoch == _epoch) setState(() => _error = '读取失败：$error');
@@ -141,6 +177,8 @@ class _ChildQuestionSubmissionsScreenState
                 ref.watch(activeParentFamilyProvider);
                 ref.watch(parentAuthorizationRevisionProvider);
                 return !ref.watch(signingOutProvider) &&
+                        mounted &&
+                        epoch == _epoch &&
                         service.isCurrent(_scope, access)
                     ? ReviewQuestionEditor(
                         pinyin: false,
@@ -171,12 +209,15 @@ class _ChildQuestionSubmissionsScreenState
         _approval = result;
         _request = const Uuid().v4();
       }
-      final confirmed = await service.approve(
-        _scope,
-        access,
-        row['draft_id'] as String,
-        _request!,
-        _approval!,
+      final confirmed = await _withAccess(
+        epoch,
+        () => service.approve(
+          _scope,
+          access,
+          row['draft_id'] as String,
+          _request!,
+          _approval!,
+        ),
       );
       if (!mounted || epoch != _epoch) return;
       ref.invalidate(reviewQuestionsProvider(widget.childId));
@@ -221,6 +262,9 @@ class _ChildQuestionSubmissionsScreenState
     ref.watch(childQuestionSubmissionsProvider);
     ref.listen(parentAuthorizationRevisionProvider, (_, _) {
       setState(_reset);
+    });
+    ref.listen(activeParentFamilyProvider, (previous, next) {
+      if (previous == widget.familyId && next != previous) setState(_reset);
     });
     if (widget.pendingOnly && (!parent || ref.watch(signingOutProvider))) {
       return Scaffold(

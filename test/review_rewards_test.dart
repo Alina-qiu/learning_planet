@@ -158,6 +158,22 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final status in ['abandoned', 'skipped', 'expired']) {
+    testWidgets('a review marked $status cannot promise a future payout', (
+      tester,
+    ) async {
+      final server = MilestoneReview()
+        ..status = status
+        ..submitted = 'yin2 hang2'
+        ..result = true;
+      await mount(tester, server);
+      expect(find.textContaining('完成本任务后结算'), findsNothing);
+      expect(find.text('7天复测 · 本次复习已结束，本题未发阶段奖励'), findsOneWidget);
+      expect(find.text('回答正确 ✓'), findsOneWidget);
+      expect(find.text('完成复习并结算'), findsNothing);
+    });
+  }
+
   testWidgets(
     'correct milestone shows eligibility before completion and uses server settled totals',
     (tester) async {

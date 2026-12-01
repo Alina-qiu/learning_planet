@@ -5,11 +5,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:learning_planet/features/growth/data/feedback_preferences.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
+import 'package:learning_planet/features/tasks/domain/task_item.dart';
 import 'package:learning_planet/features/tasks/domain/task_sync_state.dart';
 import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
 import 'package:learning_planet/features/wrong_questions/presentation/review_session_screen.dart';
 import 'review_module_test.dart' show FakeReviewRepository;
+import 'support/task_workload.dart' show WorkloadTasks;
 import 'task_feedback_test.dart' show MemoryFeedbackPreferences;
+
+class _AbandonTasks extends WorkloadTasks {
+  _AbandonTasks() : super([]);
+  Completer<void>? load;
+  final abandoned = <String>[];
+
+  @override
+  Future<List<TaskItem>> loadTasks(String childId) async {
+    await load?.future;
+    return super.loadTasks(childId);
+  }
+
+  @override
+  Future<void> abandon(String taskId) async => abandoned.add(taskId);
+}
 
 class DeferredReview extends FakeReviewRepository {
   Completer<void>? wait;
@@ -34,6 +51,60 @@ class DeferredReview extends FakeReviewRepository {
 }
 
 void main() {
+  for (final switchDuringLoad in [false, true]) {
+    testWidgets('an old abandon confirmation cannot affect a new review '
+        '(during load: $switchDuringLoad)', (tester) async {
+      final activeTask = ValueNotifier('first');
+      final tasks = _AbandonTasks();
+      addTearDown(activeTask.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            taskRepositoryProvider.overrideWithValue(tasks),
+            reviewRepositoryProvider.overrideWithValue(
+              FakeReviewRepository()..status = 'in_progress',
+            ),
+            feedbackPreferencesStoreProvider.overrideWithValue(
+              MemoryFeedbackPreferences(),
+            ),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder<String>(
+              valueListenable: activeTask,
+              builder: (_, id, _) =>
+                  ReviewSessionScreen(taskId: id, childId: 'child'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('放弃这次复习'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      if (switchDuringLoad) {
+        tasks.load = Completer<void>();
+        await tester.tap(find.text('确认放弃'));
+        await tester.pump();
+      }
+      activeTask.value = 'next';
+      await tester.pump();
+      if (switchDuringLoad) {
+        tasks.load!.complete();
+      } else {
+        await tester.tap(find.text('确认放弃'));
+      }
+      await tester.pumpAndSettle();
+      expect(tasks.abandoned, isEmpty);
+      await tester.tap(find.text('放弃这次复习'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('确认放弃'));
+      await tester.pumpAndSettle();
+      expect(tasks.abandoned, ['next']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('background sync preserves the focused answer and confidence', (
     tester,
   ) async {

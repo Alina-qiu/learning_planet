@@ -693,6 +693,11 @@ void main() {
             items: [
               {...row(0), 'review_due_at': '2026-12-01T16:00:00Z'},
               {...row(1), 'mastery_status': 'mastered'},
+              {
+                ...row(2),
+                'archived': true,
+                'review_due_at': '2026-12-01T16:00:00Z',
+              },
             ],
             syncedAt: DateTime.utc(2026),
           ),
@@ -715,6 +720,18 @@ void main() {
       expect(find.textContaining('家庭时区待确认'), findsOneWidget);
       expect(find.textContaining('暂无安排'), findsOneWidget);
       expect(find.textContaining('2026-12-01'), findsNothing);
+      final archived = find.widgetWithText(ListTile, '题目 2（已归档）');
+      await tester.scrollUntilVisible(
+        archived,
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.textContaining('已归档，暂停复习'), findsOneWidget);
+      await tester.ensureVisible(archived);
+      await tester.tap(archived);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已归档，暂停复习'), findsOneWidget);
+      expect(find.textContaining('家庭时区待确认'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

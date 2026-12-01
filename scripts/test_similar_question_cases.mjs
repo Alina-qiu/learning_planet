@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import {daytimeReviewZone} from './fixtures/review_generation.mjs';
 
 export async function similarQuestionCases({client,scalar,login,denied,check,otherUid}) {
   const user=randomUUID(),session='similar-parent';
@@ -8,7 +9,7 @@ export async function similarQuestionCases({client,scalar,login,denied,check,oth
   const admin=async()=>{await client.query('reset role');await client.query(`select set_config('request.jwt.claims','{"role":"service_role"}',false)`);};
   const service=async()=>{await admin();await client.query('set role service_role');};
   await admin();await client.query('insert into auth.users values($1,$2)',[user,'similar@example.test']);
-  await auth();await scalar("select public.onboard_family('Similar family','Asia/Shanghai','Child',3::smallint)");
+  await auth();await scalar("select public.onboard_family('Similar family',$1,'Child',3::smallint)",[await daytimeReviewZone(scalar)]);
   const family=await scalar('select id from public.families where owner_user_id=$1',[user]);
   const child=await scalar('select id from public.children where family_id=$1',[family]);
   await scalar("select public.set_parent_pin($1,'1234')",[family]);await scalar("select public.verify_parent_pin($1,'1234')",[family]);
@@ -98,6 +99,60 @@ export async function similarQuestionCases({client,scalar,login,denied,check,oth
     const worksheet=randomUUID();await auth();
     await scalar('select public.request_worksheet($1,$2,$3,$4)',[child,[saved.question_id],{title:'练习',include_answers:true,include_explanations:true},worksheet]);
     await admin();assert.match(await scalar('select prompt from public.worksheet_items where worksheet_id=$1',[worksheet]),/^【AI生成·家长已审核】/);
+  });
+  await check('a reviewed AI question preserves the daily review version across reads and replays, and still invalidates a real edit', async () => {
+    await client.query('begin');
+    try {
+      await auth();
+      const ai = saved.question_id;
+      const others = (await client.query('select id from public.wrong_questions where child_id=$1 and not archived and id not in ($2,$3)',
+        [child, source, ai])).rows.map(row => row.id);
+      await scalar('select public.archive_review_questions($1,$2,true)', [child, others]);
+      const snapshot = () => scalar('select public.task_sync_snapshot($1)', [child]);
+      const cached = await snapshot();
+      const task = cached.tasks.find(t => t.source_type === 'automatic_wrong_review');
+      const read = () => scalar('select public.load_review_task($1)', [task.id]);
+      const apply = command => scalar('select public.apply_task_command($1)', [command]);
+      const command = async (kind, version, previous, fields = {}) => ({
+        command_id: randomUUID(), task_id: task.id, lease_id: cached.lease_id,
+        kind, expected_version: version, predecessor_id: previous?.command_id ?? null,
+        occurred_at: await scalar('select clock_timestamp()::text'), ...fields,
+      });
+      const unchanged = await read();
+      assert.equal(unchanged.items.length, 2);
+      assert.equal(unchanged.items.find(q => q.wrong_question_id === source).prompt, '8+7=?');
+      assert.equal(unchanged.items.find(q => q.wrong_question_id === ai).prompt, '【AI生成·家长已审核】10+5=?');
+      assert.equal(unchanged.task.sync_version, task.sync_version, 'opening an unchanged review advanced its version');
+      assert.deepEqual(await read(), unchanged);
+      const oldStart = await command('review_start', task.sync_version);
+      await scalar('select public.save_review_question($1,$2,$3)', [child, {...config,kind:'question',prompt:'10+6=?',answers:['16']}, ai]);
+      const conflict = await apply(oldStart);
+      assert.equal(conflict.outcome, 'conflict');
+      assert.equal(conflict.task.sync_version, task.sync_version + 1);
+      const updated = await read();
+      assert.equal(updated.task.sync_version, conflict.task.sync_version);
+      assert.equal(updated.items.find(q => q.wrong_question_id === ai).prompt, '【AI生成·家长已审核】10+6=?');
+      assert.ok(updated.items.every(q => q.accepted_answers === null));
+      let previous = await command('review_start', updated.task.sync_version);
+      const started = await apply(previous);
+      assert.equal(started.outcome, 'applied', started.reason);
+      assert.equal((await apply(previous)).task.sync_version, started.task.sync_version);
+      for (const q of updated.items) {
+        previous = await command('review_answer', null, previous, {question_id:q.wrong_question_id,
+          question_version:q.question_version, answer:q.wrong_question_id === ai ? '16' : '15'});
+        const graded = await apply(previous);
+        assert.equal(graded.outcome, 'applied', graded.reason);
+        assert.equal(graded.review.items.find(i => i.wrong_question_id === q.wrong_question_id).result, true);
+      }
+      const replay = await apply(previous);
+      assert.equal(replay.task.status, 'completed');
+      assert.equal(replay.wallet.coin_balance, 30);
+      assert.equal(replay.review.items.filter(q => q.reward_status === 'awarded').length, 2);
+      assert.equal(await scalar('select count(*)::int from public.ledger_entries where source_id=$1', [task.id]), 2);
+    } finally {
+      await client.query('rollback');
+      await auth();
+    }
   });
   await check('failed arithmetic output can be edited and rechecked; open questions remain explicit manual reviews',async()=>{
     const c=await claim();await finish(c,output({answers:['999']}));assert.equal((await resolve(c)).result.structured_output.answer_check.status,'failed');

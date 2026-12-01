@@ -40,7 +40,12 @@ final reviewLocationProvider = Provider.autoDispose
 
 final _reviewTimeFormat = DateFormat('yyyy-MM-dd HH:mm');
 
-String questionReviewTime(Object? value, tz.Location? location) {
+String questionReviewTime(
+  Map<String, dynamic> question,
+  tz.Location? location,
+) {
+  if (question['archived'] == true) return '已归档，暂停复习';
+  final value = question['review_due_at'];
   if (value == null) return '暂无安排';
   final instant = value is String ? DateTime.tryParse(value) : null;
   if (instant == null || !instant.isUtc) return '复习时间待确认';

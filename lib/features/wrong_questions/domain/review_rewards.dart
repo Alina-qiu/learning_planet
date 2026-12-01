@@ -8,7 +8,10 @@ String reviewRewardRules(Map<String, dynamic> task) =>
     ? '订正正确：15金币 / 15XP；7天复测正确：25金币 / 20XP；30天掌握：40金币 / 30XP。1、3天练习和答错不另发阶段奖励。同一题目未修改时，每个阶段只奖励一次，${task['review_auto_complete'] == true ? '全部作答后自动完成并结算' : '全部作答并完成后统一结算'}。'
     : '金币每答对一题5个；XP每作答一题3点，答对另加2点。需全部提交后统一结算，重复提交不重复发奖。';
 
-String reviewItemReward(Map<String, dynamic> item) {
+String reviewItemReward(
+  Map<String, dynamic> item, {
+  bool endedWithoutCompletion = false,
+}) {
   final stage = switch (item['review_step_snapshot']) {
     0 => '订正',
     1 => '1天练习',
@@ -18,6 +21,10 @@ String reviewItemReward(Map<String, dynamic> item) {
     _ => '阶段待确认',
   };
   final status = item['reward_status'];
+  if (endedWithoutCompletion &&
+      (item['result'] == null || status == 'eligible')) {
+    return '$stage · 本次复习已结束，本题未发阶段奖励';
+  }
   if (item['pending_answer'] != null && item['result'] == null) {
     return '$stage · 作答与阶段奖励待服务端确认';
   }
