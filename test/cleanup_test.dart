@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:ui' show SemanticsAction, Tristate;
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +12,8 @@ import 'package:learning_planet/features/wrong_questions/presentation/cleanup_sc
 
 class FakeCleanup implements CleanupRepository {
   int requests = 0;
+  int jobReads = 0;
+  Completer<void>? pendingRetry;
   String? retried, confirmation;
   String status = 'failed';
   @override
@@ -38,19 +43,23 @@ class FakeCleanup implements CleanupRepository {
   @override
   Future<void> retry(String jobId) async {
     retried = jobId;
+    await pendingRetry?.future;
     status = 'completed';
   }
 
   @override
-  Future<List<Map<String, dynamic>>> jobs(String child) async => [
-    {
-      'id': 'same-persisted-job',
-      'scope': 'questions',
-      'status': status,
-      'attempts': 1,
-      'created_at': '2026-09-17',
-    },
-  ];
+  Future<List<Map<String, dynamic>>> jobs(String child) async {
+    jobReads++;
+    return [
+      {
+        'id': 'same-persisted-job',
+        'scope': 'questions',
+        'status': status,
+        'attempts': 1,
+        'created_at': '2026-09-17',
+      },
+    ];
+  }
 }
 
 void main() {
@@ -127,6 +136,47 @@ void main() {
       expect(repo.requests, 0);
       expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
     },
+  );
+  testWidgets(
+    'iOS accessibility refresh reads the latest cleanup status and is disabled during retry',
+    (tester) async {
+      final repo = FakeCleanup();
+      await mount(tester, repo);
+      final refresh = find.semantics.byLabel('刷新清理记录');
+      expect(refresh, findsOne);
+      final ready = refresh.evaluate().single.getSemanticsData();
+      expect(ready.flagsCollection.isButton, isTrue);
+      expect(ready.flagsCollection.isEnabled, Tristate.isTrue);
+      expect(ready.hasAction(SemanticsAction.tap), isTrue);
+
+      final previousReads = repo.jobReads;
+      repo.status = 'running';
+      tester.semantics.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(repo.jobReads, previousReads + 1);
+      expect(find.text('questions · running'), findsOneWidget);
+      expect(repo.requests, 0);
+      expect(repo.retried, isNull);
+
+      final retry = repo.pendingRetry = Completer<void>();
+      await tester.tap(find.text('重试 / 查询'));
+      await tester.pump();
+      final busy = refresh.evaluate().single.getSemanticsData();
+      expect(busy.flagsCollection.isButton, isTrue);
+      expect(busy.flagsCollection.isEnabled, Tristate.isFalse);
+      expect(busy.hasAction(SemanticsAction.tap), isFalse);
+
+      retry.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('questions · completed'), findsOneWidget);
+      expect(
+        refresh.evaluate().single.getSemanticsData().hasAction(
+          SemanticsAction.tap,
+        ),
+        isTrue,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
   test(
     'privacy purge clears review caches only for the current account',

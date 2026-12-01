@@ -126,7 +126,7 @@ class _CleanupScreenState extends ConsumerState<CleanupScreen> {
             onPressed: _busy
                 ? null
                 : () => ref.invalidate(cleanupJobsProvider(widget.childId)),
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh, semanticLabel: '刷新清理记录'),
           ),
         ],
       ),
