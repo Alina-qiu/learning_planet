@@ -11,6 +11,7 @@ import '../data/question_media_repository.dart';
 import '../data/question_catalog.dart';
 import 'question_ocr_screen.dart';
 import 'question_detail_screen.dart';
+import 'question_presentation.dart';
 import 'review_question_editor.dart';
 import 'review_session_screen.dart';
 import 'review_reminder_dialog.dart';
@@ -66,6 +67,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   bool _busy = false;
   bool _catalogPainted = false;
   ModalRoute<dynamic>? _overviewRoute;
+  MaterialPageRoute<void>? _detailRoute;
   Timer? _searchDebounce;
   @override
   void didUpdateWidget(ReviewHubScreen oldWidget) {
@@ -77,7 +79,8 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
       _keyword = '';
       _subject = _mastery = _archive = 'all';
       _selected.clear();
-      _dismissOverviewAfterFrame(_overviewRoute);
+      _dismissAfterFrame(_overviewRoute);
+      _dismissAfterFrame(_detailRoute);
     }
   }
 
@@ -265,7 +268,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
     if (mounted) _refresh();
   }
 
-  void _dismissOverviewAfterFrame(ModalRoute<dynamic>? route) {
+  void _dismissAfterFrame(ModalRoute<dynamic>? route) {
     if (route == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (route.isActive) route.navigator?.removeRoute(route);
@@ -289,7 +292,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
             if (!mounted ||
                 widget.childId != child ||
                 widget.familyId != family) {
-              _dismissOverviewAfterFrame(route);
+              _dismissAfterFrame(route);
               return const SizedBox.shrink();
             }
             if (frame.connectionState != ConnectionState.done) {
@@ -368,6 +371,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
           },
           data: (page) {
             _afterCatalogFrame(scope);
+            final location = tabRef.watch(reviewLocationProvider(scope.family));
             final header = <Widget>[
               if (!pinyin)
                 OutlinedButton.icon(
@@ -443,6 +447,11 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                     page.items[rowIndex],
                     pinyin,
                     authorized,
+                    scope.family,
+                    questionReviewTime(
+                      page.items[rowIndex]['review_due_at'],
+                      location,
+                    ),
                   );
                 }
                 return Column(
@@ -469,10 +478,24 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
         );
   }
 
+  Future<void> _openDetail(Map<String, dynamic> row, String familyId) async {
+    if (_detailRoute != null) return;
+    final route = _detailRoute = MaterialPageRoute<void>(
+      builder: (_) => QuestionDetailScreen(question: row, familyId: familyId),
+    );
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      _detailRoute = null;
+    }
+  }
+
   Widget _questionCard(
     Map<String, dynamic> row,
     bool pinyin,
     bool authorized,
+    String familyId,
+    String reviewTime,
   ) => Card(
     child: Column(
       children: [
@@ -482,17 +505,11 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
           ),
           subtitle: Text(
             '${pinyin ? '${row['pronunciation_context']}\n' : ''}'
-            '${const {'unmastered': '未掌握', 'practicing': '练习中', 'review_due': '待复习', 'mastered': '已掌握'}[row['mastery_status']] ?? row['mastery_status']}'
+            '${questionSubjectLabel(row['subject'])} · ${questionMasteryLabel(row['mastery_status'])}'
             ' · 错误${row['wrong_count']}次 · 复习${row['review_attempts']}次\n'
-            '下次复习时点：${row['review_due_at'] ?? '无（已掌握/待配置）'}',
+            '下次复习：$reviewTime',
           ),
-          onTap: _busy
-              ? null
-              : () => Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => QuestionDetailScreen(question: row),
-                  ),
-                ),
+          onTap: _busy ? null : () => _openDetail(row, familyId),
         ),
         if (authorized)
           Wrap(
@@ -708,24 +725,16 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                         const SizedBox(width: 16),
                         DropdownButton<String>(
                           value: _mastery,
-                          items: const [
-                            DropdownMenuItem(value: 'all', child: Text('全部状态')),
-                            DropdownMenuItem(
-                              value: 'unmastered',
-                              child: Text('未掌握'),
+                          items: [
+                            const DropdownMenuItem(
+                              value: 'all',
+                              child: Text('全部状态'),
                             ),
-                            DropdownMenuItem(
-                              value: 'practicing',
-                              child: Text('练习中'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'review_due',
-                              child: Text('待复习'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'mastered',
-                              child: Text('已掌握'),
-                            ),
+                            for (final entry in questionMasteryLabels.entries)
+                              DropdownMenuItem(
+                                value: entry.key,
+                                child: Text(entry.value),
+                              ),
                           ],
                           onChanged: (v) => setState(() {
                             _mastery = v!;

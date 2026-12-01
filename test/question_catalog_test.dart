@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/core/offline/family_access_state.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/domain/family.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
 import 'package:learning_planet/features/wrong_questions/data/question_catalog.dart';
@@ -598,6 +599,126 @@ void main() {
     await last;
   });
 
+  testWidgets(
+    'cached question dates follow their family across midnight and after switching families',
+    (tester) async {
+      final selected = ValueNotifier('shanghai');
+      addTearDown(selected.dispose);
+      final directory = Completer<List<Family>>();
+      final catalog = ScriptedCatalog(
+        (scope, _) async => QuestionCatalogPage(
+          items: [
+            {
+              ...row(0, child: scope.child, kind: scope.kind),
+              'review_due_at': scope.kind == 'pinyin'
+                  ? '2026-07-02T06:30:00Z'
+                  : '2026-12-01T16:00:00+00:00',
+              'final_text': scope.kind == 'pinyin' ? '银行' : '题目 ${scope.child}',
+              'subject': scope.kind == 'pinyin' ? 'chinese' : 'math',
+              'pronunciation_context': '我去银行。',
+              'mastery_status': 'review_due',
+            },
+          ],
+          syncedAt: DateTime.utc(2026),
+          offline: true,
+        ),
+      );
+      await mountCatalog(
+        tester,
+        catalog,
+        authorized: false,
+        families: () => directory.future,
+        home: ValueListenableBuilder<String>(
+          valueListenable: selected,
+          builder: (_, family, _) =>
+              ReviewHubScreen(childId: 'kid-$family', familyId: family),
+        ),
+      );
+      Future<void> open(String title) async {
+        final tile = find.widgetWithText(ListTile, title);
+        await tester.scrollUntilVisible(
+          tile,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(tile);
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        expect(find.text('错题详情'), findsOneWidget);
+      }
+
+      await open('题目 kid-shanghai');
+      expect(find.textContaining('家庭时区待确认'), findsOneWidget);
+      directory.complete([
+        for (final entry in {
+          'pacific': 'America/Los_Angeles',
+          'shanghai': 'Asia/Shanghai',
+        }.entries)
+          Family(
+            id: entry.key,
+            name: entry.key,
+            timezone: entry.value,
+            children: const [],
+          ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2026-12-02 00:00'), findsOneWidget);
+      expect(find.textContaining('学科：数学'), findsOneWidget);
+      expect(find.textContaining('掌握状态：待复习'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2026-12-02 00:00'), findsOneWidget);
+      await open('题目 kid-shanghai');
+      selected.value = 'pacific';
+      await tester.pumpAndSettle();
+      expect(find.text('错题详情'), findsNothing);
+      await open('题目 kid-pacific');
+      expect(find.textContaining('2026-12-01 08:00'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('拼音词库'));
+      await tester.pumpAndSettle();
+      await open('银行');
+      expect(find.textContaining('2026-07-01 23:30'), findsOneWidget);
+      expect(find.textContaining('学科：语文'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'unknown family timezone and unscheduled cached questions never borrow a device date',
+    (tester) async {
+      await mountCatalog(
+        tester,
+        ScriptedCatalog(
+          (scope, _) async => QuestionCatalogPage(
+            items: [
+              {...row(0), 'review_due_at': '2026-12-01T16:00:00Z'},
+              {...row(1), 'mastery_status': 'mastered'},
+            ],
+            syncedAt: DateTime.utc(2026),
+          ),
+        ),
+        authorized: false,
+        families: () async => [
+          const Family(
+            id: 'family',
+            name: '家庭',
+            timezone: 'Missing/Location',
+            children: [],
+          ),
+        ],
+      );
+      await tester.scrollUntilVisible(
+        find.text('题目 1'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.textContaining('家庭时区待确认'), findsOneWidget);
+      expect(find.textContaining('暂无安排'), findsOneWidget);
+      expect(find.textContaining('2026-12-01'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final scale in [1.0, 2.0]) {
     testWidgets(
       'a late overview leaves the first question tappable at the same point at scale $scale',
@@ -943,6 +1064,8 @@ Future<void> mountCatalog(
   double scale = 1,
   bool authorized = true,
   Future<Map<String, dynamic>> Function(String)? overview,
+  Future<List<Family>> Function()? families,
+  Widget? home,
   bool settle = true,
   ValueNotifier<String>? currentChild,
 }) async {
@@ -950,6 +1073,7 @@ Future<void> mountCatalog(
     ProviderScope(
       overrides: [
         questionCatalogRepositoryProvider.overrideWithValue(repository),
+        if (families != null) familiesProvider.overrideWith((_) => families()),
         reviewRepositoryProvider.overrideWithValue(FakeReviewRepository()),
         taskRepositoryProvider.overrideWithValue(
           const UnconfiguredTaskRepository(),
@@ -968,13 +1092,15 @@ Future<void> mountCatalog(
           ).copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
-        home: currentChild == null
-            ? const ReviewHubScreen(childId: 'child', familyId: 'family')
-            : ValueListenableBuilder<String>(
-                valueListenable: currentChild,
-                builder: (_, child, _) =>
-                    ReviewHubScreen(childId: child, familyId: 'family'),
-              ),
+        home:
+            home ??
+            (currentChild == null
+                ? const ReviewHubScreen(childId: 'child', familyId: 'family')
+                : ValueListenableBuilder<String>(
+                    valueListenable: currentChild,
+                    builder: (_, child, _) =>
+                        ReviewHubScreen(childId: child, familyId: 'family'),
+                  )),
       ),
     ),
   );

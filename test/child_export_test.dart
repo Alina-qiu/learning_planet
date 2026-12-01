@@ -49,6 +49,7 @@ final sampleRows = <Map<String, dynamic>>[
 class FakeExport implements ChildExportRepository {
   int previews = 0, prepares = 0, pages = 0, validations = 0;
   bool corrupt = false, revoked = false;
+  String validatedFamily = 'family';
   final closed = <String>[];
   Completer<void>? gate;
   @override
@@ -74,7 +75,7 @@ class FakeExport implements ChildExportRepository {
   Future<Map<String, dynamic>> manifest(String id) async {
     validations++;
     if (revoked) throw StateError('snapshot revoked');
-    return _manifest(id);
+    return {..._manifest(id), 'family_id': validatedFamily};
   }
 
   Map<String, dynamic> _manifest(String id) => {
@@ -124,17 +125,21 @@ class FakeExportOutput implements ChildExportOutput {
   Uint8List? bytes;
   String? filename;
   @override
-  Future<bool> save(Uint8List bytes, String filename) async {
+  Future<bool> withSaveFile(
+    Future<bool> Function(SaveChildExportFile saveFile) action,
+  ) => action((bytes, filename) async {
     this.bytes = bytes;
     this.filename = filename;
     return true;
-  }
+  });
 }
 
 void main() {
   const temporaryFiles = MethodChannel(
     'learning_planet/export_temporary_files',
   );
+  Future<bool> saveEmpty(ChildExportOutput output, String filename) =>
+      output.withSaveFile((saveFile) => saveFile(Uint8List(0), filename));
   testWidgets(
     'iOS stages are purged before and after save, cancellation and failure',
     (tester) async {
@@ -162,15 +167,9 @@ void main() {
           },
         );
         if (outcome == 'failed') {
-          await expectLater(
-            output.save(Uint8List(0), 'export.zip'),
-            throwsStateError,
-          );
+          await expectLater(saveEmpty(output, 'export.zip'), throwsStateError);
         } else {
-          expect(
-            await output.save(Uint8List(0), 'export.zip'),
-            outcome == 'saved',
-          );
+          expect(await saveEmpty(output, 'export.zip'), outcome == 'saved');
         }
         expect(calls, ['purge', 'save', 'purge']);
       }
@@ -201,11 +200,11 @@ void main() {
         },
       );
       await expectLater(
-        output.save(Uint8List(0), 'export.zip'),
+        saveEmpty(output, 'export.zip'),
         throwsA(isA<PlatformException>()),
       );
       await expectLater(
-        output.save(Uint8List(0), 'export.zip'),
+        saveEmpty(output, 'export.zip'),
         throwsA(isA<PlatformException>()),
       );
       expect(purges, 2);
@@ -220,10 +219,7 @@ void main() {
           return null;
         },
       );
-      await expectLater(
-        output.save(Uint8List(0), 'export.zip'),
-        throwsStateError,
-      );
+      await expectLater(saveEmpty(output, 'export.zip'), throwsStateError);
       expect(purges, 2);
       expect(saves, 1);
     },
@@ -238,11 +234,8 @@ void main() {
         return gate.future;
       },
     );
-    final first = output.save(Uint8List(0), 'first.zip');
-    await expectLater(
-      output.save(Uint8List(0), 'second.zip'),
-      throwsStateError,
-    );
+    final first = saveEmpty(output, 'first.zip');
+    await expectLater(saveEmpty(output, 'second.zip'), throwsStateError);
     expect(saves, 1);
     gate.complete(true);
     expect(await first, true);
@@ -360,8 +353,10 @@ void main() {
   Future<ProviderContainer> mount(
     WidgetTester tester,
     FakeExport repository,
-    FakeExportOutput output, {
+    ChildExportOutput output, {
     bool parent = true,
+    ValueNotifier<ExportScope>? scope,
+    DateTime Function()? clock,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -370,17 +365,28 @@ void main() {
           childExportOutputProvider.overrideWithValue(output),
           parentModeProvider.overrideWith((ref) => parent),
           parentFamilyIdProvider.overrideWith((ref) => 'family'),
+          if (clock != null)
+            parentAuthorizationNowProvider.overrideWithValue(clock),
           parentAuthorizedUntilProvider.overrideWith(
             (ref) => DateTime.now().add(const Duration(hours: 1)),
           ),
         ],
         child: MaterialApp(
           theme: ThemeData(splashFactory: InkRipple.splashFactory),
-          home: const ChildExportScreen(
-            childId: 'child',
-            familyId: 'family',
-            nickname: '小星',
-          ),
+          home: scope == null
+              ? const ChildExportScreen(
+                  childId: 'child',
+                  familyId: 'family',
+                  nickname: '小星',
+                )
+              : ValueListenableBuilder<ExportScope>(
+                  valueListenable: scope,
+                  builder: (_, value, _) => ChildExportScreen(
+                    childId: value.childId,
+                    familyId: value.familyId,
+                    nickname: value.childId,
+                  ),
+                ),
         ),
       ),
     );
@@ -408,6 +414,137 @@ void main() {
     });
     await tester.pumpAndSettle();
   }
+
+  for (final change in [
+    'none',
+    'cancel',
+    'lock',
+    'reauthorize',
+    'expire PIN',
+    'revoke',
+    'manifest family changed',
+    'switch child',
+    'switch child and back',
+    'switch family',
+    'leave page',
+  ]) {
+    testWidgets('iOS delayed first purge: $change', (tester) async {
+      final repository = FakeExport();
+      final scope = ValueNotifier<ExportScope>((
+        childId: 'child',
+        familyId: 'family',
+      ));
+      final release = Completer<void>();
+      var now = DateTime.now();
+      var purges = 0;
+      final saves = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        temporaryFiles,
+        (call) async {
+          expect(call.method, 'purge');
+          if (++purges == 1) await release.future;
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          temporaryFiles,
+          null,
+        );
+        scope.dispose();
+      });
+      final container = await mount(
+        tester,
+        repository,
+        NativeChildExportOutput(
+          saveFile: (bytes, filename) async {
+            expect(
+              ZipDecoder().decodeBytes(bytes).findFile('image_index.csv'),
+              isNotNull,
+            );
+            saves.add(filename);
+            return true;
+          },
+        ),
+        scope: scope,
+        clock: () => now,
+      );
+      await confirm(tester);
+      // Wait for both the ZIP isolate and the pending native cleanup call.
+      for (var i = 0; i < 100 && purges == 0; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(purges, 1);
+      expect(saves, isEmpty);
+      switch (change) {
+        case 'cancel':
+          await tester.ensureVisible(find.text('取消导出'));
+          await tester.tap(find.text('取消导出'));
+        case 'lock':
+          container.read(parentModeProvider.notifier).state = false;
+        case 'reauthorize':
+          container.read(parentAuthorizationRevisionProvider.notifier).state++;
+        case 'expire PIN':
+          now = now.add(const Duration(hours: 2));
+        case 'revoke':
+          repository.revoked = true;
+        case 'manifest family changed':
+          repository.validatedFamily = 'other-family';
+        case 'leave page':
+          await tester.pumpWidget(const SizedBox());
+        case 'switch family':
+          scope.value = (childId: 'child', familyId: 'other-family');
+        case 'switch child':
+        case 'switch child and back':
+          final initial = scope.value;
+          scope.value = (childId: 'other-child', familyId: 'family');
+          await tester.pump();
+          if (change == 'switch child and back') scope.value = initial;
+      }
+      await tester.pump();
+      release.complete();
+      await tester.pumpAndSettle();
+      expect(repository.closed, hasLength(1));
+      expect(
+        saves,
+        change == 'none'
+            ? ['learning-planet-child-${repository.closed.single}.zip']
+            : isEmpty,
+      );
+      expect(
+        repository.validations,
+        ['none', 'revoke', 'manifest family changed'].contains(change) ? 1 : 0,
+      );
+      expect(purges, 2);
+      await tester.pumpWidget(const SizedBox());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('confirmation for a previous child cannot create a snapshot', (
+    tester,
+  ) async {
+    final repository = FakeExport(), output = FakeExportOutput();
+    final scope = ValueNotifier<ExportScope>((
+      childId: 'child',
+      familyId: 'family',
+    ));
+    addTearDown(scope.dispose);
+    await mount(tester, repository, output, scope: scope);
+    await tester.ensureVisible(find.text('生成并保存 ZIP'));
+    await tester.tap(find.text('生成并保存 ZIP'));
+    await tester.pumpAndSettle();
+    scope.value = (childId: 'other-child', familyId: 'family');
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '导出孩子数据');
+    await tester.tap(find.text('确认导出'));
+    await tester.pumpAndSettle();
+    expect(repository.prepares, 0);
+    expect(output.bytes, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('save ZIP remains reachable above the system navigation bar', (
     tester,

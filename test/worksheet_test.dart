@@ -203,6 +203,26 @@ void main() {
       expect(repo.creates, isEmpty);
     },
   );
+  testWidgets('worksheet sources show the subject and distinguish pinyin', (
+    tester,
+  ) async {
+    await mount(tester, FakeWorksheet());
+    await tester.scrollUntilVisible(
+      find.text('错题 · 数学'),
+      250,
+      scrollable: find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                widget.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
+    expect(find.widgetWithText(CheckboxListTile, '错题 · 数学'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, '拼音词语'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'mixed order can be changed and is frozen across an unknown-response retry',
     (tester) async {

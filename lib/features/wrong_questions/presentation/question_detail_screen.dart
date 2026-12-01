@@ -3,10 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/question_media_repository.dart';
 import '../domain/error_reason.dart';
 import '../domain/ocr_fields.dart';
+import 'question_presentation.dart';
 
 class QuestionDetailScreen extends ConsumerWidget {
-  const QuestionDetailScreen({required this.question, super.key});
+  const QuestionDetailScreen({
+    required this.question,
+    required this.familyId,
+    super.key,
+  });
   final Map<String, dynamic> question;
+  final String familyId;
   @override
   Widget build(BuildContext context, WidgetRef ref) => Scaffold(
     appBar: AppBar(title: const Text('错题详情')),
@@ -17,13 +23,13 @@ class QuestionDetailScreen extends ConsumerWidget {
           const Text('来源：AI生成，家长已审核；后续编辑仍保留此来源标记。'),
         SelectableText(question['final_text'] as String),
         Text(
-          '学科：${question['subject']} · 知识点：${question['knowledge_point'] ?? '未设置'}',
+          '学科：${questionSubjectLabel(question['subject'])} · 知识点：${question['knowledge_point'] ?? '未设置'}',
         ),
         Text(
           '错误次数：${question['wrong_count']} · 复习次数：${question['review_attempts']}',
         ),
         Text(
-          '掌握状态：${question['mastery_status']} · 下次复习：${question['review_due_at'] ?? '无'}',
+          '掌握状态：${questionMasteryLabel(question['mastery_status'])} · 下次复习：${questionReviewTime(question['review_due_at'], ref.watch(reviewLocationProvider(familyId)))}',
         ),
         Text(
           '错误原因标签：${questionErrorReasons(question).isEmpty ? '未设置' : questionErrorReasons(question).map((key) => errorReasonLabels[key]).join('、')}',

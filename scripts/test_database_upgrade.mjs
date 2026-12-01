@@ -293,6 +293,12 @@ const checkpoints = new Map([
   ['202611270075_refresh_unstarted_review.sql', ['075: queued worksheet, live v2 lease and published v2 PDF', seedV2Worksheets]],
   ['202611270077_review_backlog_before_generation.sql', ['077: a submitted child question predates the parent overview count', seedPendingQuestion]],
   ['202611270079_parent_apns_token_length.sql', ['079: a configured OpenAI gateway and an in-flight family request', seedOpenAiClaim]],
+  ['202612010080_ai_gateway_providers.sql', ['080: a listed reward with the formerly accepted zero-length window', async () => {
+    await login(pendingOwner);
+    await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
+    data.zeroWindow = {title:'Historical reward', cost:80, available_from:'2028-02-29T09:00Z', available_until:'2028-02-29T17:00+08:00'};
+    data.zeroReward = await scalar('select public.save_reward($1,$2)', [data.pendingFamily, data.zeroWindow]);
+  }]],
 ]);
 
 try {
@@ -312,6 +318,22 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('historical empty windows survive upgrade and can be taken off sale, corrected and relisted', async () => {
+    await login(pendingOwner);
+    await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
+    const stored = () => scalar('select to_jsonb(r) from public.rewards r where id=$1', [data.zeroReward]);
+    const original = await stored();
+    assert.equal(original.active, true);
+    assert.equal(original.available_from, original.available_until);
+    const edit = config => scalar('select public.save_reward($1,$2,$3)', [data.pendingFamily, {...data.zeroWindow,...config}, data.zeroReward]);
+    await edit({active:false});
+    await edit({active:false, title:'Archived'});
+    assert.equal((await stored()).active, false);
+    await assert.rejects(edit({active:true}), /结束时间必须晚于开放时间/);
+    await assert.rejects(edit({active:false,available_from:'2028-03-01T09:00Z',available_until:'2028-03-01T09:00Z'}), /结束时间必须晚于开放时间/);
+    await edit({active:true, available_until:'2028-02-29T09:01Z'});
+    assert.equal((await stored()).active, true);
+  });
   await check('provider upgrade preserves OpenAI configuration, in-flight receipts and one shared family budget', async () => {
     await clearIdentity();
     assert.deepEqual(await scalar('select to_jsonb(c) from public.ai_gateway_config c'), data.aiConfig);

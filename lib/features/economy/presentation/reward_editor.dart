@@ -10,6 +10,32 @@ class RewardEditor extends StatefulWidget {
 }
 
 class _RewardEditorState extends State<RewardEditor> {
+  static final _timestamp = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})[Tt ](?:[01]\d|2[0-3]):[0-5]\d'
+    r'(?::[0-5]\d(?:\.\d{1,6})?)?(?:[Zz]|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$',
+  );
+
+  DateTime? _parseTime(String value, String label) {
+    if (value.isEmpty) return null;
+    final match = _timestamp.firstMatch(value);
+    if (match != null) {
+      final year = int.parse(match[1]!);
+      final month = int.parse(match[2]!);
+      final day = int.parse(match[3]!);
+      final date = DateTime.utc(year, month, day);
+      if (year > 0 &&
+          date.year == year &&
+          date.month == month &&
+          date.day == day) {
+        final instant = DateTime.tryParse(value)?.toUtc();
+        if (instant != null && instant.year >= 1 && instant.year <= 9999) {
+          return instant;
+        }
+      }
+    }
+    throw FormatException('$label需填写真实日期、时间和时区，例如 2028-02-29T18:00+08:00');
+  }
+
   final _form = GlobalKey<FormState>();
   final _fields = <String, TextEditingController>{};
   bool _active = true;
@@ -80,11 +106,28 @@ class _RewardEditorState extends State<RewardEditor> {
     ]) {
       result[key] = int.parse(result[key] as String);
     }
-    for (final key in ['available_from', 'available_until']) {
-      final raw = result[key] as String;
-      result[key] = raw.isEmpty
-          ? null
-          : DateTime.parse(raw).toUtc().toIso8601String();
+    try {
+      final from = _parseTime(result['available_from'] as String, '开放时间');
+      final until = _parseTime(result['available_until'] as String, '结束时间');
+      if (from != null && until != null && !until.isAfter(from)) {
+        // A legacy zero-length window may be kept while taking the reward off sale.
+        final original = widget.initial;
+        if (_active ||
+            from != until ||
+            DateTime.tryParse(original?['available_from']?.toString() ?? '') !=
+                from ||
+            DateTime.tryParse(original?['available_until']?.toString() ?? '') !=
+                until) {
+          throw const FormatException('结束时间必须晚于开放时间');
+        }
+      }
+      result['available_from'] = from?.toIso8601String();
+      result['available_until'] = until?.toIso8601String();
+    } on FormatException catch (error) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+      return;
     }
     result['stock_total'] = _fields['stock_total']!.text.trim().isEmpty
         ? null
@@ -100,16 +143,6 @@ class _RewardEditorState extends State<RewardEditor> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('总库存不能少于已兑现与已预留数量（$committed）')));
-      return;
-    }
-    if (result['available_from'] != null &&
-        result['available_until'] != null &&
-        DateTime.parse(
-          result['available_until'] as String,
-        ).isBefore(DateTime.parse(result['available_from'] as String))) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('结束时间不得早于开始时间')));
       return;
     }
     if (widget.initial?['version'] != null) {
@@ -139,11 +172,6 @@ class _RewardEditorState extends State<RewardEditor> {
       if (n == null || n < minimum || n > max) {
         return '${const {'cost': '价格', 'minimum_level': '解锁等级', 'request_days': '审批期限', 'fulfillment_days': '履约期限', 'stock_total': '总库存', 'quota_limit': '限次'}[key]}需为$minimum至$max的整数';
       }
-    }
-    if (key.startsWith('available_') &&
-        value.isNotEmpty &&
-        DateTime.tryParse(value) == null) {
-      return '开放或结束日期格式无效';
     }
     return null;
   }

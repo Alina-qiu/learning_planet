@@ -4,19 +4,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
+import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../data/child_export_repository.dart';
 import '../domain/child_export.dart';
 
+typedef SaveChildExportFile =
+    Future<bool> Function(Uint8List bytes, String filename);
+
 abstract interface class ChildExportOutput {
-  Future<bool> save(Uint8List bytes, String filename);
+  Future<bool> withSaveFile(
+    Future<bool> Function(SaveChildExportFile saveFile) action,
+  );
 }
 
 class NativeChildExportOutput implements ChildExportOutput {
-  NativeChildExportOutput({
-    Future<bool> Function(Uint8List bytes, String filename)? saveFile,
-  }) : _saveFile = saveFile ?? _saveNative;
-  final Future<bool> Function(Uint8List bytes, String filename) _saveFile;
+  NativeChildExportOutput({SaveChildExportFile? saveFile})
+    : _saveFile = saveFile ?? _saveNative;
+  final SaveChildExportFile _saveFile;
   static const _temporaryFiles = MethodChannel(
     'learning_planet/export_temporary_files',
   );
@@ -32,7 +37,9 @@ class NativeChildExportOutput implements ChildExportOutput {
       null;
 
   @override
-  Future<bool> save(Uint8List bytes, String filename) async {
+  Future<bool> withSaveFile(
+    Future<bool> Function(SaveChildExportFile saveFile) action,
+  ) async {
     if (_saving) throw StateError('已有文件正在保存，请先完成系统保存流程');
     _saving = true;
     final ios = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -41,7 +48,7 @@ class NativeChildExportOutput implements ChildExportOutput {
       // channel removes only our strictly named ZIPs, never unrelated imports.
       if (ios) await _temporaryFiles.invokeMethod<void>('purge');
       try {
-        return await _saveFile(bytes, filename);
+        return await action(_saveFile);
       } finally {
         if (ios) {
           try {
@@ -75,24 +82,46 @@ class ChildExportScreen extends ConsumerStatefulWidget {
 
 class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
   bool _busy = false, _cancelled = false;
+  int _scopeRevision = 0;
   String? _status;
   double? _progress;
   ExportScope get _scope =>
       (childId: widget.childId, familyId: widget.familyId);
-  void _checkAccess() {
-    if (!mounted || _cancelled) throw StateError('已取消导出');
-    if (ref.read(activeParentFamilyProvider) != widget.familyId) {
-      throw StateError('家长授权已到期，请重新验证 PIN');
+  @override
+  void didUpdateWidget(ChildExportScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.childId != widget.childId ||
+        oldWidget.familyId != widget.familyId) {
+      _scopeRevision++;
+      _status = null;
+      _progress = null;
     }
   }
 
   Future<void> _export(Map<String, dynamic> preview) async {
     if (_busy) return;
+    final scope = _scope, scopeRevision = _scopeRevision;
+    final nickname = widget.nickname;
+    final authorization = ref.read(parentAuthorizationRevisionProvider);
+    final until = ref.read(parentAuthorizedUntilProvider);
+    bool sameScope() => mounted && _scopeRevision == scopeRevision;
+    void checkAccess() {
+      if (!sameScope() || _cancelled) throw StateError('已取消导出');
+      if (ref.read(signingOutProvider) ||
+          ref.read(parentAuthorizationRevisionProvider) != authorization ||
+          ref.read(activeParentFamilyProvider) != scope.familyId ||
+          ref.read(parentAuthorizedUntilProvider) != until ||
+          until == null ||
+          !until.isAfter(ref.read(parentAuthorizationNowProvider)())) {
+        throw StateError('家长授权已到期，请重新验证 PIN');
+      }
+    }
+
     var phrase = '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('导出${widget.nickname}的数据'),
+        title: Text('导出$nickname的数据'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -121,7 +150,7 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !sameScope()) return;
     setState(() {
       _busy = true;
       _cancelled = false;
@@ -132,23 +161,23 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
     final output = ref.read(childExportOutputProvider);
     final id = const Uuid().v4();
     try {
-      _checkAccess();
+      checkAccess();
       final manifest = await repository.prepare(
-        widget.childId,
+        scope.childId,
         id,
         Map<String, dynamic>.from(preview['counts'] as Map),
       );
-      _checkAccess();
+      checkAccess();
       if (manifest['id'] != id ||
-          manifest['child_id'] != widget.childId ||
-          manifest['family_id'] != widget.familyId ||
+          manifest['child_id'] != scope.childId ||
+          manifest['family_id'] != scope.familyId ||
           manifest['schema_version'] != 1) {
         throw const FormatException('导出范围与所选孩子不一致');
       }
       final data = await collectChildExport(
         repository,
         manifest,
-        checkAccess: _checkAccess,
+        checkAccess: checkAccess,
         onProgress: (done, total) {
           if (mounted) {
             setState(() {
@@ -158,38 +187,41 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
           }
         },
       );
-      _checkAccess();
+      checkAccess();
       setState(() {
         _status = '正在打包 CSV 与图片索引…';
         _progress = null;
       });
       final bytes = await compute(buildChildExportZip, data);
-      _checkAccess();
-      // Closing, PIN expiry, role changes or source cleanup invalidate the job.
-      final current = await repository.manifest(id);
-      _checkAccess();
-      if (current['id'] != id || current['child_id'] != widget.childId) {
-        throw const FormatException('导出快照已变化');
-      }
-      setState(() => _status = '请选择保存位置');
-      final saved = await output.save(
-        bytes,
-        'learning-planet-${widget.childId}-$id.zip',
-      );
-      if (mounted) {
+      checkAccess();
+      final saved = await output.withSaveFile((saveFile) async {
+        // Native preparation can wait. Verify the snapshot and PIN at handoff.
+        checkAccess();
+        final current = await repository.manifest(id);
+        checkAccess();
+        if (current['id'] != id ||
+            current['child_id'] != scope.childId ||
+            current['family_id'] != scope.familyId ||
+            current['schema_version'] != 1) {
+          throw const FormatException('导出快照已变化');
+        }
+        setState(() => _status = '请选择保存位置');
+        return saveFile(bytes, 'learning-planet-${scope.childId}-$id.zip');
+      });
+      if (sameScope()) {
         setState(
           () => _status = saved ? '已交给系统保存 ZIP。请妥善保管导出文件。' : '已取消保存，未保留导出文件。',
         );
       }
     } catch (error) {
-      if (mounted) setState(() => _status = '导出未完成：$error');
+      if (sameScope()) setState(() => _status = '导出未完成：$error');
     } finally {
       // Best effort even after PIN expiry; Cron removes abandoned server rows.
       // Native output also cleans the iOS file picker's temporary staging ZIP.
       try {
         await repository.close(id);
       } catch (_) {
-        if (mounted) {
+        if (sameScope()) {
           setState(
             () => _status =
                 '${_status ?? ''}\n临时快照关闭未确认；15分钟后不可读取，后台清理将在任务恢复后执行。',
@@ -201,7 +233,7 @@ class _ChildExportScreenState extends ConsumerState<ChildExportScreen> {
           _busy = false;
           _progress = null;
         });
-        ref.invalidate(childExportPreviewProvider(_scope));
+        ref.invalidate(childExportPreviewProvider(scope));
       }
     }
   }

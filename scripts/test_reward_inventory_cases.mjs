@@ -23,6 +23,24 @@ export async function rewardInventoryCases({client,scalar,login,denied,check,oth
   const catalog=kid=>scalar('select public.reward_catalog($1)',[kid]);
   const item=async(kid,id)=>(await catalog(kid)).items.find(r=>r.id===id);
   let limited,claimA,claimB;
+  await check('reward availability requires real zoned timestamps and a positive window; one-sided and open dates remain valid', async () => {
+    const from = '2028-02-29T18:00:00.123456+08:00';
+    const equal = '2028-02-29T10:00:00.123456Z';
+    for (const invalid of ['2027-02-29T10:00Z','2028-02-30T10:00Z','2028-02-29T10:00','2028-02-29T24:00Z','2028-02-29T10:00+08:60','infinity']) {
+      await assert.rejects(reward({available_from:invalid}), {code:/^2200[78]$/});
+    }
+    for (const active of [true,false]) {
+      await assert.rejects(reward({available_from:from, available_until:equal, active}), /结束时间必须晚于开放时间/);
+    }
+    const id = await reward({available_from:from});
+    assert.equal(await scalar('select available_from=$2::timestamptz from public.rewards where id=$1', [id,equal]), true);
+    await assert.rejects(edit(id, {available_until:'2028-02-29T10:00Z'}), /结束时间必须晚于开放时间/);
+    await edit(id, {available_until:'2028-02-29T10:00:00.123457Z'});
+    await edit(id, {available_from:null});
+    assert.equal((await row(id)).available_from, null);
+    await edit(id, {available_until:null});
+    assert.equal((await row(id)).available_until, null);
+  });
   await check('inventory configuration validates bounds and paired quotas, requires PIN and preserves legacy defaults',async()=>{
     const unlimited=await reward({});assert.equal((await row(unlimited)).stock_total,null);
     const empty=await reward({stock_total:0});assert.equal((await item(a,empty)).can_request,false);

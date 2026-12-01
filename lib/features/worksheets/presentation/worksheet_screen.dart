@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../wrong_questions/data/review_repository.dart';
+import '../../wrong_questions/presentation/question_presentation.dart'
+    show questionSubjectLabel;
 import '../data/worksheet_repository.dart';
 import 'worksheet_pdf_screen.dart';
 
@@ -380,7 +382,7 @@ class _WorksheetScreenState extends ConsumerState<WorksheetScreen> {
                   subtitle: Text(
                     row['review_kind'] == 'pinyin'
                         ? '拼音词语'
-                        : '错题 · ${row['subject']}',
+                        : '错题 · ${questionSubjectLabel(row['subject'])}',
                   ),
                 ),
             ],

@@ -129,6 +129,75 @@ void main() {
   };
   final stock = find.widgetWithText(TextFormField, '家庭共享总库存（留空不限）');
   final quota = find.widgetWithText(TextFormField, '每个周期最多兑换次数');
+  final opens = find.widgetWithText(TextFormField, '开放时间（可选 ISO日期，带时区）');
+  final closes = find.widgetWithText(TextFormField, '结束时间（可选 ISO日期，带时区）');
+
+  Future<void> submitDates(WidgetTester tester) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.ensureVisible(find.text('保存奖励'));
+    await tester.tap(find.text('保存奖励'));
+    await tester.pumpAndSettle();
+  }
+
+  void useTallEditor(WidgetTester tester) {
+    tester.view.physicalSize = const Size(860, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
+
+  testWidgets(
+    'reward editor requires a real zoned date and stores UTC to microsecond precision',
+    (tester) async {
+      useTallEditor(tester);
+      Map<String, dynamic>? saved;
+      await editor(tester, defaults, (value) => saved = value);
+      for (final invalid in [
+        '2027-02-30T18:00:00+08:00',
+        '2028-02-29T18:00',
+        '2028-02-29T25:00Z',
+        '2028-02-29T18:00+08:61',
+      ]) {
+        await tester.enterText(opens, invalid);
+        await submitDates(tester);
+        expect(saved, isNull);
+        expect(find.textContaining('开放时间需填写真实日期'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(opens, '2028-02-29T18:00:00.123456+08:00');
+      await tester.enterText(closes, '2028-02-29T10:00:00.123456Z');
+      await submitDates(tester);
+      expect(saved, isNull);
+      expect(find.text('结束时间必须晚于开放时间'), findsOneWidget);
+      await tester.enterText(closes, '2028-02-29T10:00:00.123457Z');
+      await submitDates(tester);
+      expect(saved?['available_from'], '2028-02-29T10:00:00.123456Z');
+      expect(saved?['available_until'], '2028-02-29T10:00:00.123457Z');
+      expect(saved?['expected_version'], 7);
+    },
+  );
+
+  testWidgets(
+    'historical equal reward endpoints can be preserved while taking the reward off sale',
+    (tester) async {
+      useTallEditor(tester);
+      Map<String, dynamic>? saved;
+      await editor(tester, {
+        ...defaults,
+        'active': true,
+        'available_from': '2028-02-29T10:00:00+00:00',
+        'available_until': '2028-02-29T18:00:00+08:00',
+      }, (value) => saved = value);
+      await submitDates(tester);
+      expect(saved, isNull);
+      await tester.tap(find.byType(SwitchListTile));
+      await submitDates(tester);
+      expect(saved?['active'], false);
+      expect(saved?['available_from'], '2028-02-29T10:00:00.000Z');
+      expect(saved?['available_until'], saved?['available_from']);
+    },
+  );
 
   testWidgets(
     'shared inventory and family-time quota are visible and exhausted limits block requests at narrow width',
