@@ -22,6 +22,7 @@ import 'package:learning_planet/features/tasks/domain/task.dart';
 import 'package:learning_planet/features/tasks/domain/task_item.dart';
 import 'package:learning_planet/features/tasks/domain/task_priority.dart';
 import 'package:learning_planet/features/tasks/domain/task_state_machine.dart';
+import 'package:learning_planet/features/tasks/domain/task_sync_state.dart';
 import 'package:learning_planet/features/tasks/presentation/task_management_screen.dart';
 import 'package:learning_planet/features/tasks/presentation/task_presentation.dart';
 import 'package:learning_planet/features/tasks/presentation/reminder_coordinator.dart';
@@ -416,6 +417,80 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  for (final (status, review, pending, coins, xp, summary) in [
+    ('ready', true, false, 30, 30, '全部作答后按结果结算，预计最多 30 金币 · 30 XP'),
+    ('in_progress', true, false, 30, 30, '全部作答后按结果结算，预计最多 30 金币 · 30 XP'),
+    ('completed', true, false, 15, 15, '本次结算 15 金币 · 15 XP，实际入账以账本为准'),
+    ('completed', true, true, 30, 30, '奖励待同步确认'),
+    ('abandoned', true, false, 30, 30, '已放弃 · 保留计时，不发放完成奖励'),
+    ('expired', true, false, 30, 30, '已跳过 · 不发放完成奖励'),
+    ('skipped', false, false, 10, 20, '已跳过 · 不发放完成奖励'),
+    ('in_progress', false, false, 10, 20, '完成奖励 +10 金币 · +20 XP'),
+    ('completed', false, true, 10, 20, '奖励待同步确认'),
+    ('completed', false, false, 10, 20, '本次结算 10 金币 · 20 XP，实际入账以账本为准'),
+  ]) {
+    testWidgets(
+      'task center reward for $status, review=$review and pending=$pending',
+      (tester) async {
+        final repository = AbandonTasks()
+          ..current = TaskItem.fromJson({
+            ...task().toJson(),
+            'status': status,
+            'source_type': review
+                ? 'automatic_wrong_review'
+                : 'parent_template',
+            'coin_reward': coins,
+            'xp_reward': xp,
+          });
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              taskRepositoryProvider.overrideWithValue(repository),
+              taskSyncStateProvider.overrideWith(
+                (ref) => Stream.value(
+                  TaskSyncState(
+                    pending: pending ? 1 : 0,
+                    pendingTaskIds: {if (pending) 'task'},
+                  ),
+                ),
+              ),
+              familiesProvider.overrideWith((ref) => []),
+            ],
+            child: const MaterialApp(
+              home: TaskManagementScreen(
+                childId: 'child',
+                childNickname: '星宝',
+                isParentMode: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final card = find.byKey(const ValueKey('task:child:task'));
+        expect(
+          find.descendant(of: card, matching: find.textContaining(summary)),
+          findsOneWidget,
+        );
+        if (pending || ['abandoned', 'skipped', 'expired'].contains(status)) {
+          expect(
+            find.descendant(
+              of: card,
+              matching: find.textContaining('$coins 金币'),
+            ),
+            findsNothing,
+          );
+          expect(
+            find.descendant(of: card, matching: find.textContaining('$xp XP')),
+            findsNothing,
+          );
+        }
+        if (review && (status == 'ready' || status == 'in_progress')) {
+          expect(find.textContaining('完成奖励 +'), findsNothing);
+        }
+      },
+    );
+  }
 
   testWidgets(
     'known reminder access denial clears pending device notifications',

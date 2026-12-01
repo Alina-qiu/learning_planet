@@ -17,6 +17,19 @@ import '../../growth/data/feedback_preferences.dart';
 import '../../wrong_questions/data/review_repository.dart';
 import '../../wrong_questions/presentation/review_hub_screen.dart';
 
+String _rewardSummary(TaskItem task, {required bool confirmed}) {
+  final amount = '${task.coinReward} 金币 · ${task.xpReward} XP';
+  return switch (task.status) {
+    TaskStatus.abandoned => '已放弃 · 保留计时，不发放完成奖励',
+    TaskStatus.skipped => '已跳过 · 不发放完成奖励',
+    TaskStatus.completed when !confirmed => '已完成 · 奖励待同步确认',
+    TaskStatus.completed => '已完成\n本次结算 $amount，实际入账以账本为准',
+    _ when task.sourceType == 'automatic_wrong_review' =>
+      '全部作答后按结果结算，预计最多 $amount',
+    _ => '完成奖励 +${task.coinReward} 金币 · +${task.xpReward} XP',
+  };
+}
+
 class TaskManagementScreen extends ConsumerStatefulWidget {
   const TaskManagementScreen({
     required this.childId,
@@ -130,9 +143,7 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
         ?.where((f) => f.id == widget.familyId)
         .firstOrNull
         ?.timezone;
-    final pending =
-        ref.watch(taskSyncStateProvider).valueOrNull?.pendingTaskIds ??
-        const <String>{};
+    final sync = ref.watch(taskSyncStateProvider).asData?.value;
     return Scaffold(
       appBar: AppBar(
         title: Text('${widget.childNickname} 的任务'),
@@ -185,6 +196,9 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
                   .watch(tasksProvider(widget.childId))
                   .when(
                     data: (tasks) {
+                      final confirmedSnapshot =
+                          sync != null &&
+                          !ref.read(tasksProvider(widget.childId)).isLoading;
                       final ordered = TaskItem.ordered(tasks);
                       final indices = {
                         for (var i = 0; i < ordered.length; i++)
@@ -210,7 +224,8 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
                                 : task.accumulatedSeconds;
                             final review =
                                 task.sourceType == 'automatic_wrong_review';
-                            final record = review && task.isTerminal;
+                            final pending =
+                                sync?.pendingTaskIds.contains(task.id) == true;
                             return Card(
                               key: ValueKey(
                                 'task:${widget.childId}:${task.id}',
@@ -224,17 +239,11 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
                                     TaskHeading(task: task),
                                     const SizedBox(height: 8),
                                     Text(
-                                      '${record && task.status == TaskStatus.completed
-                                          ? '已完成\n'
-                                          : record && task.status == TaskStatus.skipped
-                                          ? '已跳过\n'
-                                          : ''}'
-                                      '${task.status == TaskStatus.abandoned ? '' : '完成奖励 +${task.coinReward} 金币 · +${task.xpReward} XP\n'}'
+                                      '${_rewardSummary(task, confirmed: confirmedSnapshot && !pending)}\n'
                                       '${elapsed == null ? '等待时间校准' : '${elapsed ~/ 60} 分钟'} / 最低 ${(task.minimumSeconds / 60).ceil()} 分钟'
                                       '${task.expectedMinutes == null ? '' : '\n目标 ${task.expectedMinutes} 分钟（超时不扣分）'}'
                                       '${taskWindow(task, zone).isEmpty ? '' : '\n${taskWindow(task, zone)}'}'
-                                      '${task.status == TaskStatus.abandoned ? '\n已放弃 · 保留计时，不发放完成奖励' : ''}'
-                                      '${pending.contains(task.id) ? '\n已保存本机 · 待同步确认' : ''}',
+                                      '${pending ? '\n已保存本机 · 待同步确认' : ''}',
                                     ),
                                     const SizedBox(height: 8),
                                     Wrap(
