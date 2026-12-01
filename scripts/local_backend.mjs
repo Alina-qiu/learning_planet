@@ -14,7 +14,7 @@ import {startLocalEdge} from './fixtures/local_edge.mjs';
 import {closeServer, forwardHttp, listen} from './fixtures/http_test_tools.mjs';
 
 const directory=resolve('.dart_tool/local-backend'), controlPath=join(directory,'control.json');
-const origin='http://127.0.0.1:54321';
+const localPort=54321;
 const aiPath='/functions/v1/ai-analysis';
 const command=process.argv[2] ?? 'start';
 const respond=(response,status,body)=>{
@@ -22,7 +22,9 @@ const respond=(response,status,body)=>{
   response.end(JSON.stringify(body));
 };
 
-async function start(keepData) {
+export async function startLocalBackend(keepData, port=localPort) {
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid local TCP port');
+  const origin=`http://127.0.0.1:${port}`;
   const ai = takeLocalAiConfiguration(process.env);
   let finish, ready=false, config, backendPort, timer, cancelLifetime, maintenance, retention;
   const done=new Promise(resolve=>{finish=resolve;});
@@ -46,7 +48,7 @@ async function start(keepData) {
     respond(response,404,{error:'This service is not configured in local debugging'});
   });
   // Reserve the known port before creating services or replacing a running session's configuration.
-  await listen(gateway,54321);
+  await listen(gateway,port);
   const stop=()=>finish();
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try {
@@ -232,6 +234,7 @@ export async function stopLocalSession(origin, saved, {timeoutMs = 60000} = {}) 
 }
 
 async function control() {
+  const origin=`http://127.0.0.1:${localPort}`;
   const saved=JSON.parse(await readFile(controlPath,'utf8'));
   assert.equal(saved.url,origin,'Only this local origin is supported');
   if(command==='stop') {
@@ -264,7 +267,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (options.length > 1 || (options.length === 1 && options[0] !== '--keep-data')) {
       throw new Error('Usage: local_backend.mjs start [--keep-data]');
     }
-    await start(options.length === 1);
+    await startLocalBackend(options.length === 1);
   } else if (['mail','status','stop'].includes(command)) {
     await control();
   } else {

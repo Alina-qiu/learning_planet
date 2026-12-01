@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import {createHash, randomBytes} from 'node:crypto';
-import {mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
+import {cp, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {createStorageBackend, waitForStorage} from './fixtures/storage_backend.mjs';
+import {freePort, isolatedEnv, localProcess} from './fixtures/http_test_tools.mjs';
+import {realApiClient} from './fixtures/real_api_client.mjs';
+import {stopLocalSession} from './local_backend.mjs';
 
 test('a slow Storage launch gets one progress notice and can become ready without restarting', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
@@ -88,5 +91,124 @@ test('persistent MinIO reopens the original private objects and refuses a missin
   } finally {
     await backend?.stop();
     await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('a stopped family trial reopens at a different path with its session, private images and original ledger', async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'learning-planet-cold-restore-'));
+  const source = join(temporary, 'original home'), target = join(temporary, '恢复 home');
+  const trial = '.learning-planet-trial', generated = '.dart_tool/local-backend';
+  const port = await freePort(), url = `http://127.0.0.1:${port}`;
+  const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
+  let service, control;
+  async function start(project) {
+    await mkdir(project, {recursive: true});
+    for (const name of ['scripts/local_backend.mjs', 'scripts/fixtures', 'supabase/config.toml',
+      'supabase/templates', 'supabase/functions', 'supabase/migrations']) {
+      await cp(resolve(name), join(project, name), {recursive: true});
+    }
+    await symlink(resolve('node_modules'), join(project, 'node_modules'), 'junction');
+    const env = isolatedEnv(['DEEPSEEK_', 'OPENAI_', 'LOCAL_AI_', 'SUPABASE_']);
+    const entry = `import {startLocalBackend} from './scripts/local_backend.mjs'; await startLocalBackend(true, ${port})`;
+    service = localProcess(process.execPath, ['--input-type=module', '-e', entry], {env, cwd: project, name: 'Persistent family trial'});
+    await service.ready(url + '/__local/health', {timeoutMs: 240000, expectedStatus: 200});
+    control = await readJson(join(project, generated, 'control.json'));
+    const health = await (await fetch(url + '/__local/health')).json();
+    assert.deepEqual(health, {ready: true, runId: control.runId, temporary: false});
+    const defines = await readJson(join(project, generated, 'defines.json'));
+    assert.equal(defines.SUPABASE_URL, url);
+    return {anon: defines.SUPABASE_ANON_KEY, ...realApiClient({url, anon: defines.SUPABASE_ANON_KEY})};
+  }
+  async function stop() {
+    await stopLocalSession(url, control);
+    await service.successful();
+    service = control = null;
+  }
+  try {
+    let client = await start(source);
+    const originalAnon = client.anon;
+    // This private endpoint provides only the synthetic OTP mailbox and test login.
+    const mailbox = realApiClient({url: control.mailUrl, anon: originalAnon, mailboxKey: control.mailboxKey});
+    const owner = await mailbox.account(), outsider = await mailbox.account();
+    const family = await client.family(owner);
+    await client.family(outsider);
+    let token = owner.token;
+    const child = {target_child_id: family.child};
+    const rpc = (name, args) => client.rpc(name, token, args);
+    assert.equal((await rpc('read_ai_settings', {target_family_id: family.id})).available, false);
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const draft = randomUUID();
+    const media = await rpc('begin_question_media_upload', {...child, draft_id: draft,
+      payload_hash: createHash('sha256').update(bytes).digest('hex')});
+    const bucket = '/storage/v1/object', paths = [media.original_path, media.processed_path];
+    for (const path of paths) {
+      const upload = await client.api(`${bucket}/wrong-question-images/${path}`, token, {method: 'POST', body: bytes, type: 'image/png'});
+      assert.equal(upload.status, 200);
+    }
+    await rpc('record_question_ocr', {target_draft_id: draft, result: {text: '2+2=?'}});
+    const question = await rpc('save_review_question', {...child, config: {
+      kind: 'question', subject: 'math', prompt: '2+2=?', answers: ['4'], ocr_confirmed: true, ocr_draft_id: draft}});
+    const today = await rpc('family_today', child);
+    await rpc('save_task_schedule', {...child, config: {title: '家庭迁移演练', recurrence: 'once',
+      starts_on: today, ends_on: today, start_time: '00:00', due_time: '23:59', minimum_seconds: 0, coins: 15, xp: 20}});
+    const tasks = await client.api(`/rest/v1/task_instances?child_id=eq.${family.child}&title=eq.${encodeURIComponent('家庭迁移演练')}&select=id`, token);
+    assert.equal(tasks.status, 200); assert.equal(tasks.data.length, 1);
+    const task = tasks.data[0].id;
+    const command = {target_task_id: task, completion_key: `task:${task}:${randomUUID()}`, parent_reason: '迁移回归补签'};
+    await rpc('complete_task', command);
+    async function rows(table, filter, auth = token) {
+      const response = await client.api(`/rest/v1/${table}?${filter}&order=id`, auth);
+      assert.equal(response.status, 200);
+      return response.data;
+    }
+    const ledgerQuery = `child_id=eq.${family.child}`;
+    const before = await rows('ledger_entries', ledgerQuery);
+    assert.equal(before.length, 2);
+    const wallet = await rpc('wallet_overview', child);
+    const firstRun = control.runId;
+    await stop();
+    await mkdir(target);
+    await cp(join(source, trial), join(target, trial), {recursive: true, verbatimSymlinks: true});
+    // A working copy must not depend on the old data or generated credentials.
+    await rename(source, join(temporary, 'disconnected original'));
+    await assert.rejects(readFile(join(target, generated, 'credentials.json')), {code: 'ENOENT'});
+    client = await start(target);
+    assert.notEqual(control.runId, firstRun);
+    assert.equal(client.anon, originalAnon, 'Existing APK must still recognize the restored service');
+    const user = await client.api('/auth/v1/user', token);
+    assert.equal(user.status, 200); assert.equal(user.data.id, owner.id);
+    const refresh = await client.api('/auth/v1/token?grant_type=refresh_token', client.anon,
+      {method: 'POST', body: {refresh_token: owner.session.refresh_token}});
+    assert.equal(refresh.status, 200); assert.equal(refresh.data.user.id, owner.id);
+    token = refresh.data.access_token;
+    assert.equal((await rpc('verify_parent_pin', {target_family_id: family.id, candidate_pin: '2468'}))[0].verified, true);
+    const readQuestion = await rows('wrong_questions', `id=eq.${question}`);
+    assert.equal(readQuestion.length, 1); assert.equal(readQuestion[0].final_text, '2+2=?');
+    assert.equal(readQuestion[0].subject, 'math');
+    assert.deepEqual(await rows('wrong_questions', `id=eq.${question}`, outsider.token), []);
+    assert.deepEqual(await rows('ledger_entries', ledgerQuery, outsider.token), []);
+    for (const path of paths) {
+      const sign = auth => client.api(`${bucket}/sign/wrong-question-images/${path}`, auth,
+        {method: 'POST', body: {expiresIn: 60}});
+      const signed = await sign(token);
+      assert.equal(signed.status, 200);
+      const image = await fetch(url + '/storage/v1' + signed.data.signedURL);
+      assert.equal(image.status, 200); assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+      for (const other of [outsider.token, client.anon]) {
+        assert.ok([400, 401, 403, 404].includes((await sign(other)).status));
+      }
+    }
+    assert.equal((await rows('task_instances', `id=eq.${task}`))[0].status, 'completed');
+    assert.deepEqual(await rows('ledger_entries', ledgerQuery), before);
+    assert.deepEqual(await rpc('wallet_overview', child), wallet);
+    await rpc('complete_task', command);
+    assert.deepEqual(await rows('ledger_entries', ledgerQuery), before);
+    assert.deepEqual(await rpc('wallet_overview', child), wallet);
+    t.diagnostic('Copied only the stopped profile; both image bodies, original session and refreshed token, parent PIN, cross-family restrictions, and two unchanged ledger entries verified.');
+  } finally {
+    try {
+      if (control) await stop();
+      else if (service) await service.stop();
+    } finally { await rm(temporary, {recursive: true, force: true}); }
   }
 });

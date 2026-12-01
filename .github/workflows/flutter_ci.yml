@@ -148,7 +148,9 @@ jobs:
           unzip -q "$RUNNER_TEMP/minio.zip" -d "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/minio-RELEASE.2025-09-07T16-13-09Z"
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/minio" .
-      - name: Test Storage and reopen persistent private objects
+      - name: Cache and check Edge entrypoints
+        run: npm run check:edge
+      - name: Test Storage and restore a persistent local trial
         run: |
           npm run test:storage
           node --test scripts/test_persistent_storage.mjs
@@ -157,8 +159,6 @@ jobs:
           GOTRUE_BIN: ${{ runner.temp }}/gotrue/auth
           STORAGE_SOURCE: ${{ runner.temp }}/storage-1.72.1
           MINIO_BIN: ${{ runner.temp }}/minio
-      - name: Cache and check Edge entrypoints
-        run: npm run check:edge
       - run: npm run test:privacy
         env:
           POSTGREST_BIN: ${{ runner.temp }}/postgrest/postgrest
