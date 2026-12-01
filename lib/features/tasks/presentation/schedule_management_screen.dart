@@ -132,33 +132,81 @@ class _ScheduleManagementScreenState
     });
   }
 
-  Future<void> _leave(Map<String, dynamic> plan) async {
+  Set<DateTime> _plannedDates(Map<String, dynamic> row, DateTime today) {
+    final start = parseScheduleDate(row['starts_on'] as String);
+    final end = parseScheduleDate(row['ends_on'] as String);
+    final rule = row['recurrence_rule'] as Map?;
+    final weekdays = (rule?['weekdays'] as List? ?? []).toSet();
+    final dates = (rule?['dates'] as List? ?? []).toSet();
+    return {
+      for (
+        var day = start.isBefore(today) ? today : start;
+        !day.isAfter(end);
+        day = DateUtils.addDaysToDate(day, 1)
+      )
+        if (switch (row['recurrence']) {
+          'daily' => true,
+          'weekly' => weekdays.contains(day.weekday),
+          'custom' => dates.contains(scheduleDate(day)),
+          _ => false,
+        })
+          day,
+    };
+  }
+
+  Future<void> _leave(
+    Map<String, dynamic> row,
+    Map<String, dynamic> plan,
+  ) async {
+    final childId = widget.childId;
+    void checkAccess() {
+      if (!_authorized || childId != widget.childId) {
+        throw StateError('孩子或家长授权已变化，请重新打开计划');
+      }
+    }
+
     await _run(() async {
-      final today = await ref
-          .read(scheduleRepositoryProvider)
-          .today(widget.childId);
+      final repository = ref.read(scheduleRepositoryProvider);
+      final today = DateUtils.dateOnly(await repository.today(childId));
       if (!mounted) return;
+      checkAccess();
+      final planned = _plannedDates(row, today);
+      if (planned.isEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('这项计划已没有可以请假的排程日期')));
+        return;
+      }
       final date = await showDatePicker(
         context: context,
-        initialDate: today,
-        firstDate: today,
-        lastDate: today.add(const Duration(days: 366)),
+        currentDate: today,
+        initialDate: planned.first,
+        firstDate: planned.first,
+        lastDate: planned.last,
+        selectableDayPredicate: planned.contains,
         builder: (_, child) => _timed(ConfigurationKind.task, (_) => child!),
       );
       if (date == null || !mounted) return;
+      checkAccess();
       var reason = '';
+      final reasonForm = GlobalKey<FormState>();
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (_) => _timed(
           ConfigurationKind.task,
           (context) => AlertDialog(
             title: const Text('批准请假'),
-            content: TextField(
-              onChanged: (v) {
-                reason = v;
-                ConfigurationTimeScope.activity(context);
-              },
-              decoration: const InputDecoration(labelText: '请假原因（必填）'),
+            content: Form(
+              key: reasonForm,
+              child: TextFormField(
+                onChanged: (v) {
+                  reason = v;
+                  ConfigurationTimeScope.activity(context);
+                },
+                decoration: const InputDecoration(labelText: '请假原因（必填）'),
+                validator: (value) =>
+                    value == null || value.trim().isEmpty ? '请填写请假原因' : null,
+              ),
             ),
             actions: [
               TextButton(
@@ -166,23 +214,26 @@ class _ScheduleManagementScreenState
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: () => Navigator.pop(context, true),
+                onPressed: () {
+                  if (reasonForm.currentState!.validate()) {
+                    Navigator.pop(context, true);
+                  }
+                },
                 child: const Text('批准'),
               ),
             ],
           ),
         ),
       );
-      if (confirmed == true && reason.trim().isNotEmpty && mounted) {
-        if (!_authorized) throw StateError('家长授权已到期');
-        await ref
-            .read(scheduleRepositoryProvider)
-            .approveLeave(
-              widget.childId,
-              plan['id'] as String,
-              date,
-              reason.trim(),
-            );
+      if (confirmed == true && mounted) {
+        checkAccess();
+        await repository.approveLeave(
+          childId,
+          plan['id'] as String,
+          date,
+          reason.trim(),
+          templateId: row['id'] as String,
+        );
       }
     });
   }
@@ -371,6 +422,7 @@ class _ScheduleManagementScreenState
                                                           onPressed: _busy
                                                               ? null
                                                               : () => _leave(
+                                                                  row,
                                                                   plan,
                                                                 ),
                                                           child: const Text(

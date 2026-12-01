@@ -9,6 +9,7 @@ import 'package:learning_planet/app/theme.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/core/offline/family_access_state.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/schedule_repository.dart';
 import 'package:learning_planet/features/tasks/data/schedule_snapshots.dart';
 import 'package:learning_planet/features/tasks/domain/schedule_config.dart';
@@ -16,6 +17,7 @@ import 'package:learning_planet/features/tasks/domain/schedule_snapshot.dart';
 import 'package:learning_planet/features/tasks/presentation/schedule_management_screen.dart';
 import 'support/mock_supabase.dart';
 import 'reminder_settings_test.dart' show CacheTasks;
+import 'widget_test.dart' show FakeTaskRepository;
 
 Map<String, dynamic> scheduleRow({
   String id = 'template',
@@ -72,6 +74,24 @@ class ScreenSchedules extends Fake implements ScheduleRepository {
   bool fail = false;
   int calls = 0, writes = 0;
   Completer<DateTime>? date;
+  Map<String, Object?>? approved;
+  @override
+  Future<void> approveLeave(
+    String childId,
+    String id,
+    DateTime day,
+    String reason, {
+    String? templateId,
+  }) async {
+    approved = {
+      'child': childId,
+      'plan': id,
+      'template': templateId,
+      'day': scheduleDate(day),
+      'reason': reason,
+    };
+  }
+
   @override
   Future<ScheduleSnapshot> loadSchedules(String childId) async {
     calls++;
@@ -105,6 +125,7 @@ Future<ProviderContainer> mountSchedules(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        taskRepositoryProvider.overrideWithValue(FakeTaskRepository()),
         scheduleRepositoryProvider.overrideWithValue(repository),
         remindersProvider.overrideWith((ref, child) async => []),
         activeParentFamilyProvider.overrideWith(
@@ -467,6 +488,118 @@ void main() {
         throwsStateError,
       );
       expect(secondSent, isFalse);
+    },
+  );
+  testWidgets(
+    'approve leave selects either date of a future custom plan and requires a reason',
+    (tester) async {
+      final row = scheduleRow()
+        ..addAll({
+          'starts_on': '2027-10-01',
+          'ends_on': '2028-01-31',
+          'recurrence': 'custom',
+          'recurrence_rule': {
+            'dates': ['2027-10-01', '2028-01-31'],
+          },
+        });
+      final repo = ScreenSchedules()
+        ..value = ScheduleSnapshot.fromJson(
+          schedulePage(items: [row]),
+          'child',
+        );
+      await mountSchedules(tester, repo, parent: true);
+      await tester.tap(find.text('批准请假'));
+      Future<void> animate() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      await animate();
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.currentDate, DateTime(2026, 11, 5));
+      expect(picker.firstDate, DateTime(2027, 10, 1));
+      expect(picker.lastDate, DateTime(2028, 1, 31));
+      expect(picker.selectableDayPredicate!(DateTime(2028, 1, 30)), isFalse);
+      for (var month = 0; month < 3; month++) {
+        await tester.tap(find.byTooltip('Next month'));
+        await animate();
+      }
+      await tester.tap(find.text('31'));
+      await tester.tap(find.text('OK'));
+      await animate();
+      await tester.tap(find.text('批准'));
+      await animate();
+      expect(find.text('请填写请假原因'), findsOneWidget);
+      expect(repo.approved, isNull);
+      await tester.enterText(find.byType(TextFormField), '  家庭旅行  ');
+      await tester.tap(find.text('批准'));
+      await animate();
+      expect(repo.approved, {
+        'child': 'child',
+        'plan': 'plan-template',
+        'template': 'template',
+        'day': '2028-01-31',
+        'reason': '家庭旅行',
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'weekly leave uses the latest family day and stops at the last planned weekday',
+    (tester) async {
+      final row = scheduleRow()
+        ..addAll({
+          'ends_on': '2026-11-20',
+          'recurrence': 'weekly',
+          'recurrence_rule': {
+            'weekdays': [DateTime.monday, DateTime.thursday],
+          },
+        });
+      final repo = ScreenSchedules()
+        ..value = ScheduleSnapshot.fromJson(schedulePage(items: [row]), 'child')
+        ..date = (Completer<DateTime>()..complete(DateTime(2026, 11, 6)));
+      await mountSchedules(tester, repo, parent: true);
+      await tester.tap(find.text('批准请假'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.initialDate, DateTime(2026, 11, 9));
+      expect(picker.lastDate, DateTime(2026, 11, 19));
+      expect(picker.selectableDayPredicate!(DateTime(2026, 11, 11)), isFalse);
+      expect(picker.selectableDayPredicate!(DateTime(2026, 11, 12)), isTrue);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      repo.date = Completer<DateTime>()..complete(DateTime(2026, 11, 20));
+      await tester.tap(find.text('批准请假'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.textContaining('没有可以请假的排程日期'), findsOneWidget);
+      expect(repo.approved, isNull);
+    },
+  );
+  testWidgets(
+    'a renewed PIN session cannot confirm a leave opened in a previous session',
+    (tester) async {
+      final repo = ScreenSchedules();
+      final container = await mountSchedules(tester, repo, parent: true);
+      await tester.tap(find.text('批准请假'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final picker = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(picker.firstDate, DateTime(2026, 11, 5));
+      expect(picker.lastDate, DateTime(2026, 11, 30));
+      container.read(parentAuthorizationRevisionProvider.notifier).state++;
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(find.text('请假原因（必填）'), findsNothing);
+      expect(find.textContaining('请重新打开计划'), findsOneWidget);
+      expect(repo.approved, isNull);
     },
   );
   testWidgets(

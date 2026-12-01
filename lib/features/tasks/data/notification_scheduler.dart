@@ -6,6 +6,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/time/family_time_zones.dart';
 import '../domain/task_reminder_policy.dart';
+import '../domain/task_reminders.dart';
 import 'task_alarm_backend.dart';
 import 'remote_task_push.dart';
 import '../../../core/diagnostics/startup_timings.dart';
@@ -45,6 +46,7 @@ abstract interface class TaskReminderCancellation {
   /// Retire only the active child's plan; preserve another child's or the
   /// parent's notification scope, including its remote registration.
   Future<void> cancelTaskReminders(String childId);
+  Future<void> retainTaskReminders(String childId, ReminderTaskFilter keep);
 }
 
 abstract interface class FamilyReminderCancellation {
@@ -113,6 +115,7 @@ class LocalNotificationScheduler
   bool _scopeInitialized = false;
   bool _hasReceivedScope = false;
   int _version = 0;
+  List<Map<String, dynamic>> _appliedTaskRows = const [];
   bool get _supported =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||
@@ -145,6 +148,7 @@ class LocalNotificationScheduler
   }
 
   Future<void> _clearAll() async {
+    _appliedTaskRows = const [];
     await remoteTaskPush?.call()?.disable();
     if (defaultTargetPlatform == TargetPlatform.android) {
       await measureStartup(StartupPhase.taskAlarmClear, _taskAlarms.clear);
@@ -227,6 +231,19 @@ class LocalNotificationScheduler
       : Future<void>.value();
 
   @override
+  Future<void> retainTaskReminders(
+    String childId,
+    ReminderTaskFilter keep,
+  ) async {
+    if (_scope != childId) {
+      if (!_scopeInitialized) await cancelTaskReminders(childId);
+      return;
+    }
+    _version++;
+    await _synchronize(childId, const [], receipt: false, keep: keep);
+  }
+
+  @override
   Future<void> synchronize(
     String childId,
     List<Map<String, dynamic>> reminders,
@@ -244,6 +261,7 @@ class LocalNotificationScheduler
     String childId,
     List<Map<String, dynamic>> reminders, {
     required bool receipt,
+    ReminderTaskFilter? keep,
   }) async {
     final version = _version;
     List<Map<String, dynamic>>? applied;
@@ -263,7 +281,12 @@ class LocalNotificationScheduler
       final desired = <int, Map<String, dynamic>>{};
       // Android schedules future alarms. iOS keeps a bounded receipt allowlist,
       // including just-due slots that can still arrive within the 15-minute TTL.
-      for (final reminder in reminders) {
+      // Filter the plan that actually reached this device. Raw server cache can
+      // still include tasks the child has already completed offline.
+      final rows = keep == null
+          ? reminders
+          : filterReminderTasks(_appliedTaskRows, keep);
+      for (final reminder in rows) {
         final at = DateTime.parse(reminder['remind_at'] as String);
         if (defaultTargetPlatform == TargetPlatform.iOS
             ? !at.isAfter(now.subtract(const Duration(minutes: 15)))
@@ -289,8 +312,10 @@ class LocalNotificationScheduler
         rethrow;
       }
       if (_scope != childId || version != _version) return;
+      _appliedTaskRows = const [];
       if (defaultTargetPlatform == TargetPlatform.android) {
         await _taskAlarms.replace(alarms);
+        _appliedTaskRows = desired.values.toList(growable: false);
         if (!receipt || _scope != childId || version != _version) return;
         final pending = await _taskAlarms.pending();
         if (_scope != childId || version != _version) return;
@@ -311,7 +336,8 @@ class LocalNotificationScheduler
         } else if (alarms.isNotEmpty) {
           throw StateError('此版本尚未配置 iPhone 远程任务提醒，应用内提醒仍可使用。');
         }
-        if (receipt) applied = desired.values.toList(growable: false);
+        _appliedTaskRows = desired.values.toList(growable: false);
+        if (receipt) applied = _appliedTaskRows;
       }
     });
     return _scope == childId && version == _version ? applied : null;

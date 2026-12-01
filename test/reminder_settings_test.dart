@@ -22,7 +22,7 @@ import 'package:learning_planet/features/tasks/presentation/schedule_management_
 
 import 'review_reminder_test.dart' show NoTaskRemote, FakeScheduler;
 import 'scheduling_and_notifications_test.dart'
-    show FakeNotifications, schedulerFor, reminder;
+    show FakeNotifications, schedulerFor, reminder, config;
 import 'support/mock_supabase.dart';
 import 'support/task_push.dart' as task_push;
 import 'widget_test.dart' show FakeTaskRepository;
@@ -168,6 +168,121 @@ void main() {
       );
     }
 
+    for (final operation in ['edit', 'disable', 'leave']) {
+      test(
+        '$operation retires obsolete slots and preserves other reminders offline',
+        () async {
+          final backend = MockSupabase();
+          addTearDown(backend.close);
+          await backend.signIn();
+          final store = OfflineStore(NativeDatabase.memory());
+          addTearDown(store.close);
+          final tasks = CacheTasks(store, backend);
+          addTearDown(tasks.dispose);
+          final plugin = FakeNotifications();
+          final scheduler = schedulerFor(plugin);
+          final providers = ProviderContainer(
+            overrides: [
+              taskRepositoryProvider.overrideWithValue(tasks),
+              notificationSchedulerProvider.overrideWithValue(scheduler),
+            ],
+          );
+          addTearDown(providers.dispose);
+          final repo = providers.read(scheduleRepositoryProvider);
+          const date = '2026-12-04';
+          Map<String, dynamic> task(
+            String name, {
+            String? instance,
+            String day = date,
+          }) => {
+            'template_id': name,
+            'task_id': instance,
+            'due_date': day,
+            'title': name,
+          };
+          Map<String, dynamic> slot(
+            String key,
+            int offset,
+            List<Map<String, dynamic>> entries,
+          ) => {...reminder(key, offset), 'tasks': entries};
+          final original = [
+            slot('future', 20, [task('changed')]),
+            slot('merged', 30, [task('changed'), task('other')]),
+            slot('generated', 40, [task('changed', instance: 'existing')]),
+            slot('next-day', 50, [task('changed', day: '2026-12-05')]),
+            slot('other', 60, [task('other')]),
+            reminder('legacy-without-task-identities', 70),
+          ];
+          final wanted = [
+            'merged',
+            if (operation != 'leave') 'generated',
+            if (operation == 'leave') 'next-day',
+            'other',
+          ];
+          List<int> ids(Iterable<String> keys) =>
+              keys.map((key) => reminderNotificationId('child:$key')).toList();
+          backend.handle = (r) => MockSupabase.json(r, original);
+          final sibling = await repo.loadReminders('sibling');
+          final originalRows = await repo.loadReminders('child');
+          await scheduler.setScope('child');
+          await scheduler.synchronize('child', originalRows);
+          expect(plugin.pending, hasLength(original.length));
+          final entered = Completer<void>(), release = Completer<void>();
+          late Set<int> pendingAtWrite;
+          backend.handle = (r) async {
+            if (r.url.path.endsWith('load_task_reminders')) {
+              entered.complete();
+              await release.future;
+              return MockSupabase.json(r, original);
+            }
+            pendingAtWrite = plugin.pending.keys.toSet();
+            throw const SocketException('server committed, response lost');
+          };
+          final late = repo
+              .loadReminders('child')
+              .then<Object?>((v) => v, onError: (Object e) => e);
+          await entered.future;
+          final write = switch (operation) {
+            'edit' => repo.save('child', config(), templateId: 'changed'),
+            'disable' => repo.setActive('child', 'changed', false),
+            _ => repo.approveLeave(
+              'child',
+              'plan',
+              DateTime.parse(date),
+              'Trip',
+              templateId: 'changed',
+            ),
+          };
+          await expectLater(write, throwsA(isA<SocketException>()));
+          release.complete();
+          final previous = await late;
+          expect(
+            pendingAtWrite,
+            unorderedEquals(ids(wanted)),
+            reason: 'apply survivors before submitting the change',
+          );
+          expect(previous, isA<StateError>());
+          backend.handle = (_) => throw const SocketException('offline');
+          final restarted = ScheduleRepository(backend.client, offline: tasks);
+          expect(await restarted.loadReminders('sibling'), sibling);
+          final survivors = await restarted.loadReminders('child');
+          expect(survivors.map((r) => r['reminder_key']), wanted);
+          expect(survivors.first['tasks'], [task('other')]);
+          expect(survivors.first['titles'], 'other');
+          await scheduler.synchronize('child', survivors);
+          expect(plugin.pending.keys, unorderedEquals(ids(wanted)));
+          final updated = [
+            slot('verified-time', 60, [task('changed')]),
+          ];
+          backend.handle = (r) => MockSupabase.json(r, updated);
+          await scheduler.synchronize(
+            'child',
+            await restarted.loadReminders('child'),
+          );
+          expect(plugin.pending.keys, ids(['verified-time']));
+        },
+      );
+    }
     test(
       'scope cancellation preserves other children and parent remote registration',
       () async {

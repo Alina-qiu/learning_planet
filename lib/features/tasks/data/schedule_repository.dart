@@ -16,12 +16,14 @@ final scheduleRepositoryProvider = Provider<ScheduleRepository>((ref) {
     throw StateError('开发环境尚未配置 Supabase。');
   }
   final scheduler = ref.watch(notificationSchedulerProvider);
+  final cancellation = scheduler is TaskReminderCancellation
+      ? scheduler as TaskReminderCancellation
+      : null;
   return ScheduleRepository(
     client,
     offline: tasks is OfflineTaskRepository ? tasks : null,
-    beforeReminderChange: scheduler is TaskReminderCancellation
-        ? (scheduler as TaskReminderCancellation).cancelTaskReminders
-        : null,
+    beforeReminderChange: cancellation?.cancelTaskReminders,
+    retainTaskReminders: cancellation?.retainTaskReminders,
   );
 });
 final schedulesProvider = FutureProvider.autoDispose
@@ -36,16 +38,22 @@ final remindersProvider = FutureProvider.autoDispose
     );
 
 class ScheduleRepository {
-  ScheduleRepository(this.client, {this.offline, this.beforeReminderChange})
-    : snapshots = ScheduleSnapshots(
-        client,
-        store: offline?.store,
-        accountId: offline?.accountId,
-      );
+  ScheduleRepository(
+    this.client, {
+    this.offline,
+    this.beforeReminderChange,
+    this.retainTaskReminders,
+  }) : snapshots = ScheduleSnapshots(
+         client,
+         store: offline?.store,
+         accountId: offline?.accountId,
+       );
   final SupabaseClient client;
   final ScheduleSnapshots snapshots;
   final OfflineTaskRepository? offline;
   final Future<void> Function(String childId)? beforeReminderChange;
+  final Future<void> Function(String childId, ReminderTaskFilter keep)?
+  retainTaskReminders;
   final _changingReminders = <String>{};
   final _memoryReminderVersions = <String, int>{};
   Future<int> _reminderVersion(String? owner, String childId) async {
@@ -65,7 +73,13 @@ class ScheduleRepository {
   Future<T> changeReminders<T>(
     String childId,
     Future<T> Function() action,
-  ) async {
+  ) => _changeReminderPlan(childId, action);
+
+  Future<T> _changeReminderPlan<T>(
+    String childId,
+    Future<T> Function() action, {
+    ReminderTaskFilter? keep,
+  }) async {
     final owner = offline?.accountId() ?? client.auth.currentUser?.id;
     final privacy = offline?.store.privacyGeneration;
     final key = '$owner:$childId';
@@ -86,12 +100,29 @@ class ScheduleRepository {
         _memoryReminderVersions[key] = (_memoryReminderVersions[key] ?? 0) + 1;
       } else {
         await store.transaction(() async {
-          final next = await _reminderVersion(owner, childId) + 1;
+          final version = await _reminderVersion(owner, childId);
+          final cached = keep == null
+              ? null
+              : await store.read(owner, 'reminders:$childId');
+          final next = version + 1;
           check();
           await store.write(owner, 'reminder-version:$childId', {
             'value': next,
           });
-          await store.remove(owner, 'reminders:$childId');
+          if (cached != null &&
+              (cached['version'] ?? 0) == version &&
+              cached['items'] is List) {
+            final survivors = filterReminderTasks(
+              (cached['items'] as List).cast<Map<String, dynamic>>(),
+              keep!,
+            );
+            await store.write(owner, 'reminders:$childId', {
+              'items': survivors,
+              'version': next,
+            });
+          } else {
+            await store.remove(owner, 'reminders:$childId');
+          }
           check();
         });
       }
@@ -100,7 +131,11 @@ class ScheduleRepository {
     try {
       await retire();
       try {
-        await beforeReminderChange?.call(childId);
+        if (keep != null && retainTaskReminders != null) {
+          await retainTaskReminders!(childId, keep);
+        } else {
+          await beforeReminderChange?.call(childId);
+        }
         check();
         final result = await action();
         check();
@@ -126,7 +161,7 @@ class ScheduleRepository {
     String childId,
     ScheduleConfig config, {
     String? templateId,
-  }) => snapshots.change(childId, () async {
+  }) => _changeTemplate(childId, templateId, () async {
     await client.rpc<dynamic>(
       'save_task_schedule',
       params: {
@@ -137,9 +172,29 @@ class ScheduleRepository {
     );
   });
 
+  // The server leaves already generated task instances at their original times.
+  Future<void> _changeTemplate(
+    String childId,
+    String? templateId,
+    Future<void> Function() action,
+  ) => snapshots.change(
+    childId,
+    () => templateId == null
+        ? action()
+        : _changeReminderPlan(
+            childId,
+            action,
+            keep: (entry) =>
+                entry['task_id'] != null ||
+                (entry.containsKey('template_id') &&
+                    entry['template_id'] != templateId),
+          ),
+  );
+
   Future<void> setActive(String childId, String id, bool active) =>
-      snapshots.change(
+      _changeTemplate(
         childId,
+        active ? null : id,
         () => client.rpc<void>(
           'set_schedule_active',
           params: {'target_template_id': id, 'enabled': active},
@@ -149,16 +204,26 @@ class ScheduleRepository {
     String childId,
     String id,
     DateTime day,
-    String reason,
-  ) => snapshots.change(
+    String reason, {
+    String? templateId,
+  }) => snapshots.change(
     childId,
-    () => client.rpc<void>(
-      'approve_plan_leave',
-      params: {
-        'target_plan_id': id,
-        'day': scheduleDate(day),
-        'leave_reason': reason,
-      },
+    () => _changeReminderPlan(
+      childId,
+      () => client.rpc<void>(
+        'approve_plan_leave',
+        params: {
+          'target_plan_id': id,
+          'day': scheduleDate(day),
+          'leave_reason': reason,
+        },
+      ),
+      keep: (entry) =>
+          (entry['due_date'] is String &&
+              entry['due_date'] != scheduleDate(day)) ||
+          (templateId != null &&
+              entry.containsKey('template_id') &&
+              entry['template_id'] != templateId),
     ),
   );
   Future<double> settle(String childId, String id) =>
