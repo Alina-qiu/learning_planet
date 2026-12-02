@@ -310,6 +310,11 @@ jobs:
           mkdir -p build/ios-diagnostic-journal
           xcrun swiftc ios/Runner/NativeDiagnosticJournal.swift scripts/fixtures/native_diagnostic_journal.swift -o build/ios-diagnostic-journal/checks
           build/ios-diagnostic-journal/checks
+      - name: Check worksheet share files
+        run: |
+          mkdir -p build/ios-worksheet-share
+          xcrun --sdk macosx swiftc ios/Runner/WorksheetShareFiles.swift scripts/fixtures/worksheet_share_files.swift -o build/ios-worksheet-share/checks
+          build/ios-worksheet-share/checks
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

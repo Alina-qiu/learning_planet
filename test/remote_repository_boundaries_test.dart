@@ -37,7 +37,8 @@ void main() {
           cleared = <List<Object>>[];
       final repo = SupabaseCleanupRepository(
         backend.client,
-        clearReviewCache: (child, scope, ids, drafts) async {
+        clearReviewCache: (owner, child, scope, ids, drafts) async {
+          expect(owner, MockSupabase.firstUser);
           cleared.add([child, scope, ids, drafts]);
           if (cleared.length == 1) {
             cacheEntered.complete();
@@ -50,7 +51,9 @@ void main() {
         if (request.url.path.endsWith('/preview_question_cleanup')) {
           return MockSupabase.json(request, {'questions': 2, 'images': 1});
         }
-        if (request.url.path.endsWith('/request_question_cleanup')) {
+        if (request.url.path.endsWith('/request_question_cleanup_confirmed')) {
+          expect(cleared, isEmpty);
+          expect(body['expected_preview_digest'], 'confirmed-digest');
           return MockSupabase.json(request, body['request_id']);
         }
         if (request.url.path.endsWith('/cleanup_jobs')) {
@@ -71,14 +74,21 @@ void main() {
         2,
       );
       final ids = ['q1', 'q2'],
-          pending = repo.request(child, 'questions', ids, job, '永久删除');
-      await cacheEntered.future;
+          pending = repo.request(
+            child,
+            'questions',
+            ids,
+            job,
+            'confirmed-digest',
+          );
+      await Future<void>.delayed(Duration.zero);
       ids.clear();
+      await cacheEntered.future;
       release.complete();
       await pending;
       final requested = MockSupabase.body(
         backend.calls.firstWhere(
-          (r) => r.url.path.endsWith('/request_question_cleanup'),
+          (r) => r.url.path.endsWith('/request_question_cleanup_confirmed'),
         ),
       );
       expect(requested['ids'], ['q1', 'q2']);
@@ -94,12 +104,88 @@ void main() {
     },
   );
   test(
+    'stale, denied and lost cleanup receipts preserve offline answers until the original accepted job is found',
+    () async {
+      final store = OfflineStore(NativeDatabase.memory());
+      addTearDown(store.close);
+      const owner = MockSupabase.firstUser;
+      await store.write(owner, 'review-task:task', {
+        'task': {'id': 'task', 'child_id': child},
+        'items': [
+          {'wrong_question_id': 'q'},
+        ],
+      });
+      await store.enqueue(owner, child, {
+        'task_id': 'task',
+        'kind': 'review_answer',
+        'command_id': 'answer',
+        'question_id': 'q',
+        'answer': '4',
+      });
+      final repo = SupabaseCleanupRepository(
+        backend.client,
+        clearReviewCache: (account, target, scope, ids, drafts) =>
+            store.removeReviewCache(
+              account,
+              childId: target,
+              questionIds: ids.toSet(),
+              discardCommands: scope == 'questions',
+            ),
+      );
+      var outcome = 'stale';
+      backend.handle = (r) {
+        if (r.url.path.endsWith('/request_question_cleanup_confirmed')) {
+          if (outcome == 'lost') throw const SocketException('reply lost');
+          final stale = outcome == 'stale';
+          return MockSupabase.json(r, {
+            'code': stale ? 'PT409' : '42501',
+            'message': 'Request rejected',
+          }, status: stale ? 409 : 403);
+        }
+        if (r.url.path.endsWith('/cleanup_jobs')) {
+          expect(r.url.queryParameters['id'], 'eq.$job');
+          return MockSupabase.json(r, {
+            'child_id': child,
+            'scope': 'questions',
+            'question_ids': ['q'],
+            'draft_ids': [],
+            'status': 'completed',
+          });
+        }
+        expect(r.url.path.endsWith('/permanent-cleanup'), true);
+        return MockSupabase.json(r, {'job_id': job, 'status': 'completed'});
+      };
+      for (final attempt in ['stale', 'denied', 'lost']) {
+        outcome = attempt;
+        await expectLater(
+          repo.request(child, 'questions', ['q'], job, 'confirmed-digest'),
+          throwsA(
+            attempt == 'stale'
+                ? isA<CleanupPreviewChanged>()
+                : isA<Exception>(),
+          ),
+        );
+        expect((await store.commands(owner)).map((r) => r['command_id']), [
+          'answer',
+        ]);
+        expect(await store.read(owner, 'review-task:task'), isNotNull);
+      }
+      await repo.retry(job);
+      expect(
+        backend.calls.where((r) => r.url.path.endsWith('/permanent-cleanup')),
+        isEmpty,
+      );
+      expect(await store.commands(owner), isEmpty);
+      expect(await store.read(owner, 'review-task:task'), isNull);
+    },
+  );
+  test(
     'cleanup rejects mismatched receipts, failed workers and stale-account preview or completion',
     () async {
       final repo = SupabaseCleanupRepository(backend.client);
       backend.handle = (r) => MockSupabase.json(r, 'other-job');
       await expectLater(
-        repo.request(child, 'questions', ['q'], job, '永久删除'),
+        repo.request(child, 'questions', ['q'], job, 'confirmed-digest'),
         throwsStateError,
       );
       expect(

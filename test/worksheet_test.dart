@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -71,6 +71,24 @@ class FakeWorksheet implements WorksheetRepository {
     downloadedChildren.add(child);
     if (waitingForPdf case final pending?) return pending.future;
     return changed ? Uint8List.fromList('%PDF-changed'.codeUnits) : bytes;
+  }
+}
+
+class CancellableOutput extends FakeOutput
+    implements CancellableWorksheetShare {
+  final started = Completer<String>();
+  final done = Completer<bool>();
+  String? cancelled;
+  @override
+  Future<bool> shareRequest(Uint8List bytes, String filename, String request) {
+    started.complete(request);
+    return done.future;
+  }
+
+  @override
+  Future<void> cancelShare(String request) async {
+    cancelled = request;
+    done.complete(false);
   }
 }
 
@@ -359,6 +377,74 @@ void main() {
         isTrue,
       );
     },
+  );
+  for (final expired in [false, true]) {
+    testWidgets('sheet closes on ${expired ? 'PIN expiry' : 'logout'}', (
+      tester,
+    ) async {
+      final repo = FakeWorksheet(), output = CancellableOutput();
+      const target = WorksheetPdfScreen(
+        id: 'job',
+        familyId: 'family',
+        childId: 'sibling',
+      );
+      await mount(tester, repo, output: output, screen: target);
+      await tester.tap(find.text('分享文件'));
+      await tester.pump();
+      expect(output.started.isCompleted, true);
+      final request = await output.started.future;
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(WorksheetPdfScreen)),
+      );
+      if (expired) {
+        final until = scope.read(parentAuthorizedUntilProvider)!;
+        final now = scope.read(parentAuthorizationNowProvider)();
+        await tester.pump(
+          until.difference(now) + const Duration(milliseconds: 5),
+        );
+      } else {
+        scope.read(signingOutProvider.notifier).state = true;
+        await tester.pump();
+      }
+      expect(output.cancelled, request);
+      expect(find.text('已交给系统处理原始 PDF'), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'native iOS sheet reports completion or cancellation and passes the exact bytes',
+    (tester) async {
+      const channel = MethodChannel('learning_planet/worksheet_share');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      var completed = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return call.method == 'share' ? completed : null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final output = NativeWorksheetOutput();
+      const name = 'worksheet-84b2f418-341e-43e9-966b-f365cfb78220.pdf';
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      expect(await output.share(bytes, name), true);
+      expect(calls.single.arguments['bytes'], bytes);
+      expect(
+        calls.single.arguments['job'],
+        name.substring(10, name.length - 4),
+      );
+      expect(calls.single.arguments['request'], isNotEmpty);
+      await output.cancelShare(calls.single.arguments['request'] as String);
+      expect(calls.last.method, 'cancel');
+      completed = false;
+      expect(await output.share(bytes, name), false);
+      expect(
+        calls.last.arguments['request'],
+        isNot(calls.first.arguments['request']),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
   for (final scenario in [
     ('下载保存', 'PIN'),

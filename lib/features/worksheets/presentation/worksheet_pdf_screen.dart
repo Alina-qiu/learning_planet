@@ -1,8 +1,12 @@
-import 'dart:typed_data';
+import 'dart:async';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
+import 'package:uuid/uuid.dart';
+import '../../auth_family/application/family_providers.dart';
 import '../../auth_family/application/parent_child_access.dart';
 import '../data/worksheet_repository.dart';
 
@@ -12,7 +16,14 @@ abstract interface class WorksheetOutput {
   Future<bool> share(Uint8List bytes, String filename);
 }
 
-class NativeWorksheetOutput implements WorksheetOutput {
+abstract interface class CancellableWorksheetShare {
+  Future<bool> shareRequest(Uint8List bytes, String filename, String request);
+  Future<void> cancelShare(String request);
+}
+
+class NativeWorksheetOutput
+    implements WorksheetOutput, CancellableWorksheetShare {
+  static const _shareChannel = MethodChannel('learning_planet/worksheet_share');
   @override
   Future<bool> save(Uint8List bytes, String filename) async =>
       await FilePicker.saveFile(
@@ -30,7 +41,35 @@ class NativeWorksheetOutput implements WorksheetOutput {
   );
   @override
   Future<bool> share(Uint8List bytes, String filename) =>
-      Printing.sharePdf(bytes: bytes, filename: filename);
+      shareRequest(bytes, filename, const Uuid().v4());
+
+  @override
+  Future<bool> shareRequest(
+    Uint8List bytes,
+    String filename,
+    String request,
+  ) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) {
+      return Printing.sharePdf(bytes: bytes, filename: filename);
+    }
+    final file = RegExp(
+      r'^worksheet-([a-fA-F0-9-]{36})\.pdf$',
+    ).firstMatch(filename);
+    if (file == null) throw ArgumentError('试卷编号无效');
+    return await _shareChannel.invokeMethod<bool>('share', {
+          'request': request,
+          'job': file.group(1),
+          'bytes': bytes,
+        }) ??
+        false;
+  }
+
+  @override
+  Future<void> cancelShare(String request) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      await _shareChannel.invokeMethod<void>('cancel', {'request': request});
+    }
+  }
 }
 
 final worksheetOutputProvider = Provider<WorksheetOutput>(
@@ -77,6 +116,45 @@ class _PdfPreview extends ConsumerStatefulWidget {
 class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   late final ParentChildAccess? _opened;
   bool _closed = false, _busy = false;
+  ({CancellableWorksheetShare output, String request, Timer expires})? _share;
+
+  void _cancelShare() {
+    final share = _share;
+    _share = null;
+    if (share != null) {
+      share.expires.cancel();
+      share.output.cancelShare(share.request).ignore();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelShare();
+    super.dispose();
+  }
+
+  Future<bool> _sharePdf(
+    WorksheetOutput output,
+    Uint8List bytes,
+    String filename,
+  ) async {
+    if (output is! CancellableWorksheetShare) {
+      return output.share(bytes, filename);
+    }
+    final target = output as CancellableWorksheetShare;
+    final request = const Uuid().v4();
+    final expires = Timer(
+      _opened!.until.difference(ref.read(parentAuthorizationNowProvider)()),
+      _cancelShare,
+    );
+    _share = (output: target, request: request, expires: expires);
+    try {
+      return await target.shareRequest(bytes, filename, request);
+    } finally {
+      expires.cancel();
+      if (_share?.request == request) _share = null;
+    }
+  }
 
   @override
   void initState() {
@@ -103,7 +181,7 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
           ? output.save(bytes, filename)
           : action == 'print'
           ? output.print(bytes, filename)
-          : output.share(bytes, filename));
+          : _sharePdf(output, bytes, filename));
       if (mounted && _allowed && route?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(success ? '已交给系统处理原始 PDF' : '已取消')),
@@ -125,7 +203,10 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   @override
   Widget build(BuildContext context) {
     ref.listen(parentChildAccessProvider(widget.target), (_, access) {
-      if (!_closed && access != _opened) setState(() => _closed = true);
+      if (!_closed && access != _opened) {
+        _cancelShare();
+        setState(() => _closed = true);
+      }
     });
     final authorized = _allowed;
     final access = _opened;
