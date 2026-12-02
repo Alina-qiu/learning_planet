@@ -2,12 +2,16 @@
 
 核对日期为 2026-12-02。本文汇总当前交付范围及验收进度。[历次开发记录](PROGRESS.md)
 
-**Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
+**Android 本地联调版已可试用。** iOS 较早版本已完成未签名编译及指定模拟器测试。当前版的 iPhone 系统分享、APNs 推送、两端真机性能，以及跨家庭部署和连续家庭试用仍待验收。
 
-当前客户端为 `392e555`，配套服务端为 `d9b2b64`。DeepSeek 的错题分类、相似题和学习周报均由服务端代理，家庭默认关闭 AI。两个虚构家庭验证了三项成功、一次输入被拒后的脱敏处理、额度及重复提交。外部模型调用 0 次，模型费用 0 元。[本机验证日志](../build/review-income-20261202/model-local.log) · [个人与家庭使用](AI_ANALYSIS.md#本机使用-deepseek)
+当前客户端为 `6404679`，配套清理迁移为 `309139b`。家长核对删除范围后，如果另一人用所选题目生成了新卷，App 会要求重新预览。同一份确认重复提交仍然只有一个任务。本机数据库 482 项检查通过，22 个带历史数据的升级节点通过 46 项检查，私有 PDF 服务 6 项验证通过。[本版试用包与验证](../build/cleanup-confirmation-20261202/DELIVERY.md)
+
+本版 Flutter 1,129 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.458 秒。[测试结果](../build/cleanup-confirmation-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/cleanup-confirmation-20261202/performance/verified-results.json)
+
+DeepSeek 的错题分类、相似题和学习周报均由服务端调用，家庭默认关闭 AI。两个虚构家庭验证了三项成功、一次输入被拒后的脱敏处理、额度及重复提交。外部模型调用 0 次，模型费用 0 元。[本机验证日志](../build/cleanup-confirmation-20261202/model-local.log) · [个人与家庭使用](AI_ANALYSIS.md#本机使用-deepseek)
 
 家长可从自动复习的金币、XP 和补发流水核对每道题应得，以及整次到账、待确认和拒绝金额。Android 16 模拟器上，两户家庭三题各应得 40 金币和 30 XP，每户先到账 50 金币和 90 XP，另 70 金币由家长批准或拒绝。数据库 477 项、历史带数据升级 44 项、钱包 HTTP 联调 8 项和 Flutter 1,118 项均通过。[试用包与验证记录](../build/review-income-20261202/DELIVERY.md)
-当前客户端为 `cc037a3`，配套服务端为 `ca02575`。家长点击兑换流水，可以核对申请时的奖励名称、金额、规则和处理结果。即使同一分钟有两笔同额兑换、商品后来改名下架，也能查到各自的原申请。旧版产生的冻结记录升级后同样可查。[账本操作](WALLET_ADJUSTMENT_DETAILS.md) · [本版安装包与验收](../build/redemption-sources-20261202/DELIVERY.md)
+客户端 `cc037a3` 与服务端 `ca02575` 增加了兑换流水溯源。家长可以核对申请时的奖励名称、金额、规则和处理结果。即使同一分钟有两笔同额兑换、商品后来改名下架，也能查到各自的原申请。旧版产生的冻结记录升级后同样可查。[账本操作](WALLET_ADJUSTMENT_DETAILS.md) · [该版验收](../build/redemption-sources-20261202/DELIVERY.md)
 
 服务端 `79b1fa1` 已支持孩子离线填“不会”，恢复联网后正常判错、结算并安排次日复习。另一户锁住钱包时，到期兑换仍可独立退款。练习卷只排印勾选的内容，本机实物完整保留了 3,596 字解析。该版 103 份迁移通过 469 项数据库检查和 40 项带数据升级检查。[上一版交付](../build/classroom-review-20261202/DELIVERY.md) · [试用步骤](LOCAL_DEBUG.md)
 
@@ -152,7 +156,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 客户端 | Flutter 3.47.4 / Dart 3.13.3、Riverpod | Android可构建；[iOS Debug/Release](IOS_BUILD.md)已通过CI未签名编译及资源检查，尚未签名或真机运行 |
 | 本机数据 | Drift、SQLite3MultipleCiphers、安全存储 | 有原生模拟器加密检查；真机备份/锁屏/物理清理待验收 |
-| 后端 | Supabase PostgreSQL/Auth/Storage，105 份迁移至 103 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
+| 后端 | Supabase PostgreSQL/Auth/Storage，106 份迁移至 104 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
 | 服务端任务 | Deno Edge Functions、SQL维护任务 | PDF、删除、AI与推送入口已实现；托管Cron、监控告警尚待运行确认 |
 | 图片与OCR | image_picker、端侧图像处理、ML Kit中文识别 | 不通过云OCR识别；真实教材、手写、公式和设备权限待验证 |
 | PDF与拼音 | 服务端确定性PDF、中文字体、拼音规则库；客户端读取原始字节预览和导出 | 已有本机真实PDF证据；系统打印/分享及两端一致性待验收 |
@@ -248,7 +252,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | AC-07 PDF顺序/答案开关/预览一致 | [实际 PDF 联调](PDF_INTEGRATION.md)核对题目顺序和答案页，客户端比较预览与导出的文件字节 | `28e2394` 在 Android 16 模拟器从错题本筛选数学题，加入拼音，预览后经系统保存，文件与服务器 SHA-256 一致。[本版系统保存](../build/worksheet-picking-20261201/device/result.json) · [此前系统打印](../build/demo-20261127/android-print/verification.json) |
 | AC-08 多孩子隔离 | 两名孩子使用独立任务、余额和错题。Android 重连时停留在第二个孩子的首页，第一个孩子的离线操作仍只为本人结算一次。[界面回归](../test/child_switch_isolation_test.dart) · [设备与服务记录](../build/child-isolation-20261127/DELIVERY.md) | Android 和 iPhone 模拟器均通过。iOS 18.5 在线和断网时从小星切到小月再切回，六次界面核对通过。Android 完成任务后，iPhone 重连取得小星的 7 金币、5 XP，小月保有原来的 23 金币、11 XP。目标真机待验收。[配对作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45886513966) |
 | AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。新增的本机 Swift 回归覆盖写入去重记录时进入安静时段，以及系统受理通知期间取消或改期。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) · [本机 Swift 检查](../build/reminder-delivery-20261201/native/REPORT.md) | 此前独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
-| AC-10 清楚说明并在承诺期限内注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。另以 48 小时前签发的凭据验证 74 个 S3 对象、过期租约、分页续办及其他家庭文件。[真实注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |
+| AC-10 清楚说明清理范围，按承诺期限注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。手动清理错题时，新增的关联练习卷会使旧预览失效，两份 PDF 都能继续下载。家长重新确认后，两份文件及答案快照才会删除。[清理预览](PERMANENT_CLEANUP.md) · [注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |
 | AC-11 三题唯一复习、全部作答自动结算 | [家长逐题奖励验收](../build/review-income-20261202/device/verified.json)。 API 36 与 API 29 对同一家庭独立登录。生成器重跑、零题孩子、系统拨快和拨慢 48 小时、离线冷启、逐题结果和任务奖励入账均有[同一家庭的验收记录](../build/ac11-device-acceptance/summary.json) | 两台 Android 模拟器连接本机服务通过。新版覆盖安装后保留三道答案和五项待同步操作，重放后任务及账本 ID 均相同 |
 
 ## 本次检查结果及下一阶段

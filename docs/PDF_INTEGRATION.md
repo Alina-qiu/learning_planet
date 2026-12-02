@@ -1,5 +1,7 @@
 # 本地真实 PDF 生成与清理验证
 
+在 iPhone 上分享练习卷时，App 会为这一次系统分享面板创建受文件保护的临时 PDF。分享结束或取消后会清理这份副本。如果 App 在面板打开时退出，下一次启动会回收遗留的临时文件。已经保存到「文件」或发给其他人的副本由接收者管理。系统面板的实际操作仍待 iPhone 验证。[iOS 文件处理](../ios/Runner/WorksheetShareFiles.swift)
+
 「生成历史」每五秒检查一次进行中的试卷。一次状态读取耗时超过五秒时，页面会等它返回，手动刷新也会沿用正在读取的结果。用每次七秒的回执复验，文件就绪后可以点「预览 / 导出」，页面随后停止轮询。实际 PDF 服务另外生成了混合练习和拼音练习，共三页。[慢网络页面回归](../build/classroom-worksheet-20261202/worksheets/result.json) · [本机服务与两份样张](../build/classroom-worksheet-20261202/worksheets/final/result.json)
 
 ## 从错题本或拼音词库按筛选组卷
