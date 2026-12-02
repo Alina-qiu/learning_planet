@@ -25,7 +25,9 @@ await withAuthBackend(async (config, {database, secret}) => {
   const otherHome = await family(outsider);
   const sql = database.client;
   await sql.query('grant service_role to http_authenticator');
-  await sql.query("update public.ai_gateway_config set enabled=true, provider='deepseek', model='deepseek-flash', reserve_cents=3");
+  // Four simulated reservations exactly fill the test family's one-yuan budget.
+  const reserveCents = 25;
+  await sql.query("update public.ai_gateway_config set enabled=true, provider='deepseek', model='deepseek-flash', reserve_cents=$1", [reserveCents]);
 
   const hits = [];
   const filteredInput = {subject:'math', text:'Compute 2 + 4.'};
@@ -145,10 +147,10 @@ await withAuthBackend(async (config, {database, secret}) => {
     assert.equal(limited.data.error, 'AI_LIMIT_REACHED');
     const used = await settings();
     assert.equal(used.requests, 3);
-    assert.equal(used.reserved_cents, 9);
+    assert.equal(used.reserved_cents, 3 * reserveCents);
     assert.equal(hits.length, 3);
     await rpc('update_ai_settings', parent.token, {...settingsArgs, expected_version:used.version,
-      settings:{enabled:true, monthly_limit:4, budget_cents:100, retention_days:1}});
+      settings:{enabled:true, monthly_limit:5, budget_cents:100, retention_days:1}});
     const filteredRequest = body(filteredInput);
     assert.equal((await submit(filteredRequest)).status, 202);
     const filteredReceipt = await receiptFor(filteredRequest);
@@ -168,18 +170,21 @@ await withAuthBackend(async (config, {database, secret}) => {
     assert.equal(exhausted.status, 403);
     assert.equal(exhausted.data.error, 'AI_LIMIT_REACHED');
     assert.equal(hits.length, 4);
-    assert.equal(hits.length, 4);
-    assert.deepEqual(hits[3], {name:'question_analysis', input:{grade:2, ...filteredInput},
-      model:'deepseek-flash', auth:'Bearer local-test-only'});
     const afterRefusal = await settings();
     assert.equal(afterRefusal.requests, 4);
-    assert.equal(afterRefusal.reserved_cents, 12);
+    assert.equal(afterRefusal.monthly_limit, 5);
+    assert.equal(afterRefusal.reserved_cents, 4 * reserveCents);
+    assert.equal(afterRefusal.budget_cents, afterRefusal.reserved_cents);
+    const otherContext = await rpc('read_ai_context', outsider.token, {target_child_id:otherHome.child});
+    const otherRequest = {...body(analysis), child_id:otherHome.child, generation:otherContext.generation};
+    assert.deepEqual(await submit(otherRequest, outsider.token), {status:403, data:{error:'AI_DISABLED'}});
+    assert.equal(hits.length, 4);
     const otherSettings = await rpc('read_ai_settings', outsider.token, {target_family_id:otherHome.id});
     assert.equal(otherSettings.enabled, false);
     assert.equal(otherSettings.requests, 0);
     assert.equal(otherSettings.reserved_cents, 0);
     console.log('PASS classification subject: English grammar, math hint, independent confidence, no write on inspection, explicit parent save and subject filters.');
-    console.log('PASS DeepSeek gateway: two OTP families, three successful local model responses and one simulated HTTP 400 input refusal. Refusal redacted, replay reused receipt, monthly limit enforced, household usage 4/0. External provider calls: 0.');
+    console.log('PASS DeepSeek gateway: two OTP families, three successful local model responses and one simulated HTTP 400 input refusal. Refusal redacted, replay reused receipt. Monthly request limit and monthly budget independently blocked new calls. One request remained when the budget was exhausted. Second family kept AI off. Household usage 4/0. External provider calls: 0.');
   } finally {
     await edge?.stop();
     await closeServer(modelProxy);

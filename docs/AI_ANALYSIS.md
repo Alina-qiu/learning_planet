@@ -72,7 +72,9 @@ where singleton;
 
 ## 本机使用 DeepSeek
 
-**零费用验证。** 在项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`，无需真实模型密钥。两户虚构家庭通过本机邮箱验证码登录。第一户完成三个模拟请求并达到月上限，再将额度调到四次，模拟供应商拒绝第四次输入。家长只收到脱敏回执，重复提交会读回同一结果。第一户占用四次额度，第二户仍为零。Deno 只可连接回环地址。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。日常用 `./scripts/local_backend.ps1 -KeepData` 启动时，AI 网关默认关闭。[完整联调脚本](../scripts/test_ai_gateway_integration.mjs) · [本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
+**零费用验证。** 在项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`。两户虚构家庭通过本机验证码登录。第一户依次取得错题分类、相似题和周报，达到每月 3 次上限。家长把上限调至 5 次后，第四次请求收到模拟的内容审核拒绝，重复提交会读回同一回执。测试设置每次预留 0.25 元，此时 1 元预算已用完，第五次请求在调用模型前被拦住。第二户保持 AI 关闭，尝试发送后用量仍为零。上述金额均为测试数据，模型服务只连接本机，实际费用为 0 元。[本轮验证记录](../build/family-ai-budget-20261202/deepseek-budget.log) · [完整联调脚本](../scripts/test_ai_gateway_integration.mjs)
+
+日常试用执行 `./scripts/local_backend.ps1 -KeepData` 即可启动服务，AI 网关默认关闭。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration` 复验。[本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
 
 **将来启用付费调用。** 在启动服务的 PowerShell 7 窗口设置以下参数。示例预留每次 10 分，试用者可按模型价格和实际用量调整。通过隐藏输入读取密钥，只供本次服务使用。
 
