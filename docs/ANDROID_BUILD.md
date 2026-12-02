@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-本机联调包 `9b8b87f` 修复了多图导入后旧编辑页覆盖识别结果的问题。旧版测试邮箱、家长 PIN 和持久家庭可继续使用。[安装包、校验与本版验证记录](../build/multiphoto-recovery-20261202/DELIVERY.md)
+本机联调包 `84bd883` 支持孩子独立生成、预览和导出无答案 PDF。要加答案或解析，可在同一台设备上交给家长输入 PIN。配套服务端使用迁移 108，已有测试家庭可用 `-KeepData` 启动。[安装包、校验与本版验证记录](../build/child-pdf-20261202/DELIVERY.md)
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可继续使用同一测试家庭。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
