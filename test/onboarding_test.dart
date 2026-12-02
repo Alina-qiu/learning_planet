@@ -586,6 +586,7 @@ void main() {
       expect(saved.coins, 15);
       expect(saved.xp, 12);
       expect(saved.expectedMinutes, 10);
+      expect(saved.toJson()['growth_category'], 'learning');
       expect(saved.startsOn, DateTime(2026, 11, 5));
       expect(find.text('首个任务已创建'), findsOneWidget);
       expect(tester.takeException(), isNull);

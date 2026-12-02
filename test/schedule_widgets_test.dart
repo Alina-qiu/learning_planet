@@ -7,6 +7,8 @@ import 'package:learning_planet/features/tasks/presentation/schedule_management_
 import 'package:learning_planet/features/tasks/domain/schedule_config.dart';
 import 'package:learning_planet/features/tasks/domain/schedule_snapshot.dart';
 import 'package:learning_planet/features/tasks/domain/task_priority.dart';
+import 'package:learning_planet/features/tasks/domain/task_reward_presets.dart';
+import 'package:learning_planet/features/tasks/domain/task_growth_category.dart';
 import 'package:learning_planet/features/tasks/data/schedule_repository.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'widget_test.dart' show FakeTaskRepository;
@@ -94,7 +96,20 @@ void main() {
     expect(find.byType(FloatingActionButton), findsNothing);
     expect(find.byTooltip('家长补签'), findsNothing);
   });
-  testWidgets('周期编辑器创建配置并安全释放输入控制器', (tester) async {
+  test('学习及阅读预设在成长月报中归类为学习，生活习惯由家长选择', () {
+    expect(
+      taskRewardPresets.map(
+        (key, preset) => MapEntry(key, preset.defaults['growth_category']),
+      ),
+      {
+        'study10': 'learning',
+        'study20': 'learning',
+        'reading20': 'learning',
+        'habit': 'general',
+      },
+    );
+  });
+  testWidgets('周期编辑器可调整预设的分类、优先级和目标时长', (tester) async {
     ScheduleConfig? saved;
     await tester.pumpWidget(
       MaterialApp(
@@ -105,8 +120,10 @@ void main() {
               onPressed: () async {
                 saved = await Navigator.of(context).push<ScheduleConfig>(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        ScheduleEditor(today: DateTime(2026, 9, 16)),
+                    builder: (_) => ScheduleEditor(
+                      today: DateTime(2026, 9, 16),
+                      defaults: taskRewardPresets['reading20']!.defaults,
+                    ),
                   ),
                 );
               },
@@ -124,6 +141,12 @@ void main() {
     await tester.tap(find.byType(DropdownButtonFormField<TaskPriority>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('挑战').last);
+    await tester.pumpAndSettle();
+    final category = find.byType(DropdownButtonFormField<TaskGrowthCategory>);
+    await tester.ensureVisible(category);
+    await tester.tap(category);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('探索').last);
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.widgetWithText(TextFormField, '目标时长（分钟）'),
@@ -157,10 +180,14 @@ void main() {
     expect(saved?.title, '每日阅读');
     expect(saved?.recurrence, ScheduleRecurrence.daily);
     expect(saved?.priority, TaskPriority.challenge);
+    expect(saved?.toJson()['growth_category'], 'exploration');
     expect(saved?.expectedMinutes, 30);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('只读计划显示完成率和已批准请假，隐藏修改入口', (tester) async {
+  testWidgets('孩子可核对每周、指定与一次性执行日，查看批准请假并展开完整日期', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 1600);
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -174,7 +201,10 @@ void main() {
                 {
                   'id': 'template-1',
                   'title': '阅读计划',
-                  'recurrence': 'daily',
+                  'recurrence': 'weekly',
+                  'recurrence_rule': {
+                    'weekdays': [4, 1, 4],
+                  },
                   'starts_on': '2026-09-16',
                   'ends_on': '2026-09-30',
                   'start_time': '16:00',
@@ -195,6 +225,38 @@ void main() {
                     'plan_bonus_tiers': [],
                   },
                 },
+                {
+                  'id': 'custom-template',
+                  'title': '拼音练习',
+                  'recurrence': 'custom',
+                  'recurrence_rule': {
+                    'dates': [
+                      '2026-09-29',
+                      '2026-09-17',
+                      '2026-09-25',
+                      '2026-09-23',
+                      '2026-09-17',
+                    ],
+                  },
+                  'starts_on': '2026-09-16',
+                  'ends_on': '2026-09-30',
+                  'start_time': '15:00',
+                  'due_time': '16:00',
+                  'coin_reward': 5,
+                  'xp_reward': 5,
+                },
+                {
+                  'id': 'one-time-template',
+                  'title': '博物馆参观',
+                  'recurrence': 'once',
+                  'recurrence_rule': {'date': '2026-09-19'},
+                  'starts_on': '2026-09-16',
+                  'ends_on': '2026-09-30',
+                  'start_time': '08:00',
+                  'due_time': '12:00',
+                  'coin_reward': 5,
+                  'xp_reward': 5,
+                },
               ],
             ),
           ),
@@ -211,7 +273,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('完成率 50.0%'), findsOneWidget);
-    expect(find.text('已批准请假：1 天'), findsOneWidget);
+    expect(find.text('每周 · 周一、周四 · 2026-09-16 至 2026-09-30'), findsOneWidget);
+    expect(find.text('一次性 · 2026-09-19'), findsOneWidget);
+    expect(find.text('已批准请假：2026-09-18'), findsOneWidget);
+    expect(find.text('2026-09-17、2026-09-23、2026-09-25'), findsOneWidget);
+    expect(find.text('2026-09-29'), findsNothing);
+    await tester.tap(find.text('执行日（共 4 天）'));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-09-29'), findsOneWidget);
     expect(find.text('批准请假'), findsNothing);
     expect(find.text('到期结算'), findsNothing);
     expect(find.byType(FloatingActionButton), findsNothing);

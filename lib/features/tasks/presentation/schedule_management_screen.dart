@@ -16,6 +16,61 @@ import 'plan_reward_fields.dart';
 import '../data/notification_scheduler.dart';
 import '../../reports/presentation/configuration_time_scope.dart';
 
+const _weekdaysInOrder = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+Widget _calendarDates(String label, Iterable<String> values) {
+  final dates = values.toSet().toList()..sort();
+  if (dates.isEmpty) return Text('$label：无');
+  if (dates.length <= 3) return Text('$label：${dates.join('、')}');
+  return ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    expandedAlignment: Alignment.centerLeft,
+    title: Text('$label（共 ${dates.length} 天）'),
+    subtitle: Text(dates.take(3).join('、')),
+    children: [Text(dates.skip(3).join('、'))],
+  );
+}
+
+Widget _scheduleDays(Map<String, dynamic> row) {
+  final rule = row['recurrence_rule'] as Map?;
+  final start = row['starts_on'];
+  final end = row['ends_on'];
+  final range = switch ((start, end)) {
+    (String first, String last) => ' · $first 至 $last',
+    (String first, _) => ' · 自 $first',
+    (_, String last) => ' · 至 $last',
+    _ => '',
+  };
+  switch (row['recurrence']) {
+    case 'once':
+      return Text('一次性 · ${rule?['date'] ?? '未指定执行日'}');
+    case 'weekly':
+      final weekdays = rule?['weekdays'] as List? ?? const [];
+      final selected = [
+        for (var day = 1; day <= 7; day++)
+          if (weekdays.contains(day)) _weekdaysInOrder[day - 1],
+      ];
+      return Text(
+        '每周 · ${selected.isEmpty ? '未指定执行日' : selected.join('、')}$range',
+      );
+    case 'custom':
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('指定日期$range'),
+          _calendarDates(
+            '执行日',
+            (rule?['dates'] as List? ?? const []).whereType<String>(),
+          ),
+        ],
+      );
+    case 'daily':
+      return Text('每天$range');
+    default:
+      return Text('周期任务$range');
+  }
+}
+
 Map<String, dynamic>? planFor(Map<String, dynamic> row) {
   final value = row['long_plans'];
   if (value is Map<String, dynamic>) return value;
@@ -487,9 +542,7 @@ class _ScheduleManagementScreenState
                                                     context,
                                                   ).textTheme.titleMedium,
                                                 ),
-                                                Text(
-                                                  '${const {'daily': '每天', 'once': '一次性', 'weekly': '每周', 'custom': '指定日期'}[row['recurrence']] ?? '周期任务'} · ${row['starts_on']} 至 ${row['ends_on']}',
-                                                ),
+                                                _scheduleDays(row),
                                                 Text(
                                                   '${row['start_time']}–${row['due_time']} · +${row['coin_reward']} 金币 / +${row['xp_reward']} XP',
                                                 ),
@@ -505,8 +558,17 @@ class _ScheduleManagementScreenState
                                                   Text(
                                                     '长期计划 · 达标 ${((plan['minimum_rate'] as num) * 100).round()}% · 终奖 ${plan['bonus_coins']} 金币 / ${plan['bonus_xp']} XP',
                                                   ),
-                                                  Text(
-                                                    '已批准请假：${(plan['plan_leaves'] as List? ?? []).length} 天',
+                                                  _calendarDates(
+                                                    '已批准请假',
+                                                    (plan['plan_leaves']
+                                                                as List? ??
+                                                            const [])
+                                                        .whereType<Map>()
+                                                        .map(
+                                                          (leave) =>
+                                                              leave['leave_date'],
+                                                        )
+                                                        .whereType<String>(),
                                                   ),
                                                   if (plan['progress']
                                                       case final Map progress)
@@ -968,9 +1030,7 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
                 children: [
                   for (var d = 1; d <= 7; d++)
                     FilterChip(
-                      label: Text(
-                        '周${['一', '二', '三', '四', '五', '六', '日'][d - 1]}',
-                      ),
+                      label: Text(_weekdaysInOrder[d - 1]),
                       selected: _weekdays.contains(d),
                       onSelected: (v) => setState(() {
                         if (v) {

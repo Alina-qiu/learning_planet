@@ -100,6 +100,59 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('首页区分同名每日任务，点第一张只完成今天的任务', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(500, 1500);
+    addTearDown(tester.view.reset);
+    TaskItem daily(int id, int day, {String status = 'ready'}) =>
+        TaskItem.fromJson({
+          ...ready(id, template: 'reading').toJson(),
+          'title': '每日阅读',
+          'scheduled_at': DateTime.utc(2026, 11, day, 5).toIso8601String(),
+          'due_at': DateTime.utc(2026, 11, day, 6).toIso8601String(),
+          'due_date': '2026-11-${day.toString().padLeft(2, '0')}',
+          'minimum_seconds': 0,
+          'status': status,
+        });
+    final yesterday = daily(1, 5), today = daily(2, 6);
+    final finished = daily(3, 6, status: 'completed'), tomorrow = daily(4, 7);
+    final repository = WorkloadTasks([yesterday, tomorrow, finished, today]);
+    await mount(tester, repository);
+    await tester.pumpAndSettle();
+    Finder card(TaskItem task) =>
+        find.byKey(ValueKey('home-task:$workloadChild:${task.id}'));
+    expect(
+      find.descendant(of: card(today), matching: find.text('今天 · 2026-11-06')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: card(yesterday),
+        matching: find.text('往日未完成 · 2026-11-05'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.getTopLeft(card(today)).dy,
+      lessThan(tester.getTopLeft(card(yesterday)).dy),
+    );
+    expect(
+      tester.getTopLeft(card(yesterday)).dy,
+      lessThan(tester.getTopLeft(card(finished)).dy),
+    );
+    expect(card(tomorrow), findsNothing);
+    await tester.tap(find.text('直接完成').first);
+    await tester.pumpAndSettle();
+    expect(
+      repository.tasks.singleWhere((task) => task.id == today.id).status,
+      TaskStatus.completed,
+    );
+    expect(
+      repository.tasks.singleWhere((task) => task.id == yesterday.id).status,
+      TaskStatus.ready,
+    );
+  });
+
   testWidgets(
     'only matching scheduled reminder slots change a ready card at the window boundaries',
     (tester) async {

@@ -53,20 +53,27 @@ class _HomeTaskListState extends ConsumerState<HomeTaskList>
           return const SliverToBoxAdapter(child: LinearProgressIndicator());
         }
         final today = DateUtils.dateOnly(value);
-        final visible = items
-            .where(
-              (task) =>
-                  !DateUtils.dateOnly(task.dueDate).isAfter(today) &&
-                  (!task.isTerminal ||
-                      DateUtils.isSameDay(task.dueDate, today)),
-            )
-            .toList();
-        if (visible.isEmpty) {
+        final todayTasks = <TaskItem>[];
+        final overdueTasks = <TaskItem>[];
+        final finishedToday = <TaskItem>[];
+        for (final task in items) {
+          if (DateUtils.isSameDay(task.dueDate, today)) {
+            (task.isTerminal ? finishedToday : todayTasks).add(task);
+          } else if (!task.isTerminal &&
+              DateUtils.dateOnly(task.dueDate).isBefore(today)) {
+            overdueTasks.add(task);
+          }
+        }
+        final ordered = [
+          ...TaskItem.ordered(todayTasks),
+          ...TaskItem.ordered(overdueTasks),
+          ...TaskItem.ordered(finishedToday),
+        ];
+        if (ordered.isEmpty) {
           return const SliverToBoxAdapter(
             child: Padding(padding: EdgeInsets.all(24), child: Text('暂无到期任务')),
           );
         }
-        final ordered = TaskItem.ordered(visible);
         final indices = {
           for (var i = 0; i < ordered.length; i++)
             'home-task:$childId:${ordered[i].id}': i,
@@ -92,6 +99,9 @@ class _HomeTaskListState extends ConsumerState<HomeTaskList>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     TaskHeading(task: task),
+                    Text(
+                      '${DateUtils.isSameDay(task.dueDate, today) ? '今天' : '往日未完成'} · ${scheduleDate(task.dueDate)}',
+                    ),
                     if (task.status == TaskStatus.scheduled ||
                         task.status == TaskStatus.ready)
                       _BeforeStartStatus(
