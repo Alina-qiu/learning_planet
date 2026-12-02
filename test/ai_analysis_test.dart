@@ -13,6 +13,7 @@ import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/ai/data/ai_repository.dart';
 import 'package:learning_planet/features/ai/presentation/ai_analysis_screen.dart';
 import 'package:learning_planet/features/ai/presentation/ai_settings_screen.dart';
+import 'package:learning_planet/features/ai/presentation/ai_submission_feedback.dart';
 import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/domain/family.dart'
@@ -61,6 +62,7 @@ class FakeAi implements AiRepository {
   String status = 'unknown';
   int submits = 0, ends = 0;
   bool loseReply = false, failEnd = false;
+  Object? submitError;
   final operations = <String>[];
   @override
   Future<Map<String, dynamic>> settings(String id) async => {...config};
@@ -104,6 +106,7 @@ class FakeAi implements AiRepository {
     operations.add(operation);
     if (operation == 'submit') {
       submits++;
+      if (submitError case final error?) throw error;
       status = 'completed';
       result = output();
       if (loseReply) {
@@ -237,6 +240,44 @@ Future<_GatedAi> _reviewable() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final (code, message) in [
+    ('AI_LIMIT_REACHED', '剩余预算不足'),
+    ('AI_DISABLED', '家庭 AI 已关闭'),
+    ('AI_UNAVAILABLE', '模型服务暂不可用'),
+  ]) {
+    testWidgets('classification shows pre-dispatch denial $code', (
+      tester,
+    ) async {
+      final repo = FakeAi()
+        ..submitError = FunctionException(
+          status: 403,
+          details: {'error': code},
+        );
+      await tester.pumpWidget(app(repo, screen));
+      await tester.pumpAndSettle();
+      await tap(tester, '我已去除隐私信息，同意发送这些文字进行本次分析');
+      await tap(tester, '发送本次分析');
+      expect(find.textContaining(message), findsWidgets);
+      expect(find.textContaining('未能确认结果'), findsNothing);
+      expect(repo.draft?['input'], question);
+      await tap(tester, '核对原请求');
+      expect(repo.operations, ['inspect', 'submit', 'inspect']);
+      expect(repo.ends, 0);
+    });
+  }
+  testWidgets('both local settings explain why AI is idle before a request', (
+    tester,
+  ) async {
+    final repo = FakeAi();
+    repo.config['enabled'] = false;
+    repo.config['available'] = false;
+    await tester.pumpWidget(app(repo, screen));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('家庭 AI 已关闭'), findsOneWidget);
+    expect(find.textContaining('模型服务暂不可用'), findsOneWidget);
+    expect(find.textContaining('可继续手工录题'), findsOneWidget);
+    expect(repo.operations, isEmpty);
+  });
   for (final mode in [
     'subject only',
     'details only',
@@ -795,11 +836,13 @@ void main() {
     final sent = <Map<String, dynamic>>[];
     String status = 'unknown';
     bool mismatch = false, loseSubmit = false;
+    (int, Object)? edgeError;
     Completer<void>? hold;
     setUp(() async {
       store = OfflineStore(NativeDatabase.memory());
       sent.clear();
       status = 'unknown';
+      edgeError = null;
       mismatch = false;
       loseSubmit = false;
       hold = null;
@@ -836,6 +879,9 @@ void main() {
           sent.add(body);
           await hold?.future;
           if (request.url.path.endsWith('/ai-analysis')) {
+            if (edgeError case (final code, final details)) {
+              return reply(details, code);
+            }
             status = 'running';
             if (loseSubmit) {
               loseSubmit = false;
@@ -860,6 +906,39 @@ void main() {
       await client.dispose();
       await store.close();
     });
+    test(
+      'SDK decodes exact pre-dispatch errors and preserves uncertain receipts',
+      () async {
+        final draft = await repo.prepare('family', 'child', question);
+        final request = draft['request_id'] as String;
+        for (final (code, details, message) in [
+          (403, {'error': 'AI_LIMIT_REACHED'}, '剩余预算不足'),
+          (403, {'error': 'AI_SOURCE_CHANGED'}, '原题已更新'),
+          (403, {'error': 'AI_REPORT_CHANGED'}, '本周统计已更新'),
+          (503, {'error': 'AI_UNAVAILABLE'}, '模型服务暂不可用'),
+          (503, {'error': 'AI_INSPECT_ORIGINAL_REQUEST'}, null),
+          (503, {'error': 'AI_LIMIT_REACHED'}, null),
+          (403, {'error': 'OTHER_AI_LIMIT_REACHED'}, null),
+          (403, 'AI_LIMIT_REACHED', null),
+          (401, {'error': 'AI_DISABLED'}, null),
+        ]) {
+          edgeError = (code, details);
+          await expectLater(
+            repo.resolve('child', request, 'submit'),
+            throwsA(
+              isA<FunctionException>().having(
+                aiSubmissionDenialMessage,
+                'specific notice',
+                message == null ? isNull : contains(message),
+              ),
+            ),
+          );
+          expect(await repo.pending('child'), draft);
+        }
+        expect(sent.every((body) => body['request_id'] == request), isTrue);
+        expect(sent, hasLength(9));
+      },
+    );
     test(
       'request is stored before sending and resumed after unknown acknowledgement with identical immutable input',
       () async {

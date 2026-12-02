@@ -12,6 +12,7 @@ import '../data/ai_repository.dart';
 import '../data/similar_question_repository.dart';
 import 'ai_analysis_screen.dart' show aiDifficultyLabels;
 import 'ai_settings_screen.dart';
+import 'ai_submission_feedback.dart';
 
 class SimilarQuestionsScreen extends StatelessWidget {
   const SimilarQuestionsScreen({
@@ -59,6 +60,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
       _showAnswers = false,
       _feedbackSent = false;
   String? _error;
+  String? _submissionDenial;
   bool _closed = false;
   late final ParentChildAccess? _entryAccess;
   ({String family, String child}) get _target =>
@@ -140,6 +142,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
     setState(() {
       _busy = true;
       _error = null;
+      _submissionDenial = null;
     });
     try {
       await action();
@@ -147,6 +150,10 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
       if (isAiAccessDenied(error)) {
         _closeAccess();
       } else if (_allowed) {
+        if (aiSubmissionDenialMessage(error) case final message?) {
+          setState(() => _submissionDenial = message);
+          return;
+        }
         setState(
           () => _error = _source == null
               ? '未能确认原题或当前隐私设置，请重新加载。'
@@ -582,14 +589,15 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
                         : _generate,
                     child: const Text('生成本次练习'),
                   ),
-                  if (_settings?['enabled'] != true ||
-                      _settings?['available'] != true)
-                    const Text('家庭 AI 未启用或服务尚未开放，仍可使用题库检索。'),
+                  if (aiAvailabilityMessage(_settings) case final message?)
+                    Text('${message}仍可使用题库检索。'),
                 ],
                 if (_draft != null) ...[
+                  if (_submissionDenial case final message?)
+                    Semantics(liveRegion: true, child: Text(message)),
                   if (_same)
                     Text(
-                      '请求状态：${const {'unknown': '尚未提交', 'running': '处理中或结果尚未确认', 'completed': '已生成，待审核', 'failed': '未获得有效结果', 'cancelled': '已结束', 'discarded': '已清除', 'expired': '已过期'}[_receipt?['status']] ?? '待核对'}',
+                      '请求状态：${const {'unknown': '尚未收到处理回执', 'running': '处理中或结果尚未确认', 'completed': '已生成，待审核', 'failed': '未获得有效结果', 'cancelled': '已结束', 'discarded': '已清除', 'expired': '已过期'}[_receipt?['status']] ?? '待核对'}',
                     ),
                   Wrap(
                     spacing: 8,

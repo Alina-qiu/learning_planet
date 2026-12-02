@@ -60,6 +60,7 @@ class SimilarAi extends FakeAi {
     if (operation == 'submit') {
       operations.add(operation);
       submits++;
+      if (submitError case final error?) throw error;
       status = 'completed';
       result = generated();
       if (loseReply) {
@@ -230,6 +231,26 @@ void main() {
     await tester.tap(find.text(label));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'similar exercise shows pre-dispatch denial for a changed source',
+    (tester) async {
+      final ai = SimilarAi()
+        ..submitError = const FunctionException(
+          status: 403,
+          details: {'error': 'AI_SOURCE_CHANGED'},
+        );
+      await mount(tester, ai, SimilarRepo(ai));
+      await tap(tester, '已去除隐私信息，同意发送以上内容生成本次练习');
+      await tap(tester, '生成本次练习');
+      expect(find.textContaining('原题已更新或已移除'), findsWidgets);
+      expect(find.textContaining('家长授权已到期'), findsNothing);
+      expect(ai.draft?['input'], sourceInput);
+      await tap(tester, '核对原请求');
+      expect(ai.operations, ['inspect', 'submit', 'inspect']);
+      expect(ai.ends, 0);
+    },
+  );
 
   Future<void> ready(SimilarAi ai) async {
     await ai.prepare('family', 'child', sourceInput);

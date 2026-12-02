@@ -8,6 +8,7 @@ import '../../auth_family/presentation/child_profile_fields.dart'
     show textbookSubjects;
 import '../data/ai_repository.dart';
 import 'ai_settings_screen.dart';
+import 'ai_submission_feedback.dart';
 
 const aiReasonLabels = {
   'concept': '概念理解待核对',
@@ -41,6 +42,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
   bool _busy = false, _consent = false, _reviewed = false;
   bool _adoptSubject = false;
   String? _error, _closedMessage;
+  String? _submissionDenial;
   late final ParentChildAccess? _openedAccess;
   ModalRoute<dynamic>? _route;
   ({String family, String child}) get _target =>
@@ -107,6 +109,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _submissionDenial = null;
     });
     try {
       await action();
@@ -114,6 +117,10 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
       if (_canAct && isAiAccessDenied(error)) {
         _close('家长授权已到期，请返回首页重新验证 PIN');
       } else if (_canAct) {
+        if (aiSubmissionDenialMessage(error) case final message?) {
+          setState(() => _submissionDenial = message);
+          return;
+        }
         setState(() => _error = '未能确认结果，请检查网络、额度和家长授权，再核对原请求。不会自动再次发送。');
       }
     } finally {
@@ -304,10 +311,8 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                 if (_input['subject'] != null)
                   Text('学科：${textbookSubjects[_input['subject']]}'),
                 const Text('第三方模型可能保留安全审查记录。AI 会出错；错因仅是候选，需要结合作答判断。'),
-                if (_settings != null &&
-                    (_settings!['enabled'] != true ||
-                        _settings!['available'] != true))
-                  const Text('当前无法发送：家庭 AI 未启用或服务尚未开放。可继续手工录题。'),
+                if (aiAvailabilityMessage(_settings) case final message?)
+                  Text('${message}可继续手工录题。'),
                 OutlinedButton(
                   onPressed: _busy
                       ? null
@@ -345,8 +350,10 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                   ),
                 ],
                 if (_draft != null) ...[
+                  if (_submissionDenial case final message?)
+                    Semantics(liveRegion: true, child: Text(message)),
                   Text(
-                    '请求状态：${{'unknown': '尚未提交', 'running': '处理中或结果尚未确认', 'completed': '建议待审核', 'failed': '未获得有效建议', 'cancelled': '已结束', 'discarded': '结果已清除', 'expired': '建议已过期'}[status] ?? '需要核对'}',
+                    '请求状态：${{'unknown': '尚未收到处理回执', 'running': '处理中或结果尚未确认', 'completed': '建议待审核', 'failed': '未获得有效建议', 'cancelled': '已结束', 'discarded': '结果已清除', 'expired': '建议已过期'}[status] ?? '需要核对'}',
                   ),
                   if (status == 'running')
                     const Text('可稍后核对。即使离开页面也不会自动重复发送；长时间无结果可结束本次请求。'),

@@ -189,6 +189,26 @@ void main() {
   }
 
   testWidgets(
+    'weekly report shows pre-dispatch denial for a changed snapshot',
+    (tester) async {
+      final ai = WeeklyAi()
+        ..submitError = const FunctionException(
+          status: 403,
+          details: {'error': 'AI_REPORT_CHANGED'},
+        );
+      await mount(tester, ai, WeeklyReports());
+      await tap(tester, '同意发送以上汇总数据，生成本次周报');
+      await tap(tester, '生成本次 AI 周报');
+      expect(find.textContaining('本周统计已更新'), findsWidgets);
+      expect(find.textContaining('未能确认结果'), findsNothing);
+      expect(ai.draft?['input'], weeklyInput());
+      await tap(tester, '核对原请求');
+      expect(ai.operations, ['inspect', 'submit', 'inspect']);
+      expect(ai.ends, 0);
+    },
+  );
+
+  testWidgets(
     'weekly generation requires consent and a lost reply resolves without another model call',
     (tester) async {
       final ai = WeeklyAi()..loseReply = true, reports = WeeklyReports();

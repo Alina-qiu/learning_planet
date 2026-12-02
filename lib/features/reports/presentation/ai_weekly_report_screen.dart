@@ -5,6 +5,7 @@ import 'package:freezed_annotation/freezed_annotation.dart'
 import '../../auth_family/application/parent_child_access.dart';
 import '../../ai/data/ai_repository.dart';
 import '../../ai/presentation/ai_settings_screen.dart';
+import '../../ai/presentation/ai_submission_feedback.dart';
 import '../data/ai_weekly_report_repository.dart';
 import '../domain/learning_report.dart';
 
@@ -56,6 +57,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
   ModalRoute<dynamic>? _route;
   ValueNotifier<Map?>? _openEvidence;
   String? _error;
+  String? _submissionDenial;
   AiRepository get _ai => ref.read(aiRepositoryProvider);
   AiWeeklyReportRepository get _reports =>
       ref.read(aiWeeklyReportRepositoryProvider);
@@ -128,6 +130,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
     setState(() {
       _busy = true;
       _error = null;
+      _submissionDenial = null;
     });
     try {
       await action();
@@ -135,6 +138,10 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
       if (_canAct && isAiAccessDenied(error)) {
         _closeAccess();
       } else if (mounted && _canAct) {
+        if (aiSubmissionDenialMessage(error) case final message?) {
+          setState(() => _submissionDenial = message);
+          return;
+        }
         setState(
           () => _error = '未能确认结果。请先核对原请求；若数据已变化，可结束本次请求后重新查看统计。不会自动重新付费生成。',
         );
@@ -365,10 +372,8 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
                         },
                   child: const Text('AI 与隐私设置'),
                 ),
-                if (_settings != null &&
-                    (_settings!['enabled'] != true ||
-                        _settings!['available'] != true))
-                  const Text('AI 尚未启用或服务不可用；原有统计报告仍可查看。'),
+                if (aiAvailabilityMessage(_settings) case final message?)
+                  Text('${message}原有统计报告仍可查看。'),
                 if (!_same)
                   const Text('当前孩子有另一项 AI 请求或其他日期的周报。请返回对应入口核对，或结束原请求后继续。'),
                 if (_input != null)
@@ -406,9 +411,11 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
                   ),
                 ],
                 if (_draft != null) ...[
+                  if (_submissionDenial case final message?)
+                    Semantics(liveRegion: true, child: Text(message)),
                   if (_same)
                     Text(
-                      '请求状态：${const {'unknown': '尚未提交', 'running': '处理中或结果尚未确认', 'completed': '已生成', 'failed': '未获得有效结果', 'cancelled': '已结束', 'discarded': '已清除', 'expired': '已过期'}[_receipt?['status']] ?? '待核对'}',
+                      '请求状态：${const {'unknown': '尚未收到处理回执', 'running': '处理中或结果尚未确认', 'completed': '已生成', 'failed': '未获得有效结果', 'cancelled': '已结束', 'discarded': '已清除', 'expired': '已过期'}[_receipt?['status']] ?? '待核对'}',
                     ),
                   Wrap(
                     spacing: 8,
