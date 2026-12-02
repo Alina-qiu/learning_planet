@@ -2,9 +2,9 @@
 
 ## 当前安装包
 
-本机联调包 `97f3f95` 将今天待办排在往日未完成任务之前，标明任务日期。配合服务端迁移 115，长期计划到期后仍可暂停进行中的计时，家长能逐项核对超额金币。已有家庭可沿用原试用目录升级。[本版安装包与家庭试用](../build/family-task-rewards-20261203/DELIVERY.md) · [录题与无答案卷](../build/ocr-worksheet-fields-20261203/DELIVERY.md)
+本机联调包 `0efb52e` 配套服务端迁移 116。已有家庭可沿用原试用目录，升级后从家庭概览直接处理兑换。孩子可自行导出无答案卷，含答案或解析的卷由家长确认。[本版安装包与家庭试用](../build/pilot-home-20261203/DELIVERY.md)
 
-在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
+在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/pilot-home-20261203/android/app-local-debug.apk) · [联调包校验值](../build/pilot-home-20261203/android/app-local-debug.apk.sha256) · [普通包校验值](../build/pilot-home-20261203/android/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
 客户端 `cc037a3` 增加了兑换流水明细，配套服务端为 `ca02575`。已有试用家庭可用 `-KeepData` 启动新版电脑服务，再安装同一包名的本机联调版。打开孩子的账本后，家长可逐笔核对购买的是哪项奖励、申请时的价格及处理结果。[本版安装包与实测](../build/redemption-sources-20261202/DELIVERY.md)
 

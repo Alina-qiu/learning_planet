@@ -1,6 +1,6 @@
 # Android 本机联调
 
-在电脑启动本机服务后，可在 Android 模拟器或连接电脑的 Android 手机上打开“学习星球·本机”。工作区已有[本机联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk)，包名为 `com.learningplanet.learning_planet.local`。[联调 APK 的 SHA-256](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [Android 构建说明](ANDROID_BUILD.md)
+在电脑启动本机服务后，可在 Android 模拟器或连接电脑的 Android 手机上打开“学习星球·本机”。工作区已有[本机联调 APK](../build/pilot-home-20261203/android/app-local-debug.apk)，包名为 `com.learningplanet.learning_planet.local`。[联调 APK 的 SHA-256](../build/pilot-home-20261203/android/app-local-debug.apk.sha256) · [Android 构建说明](ANDROID_BUILD.md)
 
 想分几天试用同一个家庭，每次启动都使用 `-KeepData`。家庭、任务、账本和私有文件会保存在本项目的 `.learning-planet-trial` 目录。只做一次性演示时，可以省略此参数，每次得到独立的空环境。两种模式都使用测试邮箱、虚构昵称和示例图片。两户家庭分开记录试用结果时，可使用文末的[四周记录表](#四周家庭试用记录)。
 
@@ -12,7 +12,7 @@
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 115。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。升级后打开「金币与 XP 账本」，原有任务的待确认金币也会显示任务名称和日期。首次试用可以录入一张试卷照片，由家长确认标准答案，再切回孩子生成无答案卷。整个流程可以保持 AI 关闭。[本版安装包与家庭试用](../build/family-task-rewards-20261203/DELIVERY.md) · [照片样题](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请](../build/family-invitations-20261203/DELIVERY.md)
+当前电脑服务使用迁移 116。已有家庭先在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。升级后在「家庭概览与待处理事项」选中孩子，再点待审批或待履约，核对申请名称与冻结金额，即可处理原有申请。孩子可以从「错题本与拼音复习」自行导出无答案练习卷。整个流程可保持 AI 关闭。[本版安装包与核验记录](../build/pilot-home-20261203/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
@@ -43,7 +43,7 @@ $env:ANDROID_AVD_HOME = 'D:/learning-planet-tools/avd'
 $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 & $adb devices -l
 & $adb -s emulator-5580 reverse tcp:54321 tcp:54321
-& $adb -s emulator-5580 install -r ./build/app/outputs/flutter-apk/app-local-debug.apk
+& $adb -s emulator-5580 install -r ./build/pilot-home-20261203/android/app-local-debug.apk
 ```
 
 看到 `Success` 后，在设备上打开“学习星球·本机”。USB 断开或设备重启后，可重新执行上面的 `reverse` 命令。

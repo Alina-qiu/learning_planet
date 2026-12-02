@@ -10,7 +10,7 @@
 
 本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭、账本和文件。首次试用时工作盘空间不足，可按说明用 `-TrialDirectory` 选择 C 盘目录。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
 
-本机版 `97f3f95` 在首页显示每项任务的日期，先列今天待办。家长可按任务名称核对超额金币，孩子能看见自己选中的装扮。孩子可自行生成和导出无答案练习卷，导出答案或解析需要家长 PIN。[家庭试用版与验收记录](build/family-task-rewards-20261203/DELIVERY.md)
+本机版 `0efb52e` 支持孩子选题、排序并导出无答案练习卷。家长临时输入 PIN 核对孩子提交的错题，交还设备后，孩子开始复习会记为自主开始。家长可从家庭概览直接打开待审批或待履约兑换，重新设置积分时也能看见家庭已有奖励的实际价格与上下架状态。[试用包、组卷样例和核验记录](build/pilot-home-20261203/DELIVERY.md)
 
 另一位家长用受邀邮箱登录后，可从首页「更多 → 检查家庭邀请」加入，也可在首次创建家庭前检查。加入后，首页继续显示原来选中的孩子。邀请过期时，由管理员从成员列表续期。[家庭邀请操作](docs/FAMILY_MEMBERS.md) · [本版安装包与验收](build/family-invitations-20261203/DELIVERY.md)
 
