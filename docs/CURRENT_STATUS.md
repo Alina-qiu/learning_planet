@@ -4,13 +4,15 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
-当前客户端为 `1b14d72`，配套服务端为 `79b1fa1`。DeepSeek 的错题分类、相似题和学习周报均由服务端代理，家庭默认关闭 AI。本机使用两个虚构家庭、三次模拟响应验证了授权、额度及重复提交。外部模型调用 0 次，模型费用 0 元。[本机验证日志](../build/classroom-review-20261202/model-local.log) · [个人与家庭使用](AI_ANALYSIS.md#本机使用-deepseek)
+当前客户端为 `cc037a3`，配套服务端为 `ca02575`。家长点击兑换流水，可以核对申请时的奖励名称、金额、规则和处理结果。即使同一分钟有两笔同额兑换、商品后来改名下架，也能查到各自的原申请。旧版产生的冻结记录升级后同样可查。[账本操作](WALLET_ADJUSTMENT_DETAILS.md) · [本版安装包与验收](../build/redemption-sources-20261202/DELIVERY.md)
 
-孩子离线填“不会”后，恢复联网会正常判错、结算并安排次日复习。另一户锁住钱包时，到期兑换仍可独立退款。练习卷只排印勾选的内容，本机实物完整保留了 3,596 字解析。103 份迁移通过 469 项数据库检查和 40 项带数据升级检查。钱包流水目前能查看家长调账说明，区分同一分钟内的同额兑换仍需到兑换记录核对。[本轮交付](../build/classroom-review-20261202/DELIVERY.md) · [试用步骤](LOCAL_DEBUG.md)
+DeepSeek 的错题分类、相似题和学习周报均由服务端代理，家庭默认关闭 AI。本机使用两个虚构家庭、三次模拟响应验证了授权、额度及重复提交。外部模型调用 0 次，模型费用 0 元。[本机验证日志](../build/redemption-sources-20261202/model-local.log) · [个人与家庭使用](AI_ANALYSIS.md#本机使用-deepseek)
+
+服务端 `79b1fa1` 已支持孩子离线填“不会”，恢复联网后正常判错、结算并安排次日复习。另一户锁住钱包时，到期兑换仍可独立退款。练习卷只排印勾选的内容，本机实物完整保留了 3,596 字解析。该版 103 份迁移通过 469 项数据库检查和 40 项带数据升级检查。[上一版交付](../build/classroom-review-20261202/DELIVERY.md) · [试用步骤](LOCAL_DEBUG.md)
 
 服务端 `6940e03` 增加了错题原图保留期限，默认长期保存。两户家庭实测中，选择 30 天后只删除了符合期限的一份原图，另七份图像仍能读取且内容一致。另一次用真实时钟删除孩子时，在一次存储故障后自动重试，11 分 2 秒清理完成，同家庭另一名孩子的三份文件均保留。[原图功能交付记录](../build/original-photo-20261202/DELIVERY.md) · [原图保留规则](PERMANENT_CLEANUP.md#按家庭设置原图保留期限)
 
-Android 16 模拟器的最终安装包已从正常家庭设置入口验证保存、取消和重开。已登录家庭的三次 Release 冷启动均在 6 秒内显示完整可操作首页，最慢一次的观测上界为 5,532.41 毫秒。1,105 项 Flutter 测试、457 项数据库检查及 37 项带数据升级检查通过。[设置与重开记录](../build/original-photo-20261202/device/verified.json) · [逐次启动测量](../build/original-photo-20261202/performance/verified-results.json)
+本版 Android 16 模拟器的三次已登录 Release 冷启动均在 6 秒内显示完整可操作首页，最慢一次的观测上界为 5,525.31 毫秒。1,111 项 Flutter 测试、473 项数据库检查及 42 项带数据升级检查通过。[逐次启动测量](../build/redemption-sources-20261202/performance/verified-results.json) · [本版完整验证](../build/redemption-sources-20261202/DELIVERY.md)
 
 提交 `14da3e4` 增加了免计时打卡。最低有效时长为 0 的普通任务可在首页或任务中心直接完成。Android 16 模拟器上，两次直接打卡（一项离线）合计获得 20 金币、13 XP，重传没有新增账本记录，也没有增加学习时长或自主开始次数。按孩子删除时能保留其他孩子的首页选择、任务提醒和待同步的家长配置用时。99 份数据库迁移通过 453 项检查和 35 项带数据升级检查。[该版安装与验收](../build/family-revocation-20261202/DELIVERY.md) · [免计时打卡](TASK_SYSTEM.md)
 
@@ -206,7 +208,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | 3 / 3.1 角色、PIN与二次确认 | [家庭成员与权限](FAMILY_MEMBERS.md)、[PIN设置测试](../test/parent_pin_settings_test.dart)，服务端PIN与敏感操作确认 | 真机安全存储、两端权限失效；生物识别为可选方案，当前使用PIN |
 | 5.1 首次使用 | [孩子档案与引导](CHILD_PROFILE_ONBOARDING.md)、[创建恢复](FAMILY_CREATION_RELIABILITY.md)、[本机首用流程](LOCAL_DEBUG.md) | 新家庭真实首用、外部邮件与孩子独立操作 |
 | 6.3 长期计划 | 日历依照计划日期和重复规则接受请假。用第 400 天的计划日期连续提交两次，服务端只扣一天分母，保留原奖励。[请假回归](../build/family-trial-operations-20261202/plans/result.json) · [奖励编辑](PLAN_REWARD_EDITOR.md) · [离线计划](OFFLINE_SCHEDULES.md) | 真实计划周期、云端调度和两端操作 |
-| 6.4 经济与账本 | [库存](REWARD_INVENTORY.md)、[兑换恢复](ECONOMY_COMMANDS.md)、[审计明细](WALLET_ADJUSTMENT_DETAILS.md)、[真实并发报告](../build/concurrency_integration/results.json) | 真实家庭长期账本核对与经济平衡 |
+| 6.4 经济与账本 | 冻结、退款和兑现均可追溯到申请时的奖励，家长调账可追溯到操作者与原因。已用真实本机登录验证两笔同价兑换、商品改名和掉线后的核对。[明细操作](WALLET_ADJUSTMENT_DETAILS.md) · [本机联调](../build/redemption-sources-20261202/economy-final.log) · [库存](REWARD_INVENTORY.md) · [兑换恢复](ECONOMY_COMMANDS.md) | 真实家庭长期账本核对与经济平衡 |
 | 6.6 拼音练习 | 词条由家长确认。使用新版渲染器时，`lǜ4 shuǐ3` 在题页与答案页均印为 `lǜ shuǐ`，本机已通过真实组卷、下载与逐页核对。[词库](PINYIN_WORD_BANK.md) · [组卷验收](PDF_INTEGRATION.md) | Android 系统打印预览和另存 PDF 已通过；iPhone 系统打印、真实教材与多音字语境仍待验证。 |
 | 6.7 PDF生命周期 | [PDF集成](PDF_INTEGRATION.md)、[永久清理](PERMANENT_CLEANUP.md)、[本机文件恢复](BACKUP_RESTORE.md) | 真实30天保留期限、托管存储/调度与目标环境备份恢复 |
 | 6.8 静态成长与反馈 | [成长](GROWTH_AND_EVENTS.md)、[离线成长](OFFLINE_GROWTH.md)、[反馈](TASK_COMPLETION_FEEDBACK.md) | 目标手机音效/静音/减少动态效果、孩子可用性；未引入战斗数值或学习地图 |
@@ -221,7 +223,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `1b14d72` 在 Android 16 模拟器 3/3 次于 6 秒内显示完整可操作首页，最慢观测上界为 5,532.41 毫秒。`14da3e4` 在 Android 10 模拟器 11/12 次达标，一次原生崩溃，使用相同引擎的独立单行应用也复现此类崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `cc037a3` 在 Android 16 模拟器 3/3 次于 6 秒内显示完整可操作首页，最慢观测上界为 5,525.31 毫秒。`14da3e4` 在 Android 10 模拟器 11/12 次达标，一次原生崩溃，使用相同引擎的独立单行应用也复现此类崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
@@ -246,7 +248,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | AC-08 多孩子隔离 | 两名孩子使用独立任务、余额和错题。Android 重连时停留在第二个孩子的首页，第一个孩子的离线操作仍只为本人结算一次。[界面回归](../test/child_switch_isolation_test.dart) · [设备与服务记录](../build/child-isolation-20261127/DELIVERY.md) | Android 和 iPhone 模拟器均通过。iOS 18.5 在线和断网时从小星切到小月再切回，六次界面核对通过。Android 完成任务后，iPhone 重连取得小星的 7 金币、5 XP，小月保有原来的 23 金币、11 XP。目标真机待验收。[配对作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45886513966) |
 | AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。新增的本机 Swift 回归覆盖写入去重记录时进入安静时段，以及系统受理通知期间取消或改期。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) · [本机 Swift 检查](../build/reminder-delivery-20261201/native/REPORT.md) | 此前独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
 | AC-10 清楚说明并在承诺期限内注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。另以 48 小时前签发的凭据验证 74 个 S3 对象、过期租约、分页续办及其他家庭文件。[真实注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |
-| AC-11 三题唯一复习、全部作答自动结算 | API 36 与 API 29 对同一家庭独立登录。生成器重跑、零题孩子、系统拨快和拨慢 48 小时、离线冷启与逐题账本均有[同一家庭的验收记录](../build/ac11-device-acceptance/summary.json) | 两台 Android 模拟器连接本机服务通过。新版覆盖安装后保留三道答案和五项待同步操作，重放后任务及账本 ID 均相同 |
+| AC-11 三题唯一复习、全部作答自动结算 | API 36 与 API 29 对同一家庭独立登录。生成器重跑、零题孩子、系统拨快和拨慢 48 小时、离线冷启、逐题结果和任务奖励入账均有[同一家庭的验收记录](../build/ac11-device-acceptance/summary.json) | 两台 Android 模拟器连接本机服务通过。新版覆盖安装后保留三道答案和五项待同步操作，重放后任务及账本 ID 均相同 |
 
 ## 本次检查结果及下一阶段
 
