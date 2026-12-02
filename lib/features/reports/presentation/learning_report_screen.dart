@@ -238,6 +238,7 @@ class _LearningReportScreenState extends ConsumerState<LearningReportScreen> {
           if (report.configurationTime case final configuration?)
             _section('家长配置用时', [
               Text(configuration.label),
+              if (_period == 'week') Text(configuration.weeklyTargetLabel),
               const Text(
                 '本报告期间、整个家庭的任务与规则编辑用时。取消编辑也计入；后台、保存后的等待，以及超过2分钟的无操作时段不计入。',
               ),

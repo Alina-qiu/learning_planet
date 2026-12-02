@@ -25,6 +25,16 @@ class ConfigurationTime {
     return '已记录${seconds ~/ 60}分${seconds % 60}秒';
   }
 
+  String get weeklyTargetLabel {
+    if (milliseconds > const Duration(minutes: 10).inMilliseconds) {
+      return '已同步用时超过每周目标 10 分钟（按毫秒计算）。';
+    }
+    if (samples == 0 || partialWindow) {
+      return '计时记录不足，暂不能判断是否达到每周目标 10 分钟。';
+    }
+    return '已同步用时在每周目标 10 分钟以内。';
+  }
+
   static int _count(Object? value) {
     if (value is! num ||
         !value.isFinite ||

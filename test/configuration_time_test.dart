@@ -445,6 +445,34 @@ void main() {
     },
   );
 
+  test(
+    'weekly target uses recorded milliseconds and handles missing intervals',
+    () {
+      ConfigurationTime reading(int ms, {bool partial = false}) =>
+          ConfigurationTime.fromJson({
+            ...metrics(ms: ms, samples: 21),
+            'partial_window': partial,
+          });
+      final exact = reading(600000), over = reading(600001);
+      expect(exact.label, '已记录10分0秒');
+      expect(over.label, exact.label);
+      expect(exact.weeklyTargetLabel, contains('10 分钟以内'));
+      expect(over.weeklyTargetLabel, contains('超过每周目标'));
+      expect(
+        reading(600000, partial: true).weeklyTargetLabel,
+        contains('暂不能判断'),
+      );
+      expect(
+        reading(600001, partial: true).weeklyTargetLabel,
+        contains('超过每周目标'),
+      );
+      final empty = ConfigurationTime.fromJson(
+        metrics(ms: 0, samples: 0, parents: 0),
+      );
+      expect(empty.weeklyTargetLabel, contains('暂不能判断'));
+    },
+  );
+
   for (final editorName in ['task', 'reward', 'starter']) {
     final kind = editorName == 'task'
         ? ConfigurationKind.task
@@ -586,12 +614,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('家长配置用时'),
-        250,
-        scrollable: find.byType(Scrollable).last,
-      );
-      expect(find.text('已记录0分15秒'), findsOneWidget);
+      Future<void> readConfiguration() async {
+        await tester.scrollUntilVisible(
+          find.text('家长配置用时'),
+          250,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('已记录0分15秒'), findsOneWidget);
+      }
+
+      await readConfiguration();
+      expect(find.textContaining('每周目标'), findsNothing);
+      await tester.tap(find.text('周报 · 近7天'));
+      await tester.pumpAndSettle();
+      await readConfiguration();
+      expect(find.text('已同步用时在每周目标 10 分钟以内。'), findsOneWidget);
+      await tester.tap(find.text('月报'));
+      await tester.pumpAndSettle();
+      await readConfiguration();
+      expect(find.textContaining('每周目标'), findsNothing);
       expect(tester.takeException(), isNull);
       final container = ProviderScope.containerOf(
         tester.element(find.byType(MaterialApp)),
