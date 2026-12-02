@@ -6,7 +6,7 @@
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 108，Android 本机联调包使用客户端 `84bd883`。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[服务升级与复习验收](../build/review-restart-20261202/DELIVERY.md) · [本版安装包与无答案 PDF](../build/child-pdf-20261202/DELIVERY.md)
+当前电脑服务使用迁移 109，Android 本机联调包使用客户端 `c76bc9d`。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[服务升级与复习验收](../build/review-restart-20261202/DELIVERY.md) · [本版安装包与组卷恢复](../build/worksheet-recovery-20261202/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
