@@ -107,6 +107,26 @@ try {
   await client.query("select public.verify_parent_pin($1,'1234')", [family]);
   await check('PIN establishes a server authorization', async () =>
     assert.equal(await scalar('select public.has_parent_authorization($1)', [family]), true));
+  await check('returning a worksheet releases only its original PIN grant, including on replay', async () => {
+    const verify = () => scalar("select authorized_until::text from public.verify_parent_pin_timed($1,'1234')", [family]);
+    const release = expiration => client.query('select public.release_parent_authorization($1,$2)', [family, expiration]);
+    const authorized = () => scalar('select public.has_parent_authorization($1)', [family]);
+    const first = await verify();
+    const renewed = await verify();
+    assert.notEqual(first, renewed);
+    await release(first);
+    assert.equal(await authorized(), true);
+    await login(uid, 'session-b');
+    await release(renewed);
+    await login();
+    assert.equal(await authorized(), true);
+    await release(renewed);
+    await release(renewed);
+    assert.equal(await authorized(), false);
+    await verify();
+    await release(renewed);
+    assert.equal(await authorized(), true);
+  });
   await check('authorization does not carry to another session', async () => {
     await login(uid, 'session-b');
     assert.equal(await scalar('select public.has_parent_authorization($1)', [family]), false);
