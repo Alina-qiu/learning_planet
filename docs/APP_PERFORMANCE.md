@@ -2,6 +2,10 @@
 
 根据 2026-11-26 更新的 PRD 第 9 节，首页需在冷启动后 6 秒内显示孩子、任务和余额。主要列表首屏 <1.5 秒，任务完成反馈 <500 毫秒。页面应适应系统字号，儿童正文不小于 14sp。
 
+客户端 `1b14d72` 的签名 Release 在 Android 16 模拟器强停并冷启动三次。对同一个已登录、已有 75 道错题的家庭，孩子、余额、当天任务和可点击按钮的首次完整观测上界分别为 5,532.41、5,472.91、5,459.34 毫秒，均达到 6 秒要求。[三次实测](../build/original-photo-20261202/performance/verified-results.json)
+
+在 Android 10 模拟器上，上一版 `14da3e4` 的十二次冷启动有十一次在 6 秒内显示完整首页，一次因原生崩溃返回桌面。相同环境的系统「设置」连续启动 24 次成功。使用相同 Flutter 引擎、只显示一行文字的独立对照程序在三十次启动中也有一次同类崩溃和三次超时。仍需确定引擎、系统库与模拟器的影响，并在 Android 10 真机复测。[Android 10 试验与对照](../build/android10-recheck-20261202/REPORT.md)
+
 提交 `14da3e4` 的 Release 在 Android 16 模拟器上测试了已登录家庭的三次强停冷启动。逐次截图分别在 5,543.28、5,511.44 和 5,522.99 毫秒时确认孩子昵称、余额、当天任务和可点击按钮均可见，此后直到每次观察结束均保持可见。三次均达到 6 秒目标。测试家庭有 75 道错题，使用本机后端。首次安装、Android 和 iPhone 真机仍待测量。[三次测量记录](../build/family-revocation-20261202/performance/verified-results.json) · [最慢一次的首页截图](../build/family-revocation-20261202/performance/api36-home/candidate-home/1/frame-00.png)
 
 提交 `17e0db8` 在 Android 16 模拟器上对已登录家庭进行了三次强停冷启动。家庭有 75 道错题和 7 项普通任务。三次观察到完整可操作首页的时间上界约为 5.468、5.450、5.489 秒，3/3 次符合 6 秒目标。首次安装和 Android、iPhone 真机仍待测量。[逐次测量与截图](../build/family-pilot-20261202/performance-calendar/verified-results.json)

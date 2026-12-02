@@ -4,7 +4,7 @@
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可继续使用同一测试家庭。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
-本次月报版本的安装包、模拟器操作和校验值见[家庭试用交付记录](../build/family-pilot-20261202/DELIVERY.md)。
+客户端 `1b14d72` 增加了错题原图保留期限设置。已有试用家庭可先用 `-KeepData` 启动新版电脑服务，再安装同一包名的本机联调版。[本版安装包与实测](../build/original-photo-20261202/DELIVERY.md)
 
 ## 2026-11-27 双孩子共用设备基线
 
