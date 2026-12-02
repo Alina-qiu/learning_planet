@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-本机联调包支持孩子独立生成和导出无答案 PDF，重启后可在错题本继续同一份卷。家长新建任务模板或长期计划遇到断线时，可打开同一孩子的「计划与提醒」重试原申请。配套服务端使用迁移 110，已有测试家庭可用 `-KeepData` 启动。[本版安装包与验证记录](../build/family-schedule-20261203/DELIVERY.md) · [孩子组卷操作](../build/worksheet-recovery-20261202/DELIVERY.md)
+本机联调包 `55ef874` 支持孩子独立生成和导出无答案 PDF，重启后可在错题本继续同一份卷。家长新建任务模板或长期计划遇到断线时，可打开同一孩子的「计划与提醒」重试原申请。配套服务端已升至迁移 111，已有测试家庭可用原数据目录启动。[本版安装包与验证记录](../build/family-schedule-20261203/DELIVERY.md) · [家庭时区升级](../build/family-timezone-20261203/DELIVERY.md)
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 

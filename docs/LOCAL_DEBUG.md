@@ -12,7 +12,7 @@
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 110。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[本版安装包与任务创建恢复](../build/family-schedule-20261203/DELIVERY.md) · [孩子自主组卷](../build/worksheet-recovery-20261202/DELIVERY.md)
+当前电脑服务使用迁移 111。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[两户已有家庭的升级实测](../build/family-timezone-20261203/DELIVERY.md) · [本版安装包与组卷](../build/family-schedule-20261203/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
