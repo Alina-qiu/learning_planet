@@ -4,15 +4,17 @@
 
 ## 项目状态
 
-截至 2026-12-02，**Android 本机联调包已可试用**。可以在电脑的 Android 模拟器里用测试邮箱登录、创建家庭、完成任务和复习错题。App 会显示在电脑上读取验证码的命令。iOS 此前版本已通过未签名 Debug、Release 编译及 iPhone、iPad 模拟器检查。目标手机和云端服务仍待验收。[本机安装与登录](docs/LOCAL_DEBUG.md)
+截至 2026-12-03，**Android 本机联调包已可试用**。可以在电脑的 Android 模拟器里用测试邮箱登录、创建家庭、完成任务和复习错题。App 会显示在电脑上读取验证码的命令。iOS 此前版本已通过未签名 Debug、Release 编译及 iPhone、iPad 模拟器检查。目标手机和云端服务仍待验收。[本机安装与登录](docs/LOCAL_DEBUG.md)
 
 也可以在浏览器直接打开[离线 HTML 原型](docs/demo/index.html)，体验孩子做任务、复习错题、申请兑换和家长履约。演示 PIN 为 `2468`。它使用固定的示例学习日，数据保存在本机浏览器。需要转发单个文件时，运行 `node scripts/package_demo.mjs`，生成的文件为 `build/demo/learning-planet.html`。
 
-本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData`，下次用同一命令即可继续使用已有测试家庭、账本和文件。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
+本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭、账本和文件。首次试用时工作盘空间不足，可按说明用 `-TrialDirectory` 选择 C 盘目录。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
 
 DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭验证错题分类、相似题和学习周报，模型费用为 0 元。家长可从页面识别家庭开关、额度不足、原题或周报数据变化，并在网络中断时核对原请求。日常试用时 AI 默认关闭，两家可以各自建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/child-pdf-20261202/model-local.log)
 
 孩子可以从自己的错题和拼音词库选题，拖动调整顺序，用「生成无答案 PDF」自行预览、保存、打印或分享。如果提交后退出或断网，重开错题本，点「继续上次的无答案卷」即可找回这次提交。要附标准答案或解析时，再请家长输入 PIN 并设置。[新版安装包与操作](build/worksheet-recovery-20261202/DELIVERY.md)
+
+家长新建任务模板或长期计划后如果碰到断网，重开同一孩子的「计划与提醒」，点「重试原申请」即可找回服务端已创建的计划。首次使用时，家长从积分设置返回会结束本次临时 PIN 授权，可以直接把设备交回孩子。[本版安装包与验收](build/family-schedule-20261203/DELIVERY.md)
 
 此前已修复多图录题时旧页面覆盖识别结果的问题。每张图分别校对、同意上传和送审；第一张提交后退出，第二张仍可在本机草稿里继续。[试用包与验证记录](build/multiphoto-recovery-20261202/DELIVERY.md)
 

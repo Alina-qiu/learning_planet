@@ -4,9 +4,15 @@
 
 想分几天试用同一个家庭，每次启动都使用 `-KeepData`。家庭、任务、账本和私有文件会保存在本项目的 `.learning-planet-trial` 目录。只做一次性演示时，可以省略此参数，每次得到独立的空环境。两种模式都使用测试邮箱、虚构昵称和示例图片。两户家庭分开记录试用结果时，可使用文末的[四周记录表](#四周家庭试用记录)。
 
+这台电脑的 D 盘曾因剩余空间过低而无法保存 PDF，对象存储返回 `XMinioStorageFull`。**首次试用可直接把数据放在 C 盘**。在项目目录用 PowerShell 7 执行下方命令，参数指向一个尚未使用的专用子目录。照片、PDF 和数据库会写入这个目录，后续每次启动都使用同一路径。已有试用家庭请沿用原目录，切换路径会打开另一套试用数据。
+
+```powershell
+& ./scripts/local_backend.ps1 -KeepData -TrialDirectory (Join-Path $env:LOCALAPPDATA 'learning-planet-family-trial')
+```
+
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 109，Android 本机联调包使用客户端 `c76bc9d`。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[服务升级与复习验收](../build/review-restart-20261202/DELIVERY.md) · [本版安装包与组卷恢复](../build/worksheet-recovery-20261202/DELIVERY.md)
+当前电脑服务使用迁移 110。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[本版安装包与任务创建恢复](../build/family-schedule-20261203/DELIVERY.md) · [孩子自主组卷](../build/worksheet-recovery-20261202/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
@@ -15,7 +21,7 @@
 & ./scripts/local_backend.ps1 -KeepData
 ```
 
-看到 `LOCAL_BACKEND_READY http://127.0.0.1:54321` 后，保持这个窗口打开。服务仅监听电脑回环地址。已配置服务依赖的其他系统可用 `node scripts/local_backend.mjs start --keep-data` 启动。
+看到 `LOCAL_BACKEND_READY http://127.0.0.1:54321` 后，保持这个窗口打开。服务仅监听电脑回环地址。已配置服务依赖的其他系统可用 `node scripts/local_backend.mjs start --keep-data` 启动。要指定数据目录，加上 `--trial-directory <path>` 并将 `<path>` 换成实际路径。
 
 如果看到「错题图片存储服务已启动 60 秒，仍在准备中」，请保持当前窗口打开。启动器会继续等待同一个存储进程，从启动该进程算起最多 120 秒。存储接口返回成功、迁移和其余服务都就绪后才可登录。进程提前退出时，窗口会直接报告错误。
 

@@ -2,9 +2,9 @@
 
 ## 当前安装包
 
-本机联调包 `c76bc9d` 支持孩子拖动题目排序，独立生成和导出无答案 PDF。提交后重启 App，孩子可以在错题本继续同一份卷。配套服务端使用迁移 109，已有测试家庭可用 `-KeepData` 启动。[安装包与本版验证记录](../build/worksheet-recovery-20261202/DELIVERY.md)
+本机联调包支持孩子独立生成和导出无答案 PDF，重启后可在错题本继续同一份卷。家长新建任务模板或长期计划遇到断线时，可打开同一孩子的「计划与提醒」重试原申请。配套服务端使用迁移 110，已有测试家庭可用 `-KeepData` 启动。[本版安装包与验证记录](../build/family-schedule-20261203/DELIVERY.md) · [孩子组卷操作](../build/worksheet-recovery-20261202/DELIVERY.md)
 
-在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可继续使用同一测试家庭。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
+在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
 客户端 `cc037a3` 增加了兑换流水明细，配套服务端为 `ca02575`。已有试用家庭可用 `-KeepData` 启动新版电脑服务，再安装同一包名的本机联调版。打开孩子的账本后，家长可逐笔核对购买的是哪项奖励、申请时的价格及处理结果。[本版安装包与实测](../build/redemption-sources-20261202/DELIVERY.md)
 
