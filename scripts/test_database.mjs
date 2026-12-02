@@ -59,6 +59,7 @@ import { daytimeReviewZone } from './fixtures/review_generation.mjs';
 import { worksheetVersionCases } from './test_worksheet_version_cases.mjs';
 import { walletAdjustmentDetailsCases } from './test_wallet_adjustment_details_cases.mjs';
 import { redemptionLedgerDetailsCases } from './test_redemption_ledger_details_cases.mjs';
+import { reviewRewardStatementCases } from './test_review_reward_statement_cases.mjs';
 import { RENDERER_VERSION } from '../supabase/functions/_shared/worksheet_pdf.mjs';
 
 let postgres;
@@ -1244,6 +1245,7 @@ try {
   await worksheetVersionCases({client,scalar,login,denied,check,otherUid});
   await walletAdjustmentDetailsCases({client,scalar,login,denied,check});
   await redemptionLedgerDetailsCases({client,scalar,login,denied,check});
+  await reviewRewardStatementCases({client,scalar,login,denied,check});
   await cleanupProgressCases({client,scalar,login,check,family,uid});
   await accountDeletionCases({client,scalar,login,denied,check,otherUid});
   console.log(`All ${passed} database checks passed.`);

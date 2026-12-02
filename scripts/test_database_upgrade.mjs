@@ -282,6 +282,33 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020102_redemption_ledger_details.sql', ['102: completed review with earned and capped coins predates wallet statements', async () => {
+    await clearIdentity();
+    const user = randomUUID();
+    await client.query('insert into auth.users values($1,$2)', [user, 'review-statement-upgrade@example.test']);
+    await login(user);
+    const family = await scalar("select public.onboard_family('Review income',$1,'Child',2::smallint)", [await daytimeReviewZone(scalar)]);
+    const child = await scalar('select id from public.children where family_id=$1', [family]);
+    await scalar("select public.set_parent_pin($1,'2468')", [family]);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    await scalar('select public.set_daily_coin_limit($1,10)', [child]);
+    const questions = [];
+    for (const prompt of ['2 + 2', '1 + 3']) {
+      questions.push(await scalar('select public.save_review_question($1,$2)', [child,
+        {kind:'question', subject:'math', prompt, answers:['4'], ocr_confirmed:true}]));
+    }
+    const task = await scalar('select public.generate_daily_wrong_review_task($1)', [child]);
+    await scalar('select public.start_task($1)', [task]);
+    for (const question of questions) {
+      await scalar("select public.submit_review_answer($1,$2,'4',$3,2::smallint)", [task, question, randomUUID()]);
+    }
+    const page = await scalar("select public.economy_page($1,$2,'ledger')", [child, family]);
+    const entry = page.items.find(row => row.source_id === task && row.asset_type === 'coin');
+    assert.ok(entry && !Object.hasOwn(entry,'review_task_id'));
+    assert.deepEqual(await wallet(child), {coins:10, frozen:0, xp:30});
+    const review = await scalar('select public.load_review_task($1)', [task]);
+    data.reviewStatement = {user, family, child, task, entry, prompts:review.items.map(item => item.prompt_snapshot ?? item.prompt)};
+  }]],
   ['202612020101_worksheet_long_explanations.sql', ['101: historical redemption freeze has a stable ledger ID and no display title', async () => {
     await authorize();
     const page = await scalar("select public.economy_page($1,$2,'ledger')", [data.child, data.family]);
@@ -418,6 +445,24 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('pre-upgrade review ledger keeps its identity, original question order, coins and pending amount', async () => {
+    const {user, family, child, task, entry, prompts} = data.reviewStatement;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    const load = () => scalar('select public.review_reward_statement($1,$2)', [child, entry.id]);
+    const detail = await load();
+    assert.deepEqual(detail.entry, {id:entry.id, asset_type:entry.asset_type, amount:entry.amount,
+      source_type:entry.source_type, source_id:task});
+    assert.deepEqual([...prompts].sort(), ['1 + 3','2 + 2']);
+    assert.deepEqual(detail.items.map(item => [item.prompt,item.result,item.reward_coins,item.reward_xp]),
+      prompts.map(prompt => [prompt,true,15,15]));
+    assert.deepEqual(detail.totals, {earned_coins:30, earned_xp:30, credited_coins:10, credited_xp:30, pending_coins:20, rejected_coins:0});
+    assert.deepEqual(await load(), detail);
+    const page = await scalar("select public.economy_page($1,$2,'ledger')", [child, family]);
+    assert.equal(page.items.find(row => row.id === entry.id).review_task_id, task);
+    assert.deepEqual(await wallet(child), {coins:10, frozen:0, xp:30});
+    await authorize();
+  });
   await check('resubmitting the pre-upgrade offline answer with its original command ID settles it once as incorrect', async () => {
     const {user, child, answer} = data.pinyinOutbox;
     await login(user);
@@ -625,6 +670,11 @@ try {
     assert.deepEqual(await wallet(data.reviewChild), {coins: 10, frozen: 0, xp: 10});
     await scalar('select public.complete_task($1,$2)', [data.review, randomUUID()]);
     assert.equal(await scalar('select count(*)::int from public.ledger_entries where source_id=$1', [data.review]), 2);
+    const entry = await scalar("select id from public.ledger_entries where source_id=$1 and asset_type='xp'", [data.review]);
+    const statement = await scalar('select public.review_reward_statement($1,$2)', [data.reviewChild,entry]);
+    assert.equal(statement.task.review_reward_policy, 1);
+    assert.deepEqual(statement.items.map(i => [i.reward_coins,i.reward_xp]), [[null,null],[null,null]]);
+    assert.deepEqual(statement.totals, {earned_coins:10, earned_xp:10, credited_coins:10, credited_xp:10, pending_coins:0, rejected_coins:0});
   });
   await check('approved legacy redemption fulfills without refreezing or duplicate spending', async () => {
     await authorize();

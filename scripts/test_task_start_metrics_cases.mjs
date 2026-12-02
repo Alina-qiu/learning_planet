@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {daytimeReviewZone} from './fixtures/review_generation.mjs';
 
 export async function taskStartMetricsCases({client,scalar,login,denied,check}) {
   const owner=randomUUID(),outsider=randomUUID();await client.query('reset role');
   for(const id of [owner,outsider]) await client.query('insert into auth.users values($1,$2)',[id,`${id}@start.test`]);
   const auth=async()=>login(owner,'start-metrics-session');
-  await auth();await scalar("select public.onboard_family('Start metrics','America/New_York','Initial',2::smallint)");
+  await auth();await scalar("select public.onboard_family('Start metrics',$1,'Initial',2::smallint)",[await daytimeReviewZone(scalar)]);
   const family=await scalar('select family_id from public.family_members where user_id=$1',[owner]);
   await scalar("select public.set_parent_pin($1,'2468')",[family]);await scalar("select public.verify_parent_pin($1,'2468')",[family]);
   const child=await scalar("select public.create_child($1,'Start child',2::smallint)",[family]);
