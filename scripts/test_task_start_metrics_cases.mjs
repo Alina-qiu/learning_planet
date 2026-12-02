@@ -98,6 +98,7 @@ export async function taskStartMetricsCases({client,scalar,login,denied,check}) 
   await check('start rate uses executable due-date cohorts, approved leave, exact window bounds and family daylight saving',async()=>{
     reportChild=await scalar("select public.create_child($1,'Start report',2::smallint)",[family]);
     await client.query('reset role');
+    await client.query("update public.families set timezone='America/New_York' where id=$1",[family]);
     const template=await scalar("insert into public.task_templates(child_id,title) values($1,'Excused') returning id",[reportChild]);
     const plan=await scalar('insert into public.long_plans(template_id,minimum_rate,bonus_coins,bonus_xp) values($1,1,0,0) returning id',[template]);
     await client.query("insert into public.plan_leaves values($1,'2026-03-08','approved')",[plan]);
