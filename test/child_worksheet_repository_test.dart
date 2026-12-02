@@ -106,8 +106,9 @@ void main() {
     () async {
       final requested = Completer<void>(), release = Completer<void>();
       backend.handle = (r) async {
-        if (r.url.pathSegments.last == 'read_child_worksheet')
+        if (r.url.pathSegments.last == 'read_child_worksheet') {
           return MockSupabase.json(r, manifest);
+        }
         requested.complete();
         await release.future;
         return http.Response.bytes(
