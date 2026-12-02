@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import '../domain/pinyin_import.dart';
 import '../domain/error_reason.dart';
 import '../domain/ocr_fields.dart';
+import '../domain/review_answers.dart';
 import '../../ai/presentation/ai_analysis_screen.dart';
 
 class ReviewQuestionEditor extends StatefulWidget {
@@ -58,6 +59,9 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
   final _fieldConfirmed = <String>{};
   bool get _hasFields =>
       widget.fromImage && widget.ocrResult != null && !widget.pinyin;
+  int get _answerLimit => widget.childSubmission
+      ? maxChildReferenceAnswerCharacters
+      : maxGradingAnswerCharacters;
   Map<String, TextEditingController> get _fieldControllers => {
     'prompt': _prompt,
     'options': _options,
@@ -121,6 +125,25 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
     _reason = TextEditingController(text: row?['error_reason'] as String?);
     _reasonTags = questionErrorReasons(row ?? {}).toSet();
     _subject = widget.pinyin ? 'chinese' : row?['subject'] as String? ?? 'math';
+    void watchText(TextEditingController controller, {String? field}) {
+      var previous = controller.text;
+      controller.addListener(() {
+        // Selection and IME composing ranges can change while the wording stays the same.
+        if (controller.text == previous) return;
+        previous = controller.text;
+        if (widget.fromImage && (field != null || controller == _answers)) {
+          setState(() {
+            if (field != null) _fieldConfirmed.remove(field);
+            _ocrConfirmed = false;
+          });
+        }
+        _draftChanged();
+      });
+    }
+
+    for (final entry in _fieldControllers.entries) {
+      watchText(entry.value, field: entry.key);
+    }
     for (final controller in [
       _answers,
       _context,
@@ -128,24 +151,8 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
       _reason,
       _explanation,
     ]) {
-      controller.addListener(_draftChanged);
+      watchText(controller);
     }
-    for (final entry in _fieldControllers.entries) {
-      entry.value.addListener(() {
-        if (_hasFields) {
-          setState(() {
-            _fieldConfirmed.remove(entry.key);
-            _ocrConfirmed = false;
-          });
-        }
-        _draftChanged();
-      });
-    }
-    _answers.addListener(() {
-      if (widget.fromImage && _ocrConfirmed) {
-        setState(() => _ocrConfirmed = false);
-      }
-    });
   }
 
   Map<String, dynamic> get _draftData => {
@@ -354,11 +361,20 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
       ).showSnackBar(const SnackBar(content: Text('请先确认语境及标准读音')));
       return;
     }
-    final answers = _answers.text
-        .split('\n')
-        .map((v) => v.trim())
-        .where((v) => v.isNotEmpty)
-        .toList();
+    final answers = <String>[];
+    for (final (index, line) in _answers.text.split('\n').indexed) {
+      final answer = line.trim();
+      if (answer.runes.length > _answerLimit) {
+        final label = widget.childSubmission ? '参考答案' : '标准答案';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('第${index + 1}行$label超过$_answerLimit字，请修改后再保存。'),
+          ),
+        );
+        return;
+      }
+      if (answer.isNotEmpty) answers.add(answer);
+    }
     if ((!widget.childSubmission && answers.isEmpty) || answers.length > 5) {
       ScaffoldMessenger.of(
         context,
@@ -593,6 +609,7 @@ class _ReviewQuestionEditorState extends State<ReviewQuestionEditor> {
                     : '标准答案（一行一个可接受答案）',
                 maxLines: 3,
               ),
+              helperText: '每行最多$_answerLimit字，最多5个答案',
             ),
           ),
           TextFormField(

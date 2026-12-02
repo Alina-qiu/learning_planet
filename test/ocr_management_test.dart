@@ -480,4 +480,135 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  for (final recognized in [false, true]) {
+    testWidgets(
+      'image correction tracks text edits separately from selection (recognized: $recognized)',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 3000);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        var draftWrites = 0, submissions = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReviewQuestionEditor(
+              pinyin: false,
+              fromImage: true,
+              ocrResult: recognized ? {'text': '12 + 8 = ?'} : null,
+              initial: {
+                'final_text': '12 + 8 = ?',
+                'answers': ['20'],
+                if (recognized) 'ocr_field_confirmations': ['prompt'],
+              },
+              onDraftChanged: (_) => draftWrites++,
+              onSave: (_) async {
+                submissions++;
+              },
+            ),
+          ),
+        );
+        final overall = find.widgetWithText(
+          CheckboxListTile,
+          '我已逐项核对原图、所有题目文字（含低置信/未知置信内容）及标准答案',
+        );
+        final prompt = find.widgetWithText(TextFormField, '题目');
+        final answers = find.widgetWithText(TextFormField, '标准答案（一行一个可接受答案）');
+        final field = find.widgetWithText(CheckboxListTile, '已核对题干的文字与字段归属');
+        bool checked(Finder box) => tester.widget<CheckboxListTile>(box).value!;
+        await tester.tap(overall);
+        await tester.pumpAndSettle();
+
+        if (recognized) {
+          final writes = draftWrites;
+          await tester.tap(prompt);
+          final controller = tester.widget<TextFormField>(prompt).controller!;
+          controller.selection = const TextSelection(
+            baseOffset: 0,
+            extentOffset: 2,
+          );
+          controller.value = controller.value.copyWith(
+            composing: const TextRange(start: 0, end: 2),
+          );
+          await tester.tap(answers);
+          await tester.pump();
+          expect(checked(field), isTrue);
+          expect(checked(overall), isTrue);
+          expect(draftWrites, writes);
+          await tester.enterText(answers, '21');
+          await tester.pump();
+          expect(checked(field), isTrue);
+          expect(checked(overall), isFalse);
+          await tester.tap(overall);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.enterText(prompt, '12 + 9 = ?');
+        await tester.pump();
+        expect(checked(overall), isFalse);
+        if (recognized) expect(checked(field), isFalse);
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(submissions, 0);
+        expect(draftWrites, greaterThan(0));
+      },
+    );
+  }
+  for (final child in [false, true]) {
+    testWidgets(
+      'one overlong answer stays editable before image submission (child: $child)',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 2200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final limit = child ? 2000 : 500;
+        final valid = '𠮷' * limit;
+        Map<String, dynamic>? submitted;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReviewQuestionEditor(
+              pinyin: false,
+              fromImage: true,
+              childSubmission: child,
+              initial: {
+                'final_text': '按原图填写',
+                'answers': ['甲', '', '$valid乙'],
+              },
+              onSave: (config) async {
+                submitted = config;
+              },
+            ),
+          ),
+        );
+        final answer = find.widgetWithText(
+          TextFormField,
+          child ? '参考答案（可选，待家长确认）' : '标准答案（一行一个可接受答案）',
+        );
+        final confirmation = find.textContaining(
+          child ? '我已核对原图和所有题目文字' : '我已逐项核对原图',
+        );
+        final save = find.widgetWithText(
+          FilledButton,
+          child ? '保存给家长确认' : '保存',
+        );
+        await tester.tap(confirmation);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        final label = child ? '参考答案' : '标准答案';
+        expect(find.text('第3行$label超过$limit字，请修改后再保存。'), findsOneWidget);
+        expect(submitted, isNull);
+        expect(
+          tester.widget<TextFormField>(answer).controller!.text,
+          endsWith('$valid乙'),
+        );
+        await tester.enterText(answer, '甲\n\n $valid ');
+        await tester.pump();
+        await tester.tap(confirmation);
+        await tester.pumpAndSettle();
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(submitted?['answers'], ['甲', valid]);
+      },
+    );
+  }
 }
