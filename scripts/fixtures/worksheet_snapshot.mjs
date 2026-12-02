@@ -1,3 +1,8 @@
+// A saved parent-authored explanation long enough to span multiple A4 pages.
+export const longExplanation = Array.from({length: 80}, (_, index) =>
+  `第${index + 1}组。先在数轴上找到起点，按第二个加数向右移动，再用减法回算，检查是否回到原来的位置。`
+).join('') + '核对结束。';
+
 export const snapshot = {
   id: '10000000-0000-0000-0000-000000000001', created_at: '2026-09-17T08:00:00Z',
   config: { title: '数学与拼音每日练习', include_answers: true, include_explanations: true },

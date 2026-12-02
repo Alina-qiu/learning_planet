@@ -282,6 +282,33 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020098_original_image_retention.sql', ['098: an offline pinyin review starts but its final answer returns a conflict', async () => {
+    const user = randomUUID();
+    await clearIdentity();
+    await client.query('insert into auth.users values($1,$2)', [user, 'pinyin-upgrade@example.test']);
+    await login(user);
+    const family = await scalar("select public.onboard_family('Pinyin upgrade',$1,'Child',2::smallint)", [await daytimeReviewZone(scalar)]);
+    const child = await scalar('select id from public.children where family_id=$1', [family]);
+    await scalar("select public.set_parent_pin($1,'2468')", [family]);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    const question = await scalar('select public.save_review_question($1,$2)', [child,
+      {kind:'pinyin', subject:'chinese', prompt:'银行', context:'妈妈去了银行。', answers:['yín háng'], pronunciation_confirmed:true}]);
+    const snapshot = await scalar('select public.task_sync_snapshot($1)', [child]);
+    const task = snapshot.tasks.find(row => row.source_type === 'automatic_wrong_review');
+    const start = {command_id:randomUUID(), kind:'review_start', task_id:task.id, lease_id:snapshot.lease_id,
+      expected_version:task.sync_version, occurred_at:await scalar('select clock_timestamp()::text')};
+    const begun = await scalar('select public.apply_task_command($1)', [start]);
+    assert.equal(begun.outcome, 'applied');
+    const review = await scalar('select public.load_review_task($1)', [task.id]);
+    const answer = {...start, command_id:randomUUID(), kind:'review_answer', predecessor_id:start.command_id,
+      question_id:question, question_version:review.items[0].question_version, answer:'不知道', answer_confidence:1,
+      occurred_at:await scalar('select clock_timestamp()::text')};
+    const receipt = await scalar('select public.apply_task_command($1)', [answer]);
+    assert.equal(receipt.outcome, 'conflict');
+    assert.equal((await scalar('select public.load_review_task($1)', [task.id])).items[0].result, null);
+    data.pinyinOutbox = {user, child, answer};
+  }]],
+  ['202612020100_reward_maintenance_isolation.sql', ['100: queued worksheet, live v4 lease and published v4 PDF', () => seedWorksheets('a4-v4')]],
   ['202612020097_untimed_task_completion.sql', ['097: saved original and processed image before storage policy support', async () => {
     await clearIdentity();
     const id = randomUUID(), question = randomUUID(), folder = data.pendingFamily+'/'+id;
@@ -383,6 +410,20 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('resubmitting the pre-upgrade offline answer with its original command ID settles it once as incorrect', async () => {
+    const {user, child, answer} = data.pinyinOutbox;
+    await login(user);
+    const apply = command => scalar('select public.apply_task_command($1)', [command]);
+    const result = await apply(answer);
+    assert.equal(result.outcome, 'applied');
+    assert.equal(result.review.task.status, 'completed');
+    const item = result.review.items[0];
+    assert.deepEqual([item.answer_text, item.answer_confidence, item.result], ['不知道', 1, false]);
+    assert.deepEqual((await apply(answer)).review, result.review);
+    assert.deepEqual(await wallet(child), {coins:0, frozen:0, xp:0});
+    assert.equal(await scalar('select review_attempts from public.wrong_questions where id=$1', [answer.question_id]), 1);
+    await authorize();
+  });
   await check('existing task-push-v1 payload and running lease can still settle once after the queue upgrade', async () => {
     const {lease,message,child}=data.taskPush087;
     await clearIdentity();
@@ -597,11 +638,11 @@ try {
     assert.equal(after.renderer_version, RENDERER_VERSION); assert.equal(after.pdf_path, before.pdf_path);
     assert.equal(after.expires_at, before.expires_at);
   });
-  await check('v2 and v3 published PDFs and live leases keep their version; unclaimed worksheets take the current renderer', async () => {
+  await check('v2, v3 and v4 published PDFs and live leases keep their version; unclaimed worksheets take the current renderer', async () => {
     await login(raceOwner);
     const family = await scalar('select family_id from public.children where id=$1', [data.pendingReviewChild]);
     await scalar("select public.verify_parent_pin($1,'2468')", [family]);
-    assert.equal(historicalWorksheets.length, 6);
+    assert.equal(historicalWorksheets.length, 9);
     for (const prior of historicalWorksheets) {
       const result = await scalar('select public.claim_worksheet($1)', [prior.id]);
       const current = await scalar('select to_jsonb(j) from public.worksheet_jobs j where id=$1', [prior.id]);

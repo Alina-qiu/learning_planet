@@ -10,6 +10,7 @@ import {renderWorksheet} from '../supabase/functions/_shared/worksheet_pdf.mjs';
 import {withAuthBackend} from './fixtures/auth_backend.mjs';
 import {createStorageBackend} from './fixtures/storage_backend.mjs';
 import {realApiClient} from './fixtures/real_api_client.mjs';
+import {longExplanation} from './fixtures/worksheet_snapshot.mjs';
 import {startLocalEdge} from './fixtures/local_edge.mjs';
 import {closeServer, forwardHttp, listen, runFlutter, signedJwt} from './fixtures/http_test_tools.mjs';
 
@@ -168,6 +169,27 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
     assert.equal((await sql.query('select count(*)::int n from public.worksheet_items')).rows[0].n,0);
     assert.equal((await sql.query('select count(*)::int n from storage.objects')).rows[0].n,0);
     passed('source-question deletion revokes and physically removes the associated PDF and answer snapshots');
+
+    const longId = await question({...math, prompt:'计算 11 + 7。', answers:['18'], explanation:longExplanation});
+    const detailedSamples = [];
+    for (const withExplanation of [false, true]) {
+      const id = randomUUID();
+      await enqueue(id, [longId], {title:'加法练习', include_questions:!withExplanation, include_explanations:withExplanation});
+      assert.equal((await renderer.post(owner.token, {worksheet_id:id})).status, 202);
+      const ready = await waitState(id, 'ready');
+      const response = await fetch(await signed(ready.pdf_path));
+      assert.equal(response.status, 200);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), ready.sha256);
+      const pages = (await PDFDocument.load(bytes)).getPageCount();
+      assert.equal(pages, ready.pages);
+      assert.ok(withExplanation ? pages > 1 : pages === 1);
+      const filename = withExplanation ? 'local-service-long-explanation.pdf' : 'local-service-short-question.pdf';
+      await writeFile(join(output,filename), bytes);
+      detailedSamples.push({filename, pages, sha256:ready.sha256, renderer:ready.renderer_version});
+    }
+    await writeFile(join(output,'local-service-section-validation.json'), JSON.stringify(detailedSamples,null,2)+'\n');
+    passed('a question with a saved long explanation generates both a short question sheet and a paginated explanation sheet');
   } finally {await renderer?.stop();await cleanup?.stop();await closeServer(proxy);}
 },{createStorage:args=>createStorageBackend({...args,minimumObjects:0})});
-console.log(`All ${checks} real PDF service checks passed; two downloaded samples remain for visual QA.`);
+console.log(`All ${checks} real PDF service checks passed; downloaded samples remain for visual QA.`);

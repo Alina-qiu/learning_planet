@@ -51,7 +51,7 @@ export async function worksheetVersionCases({client,scalar,login,denied,check,ot
       assert.deepEqual(lease.snapshot.items[0].accepted_answers,['20']);
     });
   }
-  for (const previous of ['a4-v2', 'a4-v3']) {
+  for (const previous of ['a4-v2', 'a4-v3', 'a4-v4']) {
     await check(`active ${previous} lease can finish with its original renderer and ready PDFs remain unchanged`,async()=>{
       const id=await create(), lease=await claim(id);
       await admin('update public.worksheet_jobs set renderer_version=$2 where id=$1',[id,previous]);

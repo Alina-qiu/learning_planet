@@ -29,6 +29,8 @@ import { childMediaDeletionCases } from './test_child_media_deletion_cases.mjs';
 import { taskStartMetricsCases } from './test_task_start_metrics_cases.mjs';
 import { untimedTaskCases } from './test_untimed_task_cases.mjs';
 import { originalImageRetentionCases } from './test_original_image_retention_cases.mjs';
+import { pinyinGradingCases } from './test_pinyin_grading_cases.mjs';
+import { rewardMaintenanceIsolationCases } from './test_reward_maintenance_isolation_cases.mjs';
 import { familyRetentionCases } from './test_family_retention_cases.mjs';
 import { configurationTimeCases } from './test_configuration_time_cases.mjs';
 import { parentPushCases } from './test_parent_push_cases.mjs';
@@ -1212,6 +1214,8 @@ try {
   await taskStartMetricsCases({client,scalar,login,denied,check});
   await untimedTaskCases({client,scalar,login,check});
   await originalImageRetentionCases({client,scalar,login,check});
+  await pinyinGradingCases({client,scalar,login,denied,check});
+  await rewardMaintenanceIsolationCases({client,scalar,login,check});
   await familyRetentionCases({client,scalar,login,denied,check});
   await configurationTimeCases({client,scalar,login,denied,check});
   await parentPushCases({client,scalar,login,denied,check});

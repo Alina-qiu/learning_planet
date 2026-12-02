@@ -1,7 +1,7 @@
 import { PDFDocument, rgb } from 'pdf-lib';
 import { worksheetTextFont } from './worksheet_pdf_text.mjs';
 
-export const RENDERER_VERSION = 'a4-v4';
+export const RENDERER_VERSION = 'a4-v5';
 const MM = 72 / 25.4;
 const A4 = [210 * MM, 297 * MM];
 const ink = rgb(0.12, 0.15, 0.19), muted = rgb(0.45, 0.48, 0.51), rule = rgb(0.7, 0.72, 0.74);
@@ -85,18 +85,16 @@ export async function renderWorksheet(snapshot, fontBytes) {
     }
     return result;
   };
-  const wrap = (value, size, maxWidth = usable) => {
-    const lines = [];
+  function* wrap(value, size, maxWidth = usable) {
     for (const paragraph of clean(value).split('\n')) {
       let line = '';
       for (const char of paragraph) {
-        if (line && font.widthOfTextAtSize(line + char, size) > maxWidth) { lines.push(line); line = ''; }
+        if (line && font.widthOfTextAtSize(line + char, size) > maxWidth) { yield line; line = ''; }
         line += char;
       }
-      lines.push(line);
+      yield line;
     }
-    return lines;
-  };
+  }
   const draw = (text, x, baseline, size = 12, color = ink) => {
     if (!text) return;
     textFont.draw(page, text, x, baseline, size, color);
@@ -106,6 +104,9 @@ export async function renderWorksheet(snapshot, fontBytes) {
     page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, color, thickness, dashArray });
   };
   function newPage(nextSection = section) {
+    // finish_worksheet accepts at most 1,000 pages. Stop before allocating an
+    // unpublishable page, including for a very long explanation with newlines.
+    if (pdf.getPageCount() >= 1000) throw new Error('PDF_TOO_LARGE');
     section = nextSection;
     page = pdf.addPage([width, height]);
     pageSections.push(section);
@@ -151,31 +152,52 @@ export async function renderWorksheet(snapshot, fontBytes) {
       };
       return order(a)-order(b) || a.index-b.index;
     }).map(({index},rank) => [index,rank%2 ? 'pinyin_to_word' : 'word_to_pinyin']));
+  function printableField(text, maxChars) {
+    if (typeof text !== 'string' || !text.trim() || (text.length > maxChars && [...text].length > maxChars)) {
+      throw new Error('INVALID_WORKSHEET_ITEMS');
+    }
+    return text;
+  }
   const items = snapshot.items.map((item, index) => {
-    if (typeof item.prompt !== 'string' || !item.prompt.trim() || item.prompt.length > 3000 ||
-        !['question', 'pinyin'].includes(item.review_kind) ||
-        !Array.isArray(item.accepted_answers) || item.accepted_answers.length < 1 || item.accepted_answers.length > 5 ||
-        item.accepted_answers.some(answer => typeof answer !== 'string' || !answer.trim() || answer.length > 500) ||
-        String(item.explanation ?? '').length > 3000) throw new Error('INVALID_WORKSHEET_ITEMS');
-    return { ...item, direction: config.pinyin_mode === 'mixed' ? mixed.get(index) : pinyinDirection(item, index, config, snapshot.id) };
+    if (!['question', 'pinyin'].includes(item.review_kind)) throw new Error('INVALID_WORKSHEET_ITEMS');
+    const pinyin = item.review_kind === 'pinyin';
+    const direction = config.pinyin_mode === 'mixed' ? mixed.get(index) : pinyinDirection(item, index, config, snapshot.id);
+    const reverse = pinyin && direction === 'pinyin_to_word';
+    let prompt, context, answer, explanation;
+    if (config.include_questions || (config.include_answers && reverse)) {
+      printableField(item.prompt, 3000);
+    }
+    if ((config.include_questions && reverse) || (config.include_answers && !reverse)) {
+      const readings = item.accepted_answers;
+      if (!Array.isArray(readings) || readings.length < 1 || readings.length > 5) throw new Error('INVALID_WORKSHEET_ITEMS');
+      const printed = reverse ? readings.slice(0, 1) : readings;
+      answer = printed.map(a => printableField(a, 500)).map(a => pinyin ? printablePinyin(a) : a).join(' / ');
+    }
+    if (config.include_questions) {
+      prompt = !pinyin ? item.prompt : reverse ? `看拼音写词语：${answer}` : `给词语写拼音：${item.prompt}`;
+      if (pinyin && item.pronunciation_context) {
+        const example = item.pronunciation_context;
+        context = `语境：${reverse ? example.split(item.prompt).join('____') : example}`;
+      }
+    }
+    if (config.include_answers && reverse) answer = item.prompt;
+    if (config.include_explanations) explanation = item.explanation || '暂无解析';
+    return { prompt, context, answer, explanation, pinyin };
   });
   if (config.include_questions) {
     newPage('questions');
     for (const [index, item] of items.entries()) {
-      const prompt = item.review_kind !== 'pinyin' ? item.prompt : item.direction === 'word_to_pinyin'
-        ? `给词语写拼音：${item.prompt}` : `看拼音写词语：${printablePinyin(item.accepted_answers[0])}`;
-      const context = item.review_kind === 'pinyin' && item.pronunciation_context
-        ? `语境：${item.direction === 'pinyin_to_word' ? item.pronunciation_context.split(item.prompt).join('____') : item.pronunciation_context}` : null;
-      const writingHeight = item.review_kind === 'pinyin' && config.grid !== 'none'
+      const { prompt, context, pinyin } = item;
+      const writingHeight = pinyin && config.grid !== 'none'
         ? config.repeats * (config.grid === 'both' ? 80 : 40) : config.blank_lines * config.repeats * 25;
-      const blockHeight = (wrap(`${index + 1}. ${prompt}`,12).length + (context ? wrap(context,10).length : 0)) * 21 + 5 + writingHeight + 16;
+      const blockHeight = ([...wrap(`${index + 1}. ${prompt}`,12)].length + (context ? [...wrap(context,10)].length : 0)) * 21 + 5 + writingHeight + 16;
       // Keep a short prompt with all of its writing grids. Large questions still
       // flow across pages through the existing continuation mechanism.
       ensure(blockHeight <= contentTop - floor ? blockHeight : 45);
       textBlock(`${index + 1}. ${prompt}`, 12, ink, `第 ${index + 1} 题（续）`);
       if (context) textBlock(context, 10, muted);
       y -= 5;
-      if (item.review_kind === 'pinyin' && config.grid !== 'none') {
+      if (pinyin && config.grid !== 'none') {
         for (let repetition = 0; repetition < config.repeats; repetition++) {
           if (config.grid === 'both' || config.grid === 'four_lines') pinyinGrid('four_lines', `第 ${index + 1} 题作答区（续）`);
           if (config.grid === 'both' || config.grid === 'tianzige') pinyinGrid('tianzige', `第 ${index + 1} 题作答区（续）`);
@@ -193,8 +215,8 @@ export async function renderWorksheet(snapshot, fontBytes) {
     for (const [index, item] of items.entries()) {
       ensure(45);
       textBlock(`${index + 1}.`, 12);
-      if (config.include_answers) textBlock(`答案：${item.review_kind === 'pinyin' && item.direction === 'pinyin_to_word' ? item.prompt : item.accepted_answers.map(answer => item.review_kind === 'pinyin' ? printablePinyin(answer) : answer).join(' / ')}`, 12, ink, `第 ${index + 1} 题答案（续）`);
-      if (config.include_explanations) textBlock(`解析：${item.explanation || '暂无解析'}`, 10, muted, `第 ${index + 1} 题解析（续）`);
+      if (config.include_answers) textBlock(`答案：${item.answer}`, 12, ink, `第 ${index + 1} 题答案（续）`);
+      if (config.include_explanations) textBlock(`解析：${item.explanation}`, 10, muted, `第 ${index + 1} 题解析（续）`);
       y -= 15;
     }
   }

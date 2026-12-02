@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { PDFArray, PDFDocument, PDFDict, PDFHexString, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 import { renderWorksheet, validateWorksheetConfig, printablePinyin } from '../supabase/functions/_shared/worksheet_pdf.mjs';
-import { snapshot } from './fixtures/worksheet_snapshot.mjs';
+import { longExplanation as detailed, snapshot } from './fixtures/worksheet_snapshot.mjs';
 import { copyWorksheet } from './fixtures/worksheet_copy.mjs';
 
 const font = await readFile('supabase/functions/worksheet-render/fonts/NotoSansSC-Regular.ttf');
@@ -84,6 +84,23 @@ assert.ok(!questionsOnly.trace.some(row => row.text.startsWith('答案：') || r
 const onlyExplanation = await renderWorksheet({ ...snapshot, config: { include_questions: false, include_answers: false, include_explanations: true } }, font);
 assert.ok(!onlyExplanation.trace.some(row => row.text.startsWith('答案：')));
 assert.ok(onlyExplanation.trace.some(row => row.text.startsWith('解析：')));
+assert.ok(detailed.length > 3000);
+const longItem = {...snapshot.items[0], prompt:'11 + 7 = ?', accepted_answers:['18'], explanation:detailed};
+const paper = (item, config) => renderWorksheet({...snapshot, items:[item], config}, font);
+const fullExplanation = await paper({...longItem, prompt:'隐藏题目😀', accepted_answers:['隐藏答案😀']},
+  {include_questions:false, include_explanations:true});
+const lines = (await PDFDocument.load(fullExplanation.bytes)).getPages().flatMap(copiedLines);
+assert.ok(fullExplanation.pages > 1 && lines.includes('第 1 题解析（续）'));
+assert.equal(lines.filter(line => line.startsWith('解析：') || detailed.includes(line) && line)
+  .join('').replace(/^解析：/, ''), detailed, 'the downloaded explanation must contain every source character in order');
+const hiddenExplanation = {...longItem, explanation:detailed + '😀'};
+const shortPaper = await paper(hiddenExplanation, {});
+assert.equal(shortPaper.pages, 1);
+const answersOnly = await paper({...hiddenExplanation, prompt:'隐藏题目😀'}, {include_questions:false, include_answers:true});
+assert.ok(answersOnly.trace.some(row => row.text === '答案：18'));
+await assert.rejects(paper(hiddenExplanation, {include_explanations:true}), /UNSUPPORTED_FONT_GLYPH/);
+await assert.rejects(paper({...longItem, explanation:'\n'.repeat(40000)}, {include_questions:false, include_explanations:true}),
+  /PDF_TOO_LARGE/, 'stop at the existing 1,000-page publication limit');
 const landscape = await renderWorksheet({ ...snapshot, config: { orientation: 'landscape', pinyin_mode: 'pinyin_to_word' } }, font);
 assert.ok(landscape.size.width > landscape.size.height);
 assert.ok(landscape.trace.some(row => row.text.includes('看拼音写词语：yín háng')));
