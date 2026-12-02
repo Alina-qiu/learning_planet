@@ -51,9 +51,11 @@ export async function reviewRefreshCases({client, scalar, login, denied, check, 
         create function pg_catalog.now() returns timestamptz language sql stable as
           $$select current_setting('fixture.now')::timestamptz$$;
         discard plans`);
-      for (const [zone, before, after] of [
-        ['Asia/Shanghai', '2030-01-01 16:03Z', '2030-01-01 16:05Z'],
-        ['America/New_York', '2030-01-03 05:03Z', '2030-01-03 05:05Z'],
+      for (const [zone, day, before, after, nextMidnight] of [
+        ['Asia/Shanghai', '2030-01-02', '2030-01-01T16:03Z', '2030-01-01T16:05Z', '2030-01-02T16:00Z'],
+        ['America/New_York', '2030-01-03', '2030-01-03T05:03Z', '2030-01-03T05:05Z', '2030-01-04T05:00Z'],
+        ['America/New_York', '2030-03-10', '2030-03-10T05:03Z', '2030-03-10T05:05Z', '2030-03-11T04:00Z'],
+        ['America/New_York', '2030-11-03', '2030-11-03T04:03Z', '2030-11-03T04:05Z', '2030-11-04T05:00Z'],
       ]) {
         await client.query('reset role');
         await client.query("select set_config('fixture.now',$1,true)", [before]);
@@ -65,6 +67,10 @@ export async function reviewRefreshCases({client, scalar, login, denied, check, 
           for (const [i, cid] of children.entries()) {
             const n = dueCounts[i], result = await scalar('select public.review_overview($1)', [cid]);
             const description = zone + ' ' + at + ' with ' + n + ' due';
+            assert.equal(result.family_day, day, description);
+            assert.equal(result.timezone, zone, description);
+            assert.equal(Date.parse(result.server_at), Date.parse(at), description);
+            assert.equal(Date.parse(result.valid_until), Date.parse(generated ? nextMidnight : after), description);
             assert.equal(result.due, n, description);
             overflow.push(result.backlog);
             assert.equal(result.task_id !== null, generated && n > 0, description);

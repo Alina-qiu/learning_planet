@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/offline/network_failure.dart';
@@ -46,9 +48,22 @@ final reviewQuestionsProvider = FutureProvider.autoDispose
       return ref.watch(reviewRepositoryProvider).questions(childId);
     });
 final reviewOverviewProvider = FutureProvider.autoDispose
-    .family<Map<String, dynamic>, String>((ref, childId) {
+    .family<Map<String, dynamic>, String>((ref, childId) async {
       ref.watch(taskSyncStateProvider);
-      return ref.watch(reviewRepositoryProvider).overview(childId);
+      Timer? expiry;
+      var disposed = false;
+      ref.onDispose(() {
+        disposed = true;
+        expiry?.cancel();
+      });
+      final result = await ref
+          .watch(reviewRepositoryProvider)
+          .overview(childId);
+      final remaining = result['refresh_after_ms'] as int?;
+      if (!disposed && remaining != null) {
+        expiry = Timer(Duration(milliseconds: remaining), ref.invalidateSelf);
+      }
+      return result;
     });
 final reviewTaskProvider = FutureProvider.autoDispose
     .family<Map<String, dynamic>, String>((ref, taskId) {
@@ -223,11 +238,12 @@ class CachedReviewRepository
     try {
       final data = await fetch();
       check();
-      if (key.startsWith('review-task:')) {
+      final task = key.startsWith('review-task:');
+      if (task || key.startsWith('review-overview:')) {
         final snapshot = await store.transaction(() async {
           // An older read can return after the first offline start. Keep the
           // questions that the pending answers and their versions belong to.
-          if (tasks != null) {
+          if (task && tasks != null) {
             final taskId = key.substring('review-task:'.length);
             final rows = await store.commands(
               owner,
@@ -270,7 +286,55 @@ class CachedReviewRepository
           .cast<Map<String, dynamic>>();
   @override
   Future<Map<String, dynamic>> overview(String childId) =>
-      _read('review-overview:$childId', () => live.overview(childId));
+      _overview(childId, retryExpired: true);
+
+  Future<Map<String, dynamic>> _overview(
+    String childId, {
+    required bool retryExpired,
+  }) async {
+    final owner = accountId();
+    if (owner == null) throw StateError('请先登录');
+    final generation = store.reviewGeneration(owner);
+    final clock = tasks?.clock ?? DateTime.now;
+    // Start the validity window at request time. Slow delivery must not extend
+    // the old day past the server's next midnight or 00:05 generation.
+    final requestedAt = clock().toUtc();
+    final data = await _read(
+      'review-overview:$childId',
+      () async => {
+        ...await live.overview(childId),
+        'requested_at': requestedAt.toIso8601String(),
+      },
+    );
+    final offline = data['offline_cache'] == true;
+    final server = DateTime.tryParse(data['server_at'] as String? ?? '');
+    final until = DateTime.tryParse(data['valid_until'] as String? ?? '');
+    final anchor = DateTime.tryParse(data['requested_at'] as String? ?? '');
+    if (server == null || until == null || anchor == null) {
+      // Older deployments can serve the open request but have no offline day.
+      if (offline) throw ReviewOverviewExpired();
+      return data;
+    }
+    if (offline && tasks != null) {
+      final knownZone = await tasks!.cachedFamilyTimezone(childId);
+      if (owner != accountId() || store.reviewGeneration(owner) != generation) {
+        throw StateError('登录或复习缓存已变化');
+      }
+      if (knownZone != null && knownZone != data['timezone']) {
+        throw ReviewOverviewExpired();
+      }
+    }
+    final elapsed = clock().toUtc().difference(anchor);
+    final remaining = until.difference(server) - elapsed;
+    if (elapsed.isNegative || remaining.inMilliseconds <= 0) {
+      if (!offline && retryExpired) {
+        return _overview(childId, retryExpired: false);
+      }
+      throw ReviewOverviewExpired(offline: offline);
+    }
+    return {...data, 'refresh_after_ms': remaining.inMilliseconds};
+  }
+
   @override
   Future<Map<String, dynamic>> task(String taskId) async {
     final owner = accountId();
@@ -402,4 +466,9 @@ class CachedReviewRepository
   Future<void> complete(String taskId, String key) => tasks == null
       ? live.complete(taskId, key)
       : tasks!.queueReview(taskId, 'complete');
+}
+
+class ReviewOverviewExpired extends StateError {
+  ReviewOverviewExpired({bool offline = true})
+    : super(offline ? '请联网更新今天的复习安排' : '复习安排已更新，请重试');
 }

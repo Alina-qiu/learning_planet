@@ -117,6 +117,22 @@ class ReviewRemote extends FakeTaskRemote implements ReviewTaskSyncRemote {
 class LiveReview implements ReviewRepository {
   LiveReview(this.remote);
   final ReviewRemote remote;
+  Map<String, dynamic> Function(Map<String, dynamic>)? onOverview;
+  @override
+  Future<Map<String, dynamic>> overview(String childId) async {
+    remote.check();
+    final data = <String, dynamic>{
+      'task_id': 'task-child',
+      'due': 3,
+      'backlog': 0,
+      'family_day': '2026-11-04',
+      'timezone': 'Asia/Shanghai',
+      'server_at': '2026-11-04T15:59:50Z',
+      'valid_until': '2026-11-04T16:00:00Z',
+    };
+    return onOverview?.call(data) ?? data;
+  }
+
   @override
   Future<Map<String, dynamic>> task(String taskId) =>
       remote.reviewSnapshot(taskId);
@@ -162,6 +178,146 @@ void main() {
     await tasks.dispose();
     await store.close();
   });
+
+  test(
+    'offline today overview retires at family midnight across a restart',
+    () async {
+      remote.online = true;
+      expect((await reviews.overview('child'))['due'], 3);
+      remote.online = false;
+      now = now.add(const Duration(seconds: 9));
+      final sameDay = await reviews.overview('child');
+      expect(sameDay['task_id'], 'task-child');
+      expect(sameDay['offline_cache'], isTrue);
+      now = now.add(const Duration(seconds: 1));
+      final reopened = CachedReviewRepository(
+        LiveReview(remote),
+        store,
+        () => owner,
+        tasks: tasks,
+      );
+      await expectLater(reopened.overview('child'), throwsStateError);
+    },
+  );
+
+  test(
+    'undated legacy overview cannot present yesterday as today offline',
+    () async {
+      await store.write(owner!, 'review-overview:child', {
+        'task_id': 'old',
+        'due': 3,
+        'backlog': 0,
+      });
+      await expectLater(reviews.overview('child'), throwsStateError);
+    },
+  );
+
+  test(
+    'an online read spanning generation retries once and returns the current family day',
+    () async {
+      remote.online = true;
+      var calls = 0;
+      final live = LiveReview(remote)
+        ..onOverview = (data) {
+          now = now.add(const Duration(seconds: 12));
+          if (++calls == 1) return data;
+          return {
+            ...data,
+            'task_id': 'new-task',
+            'family_day': '2026-11-05',
+            'server_at': '2026-11-04T16:05:00Z',
+            'valid_until': '2026-11-05T16:00:00Z',
+          };
+        };
+      final repo = CachedReviewRepository(
+        live,
+        store,
+        () => owner,
+        tasks: tasks,
+      );
+      expect((await repo.overview('child'))['task_id'], 'new-task');
+      expect(calls, 2);
+      remote.online = false;
+      expect((await repo.overview('child'))['task_id'], 'new-task');
+    },
+  );
+
+  test(
+    'a continuously stale online response offers a retry without an infinite loop',
+    () async {
+      remote.online = true;
+      var calls = 0;
+      final live = LiveReview(remote)
+        ..onOverview = (data) {
+          calls++;
+          now = now.add(const Duration(seconds: 12));
+          return data;
+        };
+      final repo = CachedReviewRepository(
+        live,
+        store,
+        () => owner,
+        tasks: tasks,
+      );
+      await expectLater(
+        repo.overview('child'),
+        throwsA(
+          isA<ReviewOverviewExpired>().having(
+            (error) => error.message,
+            'current day retry',
+            '复习安排已更新，请重试',
+          ),
+        ),
+      );
+      expect(calls, 2);
+    },
+  );
+
+  test(
+    'offline today link needs the same confirmed timezone and a usable clock',
+    () async {
+      remote.online = true;
+      await reviews.overview('child');
+      remote.online = false;
+      final original = now;
+      now = now.subtract(const Duration(minutes: 2));
+      await expectLater(
+        reviews.overview('child'),
+        throwsA(isA<ReviewOverviewExpired>()),
+      );
+      now = original;
+      final taskCache = (await store.read(owner!, 'tasks:child'))!;
+      await store.write(owner!, 'tasks:child', {
+        ...taskCache,
+        'timezone': 'America/New_York',
+      });
+      await expectLater(
+        reviews.overview('child'),
+        throwsA(isA<ReviewOverviewExpired>()),
+      );
+    },
+  );
+
+  test(
+    'a late previous-day overview cannot displace the new family day',
+    () async {
+      final fresh = {
+        'task_id': 'today',
+        'due': 1,
+        'backlog': 0,
+        'timezone': 'Asia/Shanghai',
+        'family_day': '2026-11-05',
+        'server_at': '2026-11-04T16:05:00Z',
+        'valid_until': '2026-11-05T16:00:00Z',
+        'requested_at': now.toIso8601String(),
+      };
+      await store.write(owner!, 'review-overview:child', fresh);
+      remote.online = true;
+      expect((await reviews.overview('child'))['task_id'], 'today');
+      remote.online = false;
+      expect((await reviews.overview('child'))['task_id'], 'today');
+    },
+  );
   Future<void> queueAnswer() async {
     await reviews.transition('task-child', 'start');
     await reviews.answer('task-child', 'question', '4', 'answer-command');

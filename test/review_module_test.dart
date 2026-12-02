@@ -26,6 +26,8 @@ class FakeReviewRepository implements ReviewRepository {
   String? submitted;
   ReviewConfidence? submittedConfidence;
   int transitionCalls = 0, completionCalls = 0;
+  int? overviewRefreshMs;
+  bool overviewExpired = false;
   final manualSaves = <Map<String, dynamic>>[];
   final saveRequests = <String?>[];
   Completer<void>? pendingSave;
@@ -56,7 +58,13 @@ class FakeReviewRepository implements ReviewRepository {
   @override
   Future<Map<String, dynamic>> overview(String childId) async {
     check();
-    return {'task_id': 'task', 'due': 1, 'backlog': 2};
+    if (overviewExpired) throw ReviewOverviewExpired();
+    return {
+      'task_id': 'task',
+      'due': 1,
+      'backlog': 2,
+      if (overviewRefreshMs != null) 'refresh_after_ms': overviewRefreshMs,
+    };
   }
 
   @override
@@ -401,6 +409,30 @@ void main() {
       expect(find.textContaining('可以录入错题交给家长确认'), findsOneWidget);
       expect(find.text('拍照 / 相册 OCR 录入'), findsOneWidget);
       expect(find.text('孩子提交与家长确认'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'an open today sheet drops the old task link at family midnight',
+    (tester) async {
+      final live = FakeReviewRepository()..overviewRefreshMs = 5000;
+      await mount(
+        tester,
+        live,
+        const ReviewHubScreen(childId: 'child', familyId: 'family'),
+      );
+      await tester.tap(find.text('今日复习'));
+      await tester.pumpAndSettle();
+      expect(find.text('去复习'), findsOneWidget);
+      live.overviewExpired = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('去复习'), findsNothing);
+      expect(find.text('请联网更新今天的复习安排'), findsWidgets);
+      live.overviewExpired = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('去复习'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

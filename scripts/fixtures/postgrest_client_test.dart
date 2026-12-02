@@ -486,6 +486,70 @@ void main() {
   );
 
   test(
+    'today overview expires by the server family clock after an offline restart',
+    () async {
+      final id = await child('跨日复习');
+      final transport = FaultTransport();
+      final reader = await connect('peer', transport: transport);
+      await SupabaseReviewRepository(parent).save(id, {
+        'kind': 'question',
+        'subject': 'math',
+        'prompt': '8 + 2',
+        'answers': ['10'],
+      });
+      final directory = await Directory.systemTemp.createTemp('review-clock-');
+      final databaseFile = File('${directory.path}/offline.sqlite');
+      var device = DateTime.utc(2012, 1, 1);
+      var store = OfflineStore(NativeDatabase(databaseFile));
+      OfflineTaskRepository openTasks() => OfflineTaskRepository(
+        store: store,
+        remote: SupabaseTaskSyncRemote(reader),
+        live: SupabaseTaskRepository(reader),
+        accountId: () => reader.auth.currentUser?.id,
+        clock: () => device,
+        autoSync: false,
+      )..setForeground(false);
+      var tasks = openTasks();
+      CachedReviewRepository openReviews() => CachedReviewRepository(
+        SupabaseReviewRepository(reader),
+        store,
+        tasks.accountId,
+        tasks: tasks,
+      );
+      try {
+        await tasks.loadTasks(id);
+        final online = await openReviews().overview(id);
+        expect(online['due'], 1);
+        expect(online['timezone'], 'Asia/Shanghai');
+        final remaining = DateTime.parse(
+          online['valid_until'] as String,
+        ).difference(DateTime.parse(online['server_at'] as String));
+        expect(remaining.isNegative, isFalse);
+        await tasks.dispose();
+        await store.close();
+        transport.offline = true;
+        store = OfflineStore(NativeDatabase(databaseFile));
+        tasks = openTasks();
+        final reopened = openReviews();
+        final sameDay = await reopened.overview(id);
+        expect(sameDay['task_id'], online['task_id']);
+        expect(sameDay['offline_cache'], true);
+        device = device.add(remaining);
+        await expectLater(
+          reopened.overview(id),
+          throwsA(isA<ReviewOverviewExpired>()),
+        );
+        transport.offline = false;
+        expect((await reopened.overview(id))['due'], 1);
+      } finally {
+        await tasks.dispose();
+        await store.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
     'four/five-argument review overloads preserve confidence and automatically settle final answer',
     () async {
       final id = await child('复习 HTTP');

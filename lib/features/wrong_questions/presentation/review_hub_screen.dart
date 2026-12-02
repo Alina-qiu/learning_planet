@@ -826,10 +826,13 @@ class _ReviewOverviewEntry extends ConsumerWidget {
         : null;
     final summary =
         overview?.when(
+          skipLoadingOnRefresh: false,
           data: (value) =>
               '${value['offline_cache'] == true ? '离线 · ' : ''}待复习 ${value['due']} 题 · 积压 ${value['backlog']} 题',
           loading: () => '正在读取复习安排…',
-          error: (_, _) => '复习安排读取失败，可查看并重试',
+          error: (error, _) => error is ReviewOverviewExpired
+              ? error.message
+              : '复习安排读取失败，可查看并重试',
         ) ??
         '查看待复习题目与提醒';
     return ListTile(
@@ -878,11 +881,16 @@ class _ReviewOverviewSheet extends ConsumerWidget {
             ref
                 .watch(provider)
                 .when(
+                  skipLoadingOnRefresh: false,
                   loading: () =>
                       const LinearProgressIndicator(semanticsLabel: '正在读取复习安排'),
                   error: (error, _) => Column(
                     children: [
-                      Text('复习概览读取失败：$error'),
+                      Text(
+                        error is ReviewOverviewExpired
+                            ? error.message
+                            : '复习概览读取失败：$error',
+                      ),
                       OutlinedButton(
                         onPressed: () => ref.invalidate(provider),
                         child: const Text('重试'),

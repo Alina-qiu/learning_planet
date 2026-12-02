@@ -33,6 +33,13 @@ class OfflineStore extends GeneratedDatabase {
       final oldVersion = (old?['task'] as Map?)?['sync_version'] as num?;
       final version = (data['task'] as Map?)?['sync_version'] as num?;
       if (oldVersion != null && version != null && oldVersion > version) return;
+    } else if (key.startsWith('review-overview:')) {
+      final old = await read(owner, key);
+      final previous = DateTime.tryParse(old?['server_at'] as String? ?? '');
+      final incoming = DateTime.tryParse(data['server_at'] as String? ?? '');
+      if (previous != null && incoming != null && previous.isAfter(incoming)) {
+        return;
+      }
     }
     await write(owner, key, data);
   });
