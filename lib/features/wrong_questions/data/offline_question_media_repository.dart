@@ -10,6 +10,7 @@ import '../../../core/diagnostics/runtime_diagnostics.dart';
 import '../../../core/offline/offline_media_store.dart';
 import '../../../core/offline/offline_store.dart';
 import 'question_media_repository.dart';
+import '../domain/review_answers.dart';
 
 /// Images and approved upload payloads survive restarts; PINs never enter SQLite.
 class OfflineQuestionMediaRepository implements QuestionMediaRepository {
@@ -370,6 +371,75 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
     kick();
   }
 
+  Future<Map<String, dynamic>> prepareAnswerRepair(
+    String child,
+    String family,
+    String id,
+  ) async {
+    final owner = _owner(), privacy = store.privacyGeneration;
+    void guard() => _check(owner, family, privacy: privacy);
+    guard();
+    Future<Map<String, dynamic>> read() async {
+      final row = await draft(id, family);
+      guard();
+      final metadata = row['metadata'] as Map;
+      final config = metadata['config'];
+      if (row['child_id'] != child ||
+          metadata['requires_parent_review'] == true ||
+          metadata['repair_answers'] != null ||
+          config is! Map<String, dynamic> ||
+          !hasOversizedGradingAnswer(config)) {
+        throw StateError('这份草稿不适用标准答案更正');
+      }
+      return row;
+    }
+
+    var row = await read();
+    if (row['stage'] == 'blocked') {
+      // Older queues only retained a generic reason. Recheck exactly this upload.
+      await synchronize(retryBlocked: true, childId: child, draftId: id);
+      row = await read();
+    }
+    if (row['stage'] != 'answer_repair') {
+      throw StateError('尚未确认是标准答案超长，请检查联网、授权和上传状态');
+    }
+    return row;
+  }
+
+  Future<void> queueAnswerRepair(
+    String child,
+    String family,
+    String id,
+    List<String> answers, {
+    required void Function() checkPage,
+  }) async {
+    final owner = _owner(), privacy = store.privacyGeneration;
+    void guard() {
+      _check(owner, family, privacy: privacy);
+      checkPage();
+    }
+
+    guard();
+    final corrected = answers.map((a) => a.trim()).toList(growable: false);
+    if (corrected.isEmpty ||
+        corrected.length > 5 ||
+        corrected.any(
+          (a) => a.isEmpty || a.runes.length > maxGradingAnswerCharacters,
+        )) {
+      throw StateError('请填写1至5个标准答案，每个最多$maxGradingAnswerCharacters字');
+    }
+    await store.queueCorrectedImageAnswers(
+      owner,
+      family,
+      child,
+      id,
+      corrected,
+      checkAccess: guard,
+    );
+    _emit();
+    kick();
+  }
+
   void setForeground(bool value) {
     _foreground = value;
     if (value) kick();
@@ -383,7 +453,11 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
     }
   }
 
-  Future<void> synchronize({bool retryBlocked = false, String? childId}) {
+  Future<void> synchronize({
+    bool retryBlocked = false,
+    String? childId,
+    String? draftId,
+  }) {
     final existing = _sync;
     if (existing != null) {
       // A manual retry must not be lost behind an automatic run that skips
@@ -392,7 +466,11 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
       return retryBlocked
           ? existing.then((_) async {
               if (accountId() == owner) {
-                await synchronize(retryBlocked: true, childId: childId);
+                await synchronize(
+                  retryBlocked: true,
+                  childId: childId,
+                  draftId: draftId,
+                );
               }
             })
           : existing;
@@ -400,17 +478,23 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
     final work = _synchronize(
       retryBlocked,
       childId,
+      draftId,
     ).whenComplete(() => _sync = null);
     _sync = work;
     return work;
   }
 
-  Future<void> _synchronize(bool retryBlocked, String? childId) async {
+  Future<void> _synchronize(
+    bool retryBlocked,
+    String? childId,
+    String? draftId,
+  ) async {
     if (_disposed || !_foreground || accountId() == null) return;
     final owner = _owner();
     for (final item in await store.imageDrafts(owner, childId: childId)) {
       if (_disposed || !_foreground || accountId() != owner) return;
-      if (item['stage'] == 'editing' ||
+      if ((draftId != null && item['draft_id'] != draftId) ||
+          const {'editing', 'answer_repair'}.contains(item['stage']) ||
           (const {'blocked', 'needs_authorization'}.contains(item['stage']) &&
               !retryBlocked)) {
         continue;
@@ -441,11 +525,18 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
         _check(owner, family, childInput: childInput);
       }
 
+      var originalOversized = false;
       try {
         await guard();
         final row = await store.imageDraft(owner, id);
-        if (row == null) continue;
+        if (row == null || row['stage'] == 'answer_repair') continue;
         final metadata = row['metadata'] as Map<String, dynamic>;
+        final config = metadata['config'] as Map<String, dynamic>;
+        final corrected = (metadata['repair_answers'] as List?)?.cast<String>();
+        originalOversized =
+            !childInput &&
+            corrected == null &&
+            hasOversizedGradingAnswer(config);
         await store.updateImageDraftState(owner, id, 'uploading');
         _emit();
         if (live is GuardedQuestionMediaRepository) {
@@ -455,10 +546,14 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
             row['original'] as Uint8List,
             row['processed'] as Uint8List,
             metadata['recognition'] as Map<String, dynamic>?,
-            metadata['config'] as Map<String, dynamic>,
+            config,
             guard,
+            answerRepair: corrected == null
+                ? null
+                : (family: family, answers: corrected),
           );
         } else {
+          if (corrected != null) throw StateError('当前服务无法核对原上传回执');
           await live.save(
             item['child_id'] as String,
             id,
@@ -505,6 +600,12 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
           error: error,
           scope: diagnosticScope,
         );
+        final answerRejected =
+            originalOversized &&
+            !authorization &&
+            error is PostgrestException &&
+            error.code == 'P0001' &&
+            error.message == '答案不能为空或超过500字';
         final attempts = (item['attempts'] as int) + 1;
         await store.updateImageDraftState(
           owner,
@@ -513,6 +614,8 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
               ? 'needs_authorization'
               : network
               ? 'retry'
+              : answerRejected
+              ? 'answer_repair'
               : 'blocked',
           error: authorization
               ? childInput
@@ -520,6 +623,10 @@ class OfflineQuestionMediaRepository implements QuestionMediaRepository {
                     : '需要重新验证家长 PIN'
               : network
               ? '网络中断，图片已保存本机，将自动重试'
+              : answerRejected
+              ? '单个标准答案超过$maxGradingAnswerCharacters字，可保留图片重新校对答案。'
+              : error is OcrAnswerConfirmationMismatch
+              ? error.toString()
               : '服务端未接受图片，请检查权限或清理记录后重试',
           attempts: attempts,
           nextAttempt: network

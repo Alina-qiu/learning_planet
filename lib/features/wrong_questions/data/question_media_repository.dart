@@ -16,6 +16,7 @@ import '../data/review_repository.dart';
 import '../../auth_family/application/family_providers.dart';
 import 'offline_question_media_repository.dart';
 import '../domain/ocr_fields.dart';
+import '../domain/review_answers.dart';
 import 'question_catalog.dart';
 
 abstract interface class QuestionImageService {
@@ -305,6 +306,26 @@ abstract interface class QuestionMediaRepository {
   Future<void> archiveMany(String childId, List<String> ids, bool enabled);
 }
 
+bool hasOversizedGradingAnswer(Map<String, dynamic> config) {
+  final answers = config['answers'];
+  return config['requires_parent_review'] != true &&
+      answers is List &&
+      answers.isNotEmpty &&
+      answers.length <= 5 &&
+      answers.every((value) => value is String && value.trim().isNotEmpty) &&
+      answers.cast<String>().any(
+        (value) => value.trim().runes.length > maxGradingAnswerCharacters,
+      );
+}
+
+class OcrAnswerConfirmationMismatch implements Exception {
+  const OcrAnswerConfirmationMismatch();
+  @override
+  String toString() => '正式题目或标准答案已变化，请在错题本核对。本机草稿已保留。';
+}
+
+typedef OcrAnswerRepair = ({String family, List<String> answers});
+
 abstract interface class GuardedQuestionMediaRepository {
   Future<void> saveGuarded(
     String childId,
@@ -313,8 +334,9 @@ abstract interface class GuardedQuestionMediaRepository {
     Uint8List processed,
     Map<String, dynamic>? recognition,
     Map<String, dynamic> config,
-    Future<void> Function() guard,
-  );
+    Future<void> Function() guard, {
+    OcrAnswerRepair? answerRepair,
+  });
 }
 
 String mediaPayloadHash(Map<String, dynamic> input) {
@@ -375,8 +397,9 @@ class SupabaseQuestionMediaRepository
     Uint8List processed,
     Map<String, dynamic>? recognition,
     Map<String, dynamic> config,
-    Future<void> Function() guard,
-  ) async {
+    Future<void> Function() guard, {
+    OcrAnswerRepair? answerRepair,
+  }) async {
     if (!isQuestionImage(original) ||
         !isQuestionImage(processed) ||
         original.length > 10485760 ||
@@ -400,6 +423,30 @@ class SupabaseQuestionMediaRepository
     });
     final childInput = config['requires_parent_review'] == true;
     await check();
+    if (answerRepair != null) {
+      if (!hasOversizedGradingAnswer(config) ||
+          answerRepair.answers.isEmpty ||
+          answerRepair.answers.length > 5 ||
+          answerRepair.answers.any(
+            (a) =>
+                a.trim().isEmpty ||
+                a != a.trim() ||
+                a.runes.length > maxGradingAnswerCharacters,
+          )) {
+        throw StateError('标准答案超限的原草稿或更正内容无效');
+      }
+      // A repair must never begin an upload for a missing draft.
+      final existing = await client
+          .from('question_ocr_drafts')
+          .select('id')
+          .eq('id', draftId)
+          .eq('owner_id', owner)
+          .eq('child_id', childId)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
+      await check();
+      if (existing == null) throw StateError('原图片草稿已清理或无法访问');
+    }
     final draft = await client
         .rpc<Map<String, dynamic>>(
           childInput
@@ -413,6 +460,65 @@ class SupabaseQuestionMediaRepository
         )
         .timeout(const Duration(seconds: 15));
     await check();
+    if (answerRepair != null) {
+      final path = '${answerRepair.family}/$draftId/';
+      if (draft['id'] != draftId ||
+          draft['child_id'] != childId ||
+          draft['owner_id'] != owner ||
+          draft['client_payload_hash'] != fingerprint ||
+          draft['requires_parent_review'] != false ||
+          draft['deleting'] != false ||
+          draft['original_path'] != '${path}original.jpg' ||
+          draft['processed_path'] != '${path}processed.jpg' ||
+          !const {'recognized', 'manual', 'saved'}.contains(draft['status'])) {
+        throw StateError('原图、识别记录或上传回执与本机不一致');
+      }
+      // The original upload remains immutable. Only the parent's grading key changes.
+      final question = draft['status'] == 'saved'
+          ? draft['question_id']
+          : await client
+                .rpc<String>(
+                  'save_review_question',
+                  params: {
+                    'target_child_id': childId,
+                    'config': {
+                      ...config,
+                      'ocr_draft_id': draftId,
+                      'answers': answerRepair.answers,
+                    },
+                  },
+                )
+                .timeout(const Duration(seconds: 15));
+      await check();
+      if (question is! String || question.isEmpty) throw StateError('缺少正式题目回执');
+      final receipt = await review
+          .editor(question)
+          .timeout(const Duration(seconds: 15));
+      await check();
+      if (receipt['id'] != question ||
+          receipt['child_id'] != childId ||
+          receipt['final_text'] != config['prompt'] ||
+          receipt['subject'] != config['subject'] ||
+          receipt['review_kind'] != config['kind'] ||
+          receipt['deleting'] != false ||
+          (receipt['knowledge_point'] ?? '') !=
+              (config['knowledge_point'] ?? '') ||
+          receipt['pronunciation_context'] != (config['context'] ?? '') ||
+          receipt['explanation'] != (config['explanation'] ?? '') ||
+          receipt['error_reason'] != (config['error_reason'] ?? '') ||
+          (config['error_reason_tags'] is List &&
+              !setEquals(
+                (receipt['error_reason_tags'] as List?)?.toSet(),
+                (config['error_reason_tags'] as List).toSet(),
+              )) ||
+          !listEquals(receipt['answers'] as List?, answerRepair.answers)) {
+        throw const OcrAnswerConfirmationMismatch();
+      }
+      return;
+    }
+    if (draft['status'] == 'saved' && hasOversizedGradingAnswer(config)) {
+      throw const OcrAnswerConfirmationMismatch();
+    }
     if (draft['status'] == 'pending') {
       Future<void> upload(String path, Uint8List bytes) async {
         await check();

@@ -75,8 +75,9 @@ class ImageRemote extends FakeMedia implements GuardedQuestionMediaRepository {
     Uint8List processed,
     Map<String, dynamic>? recognition,
     Map<String, dynamic> config,
-    Future<void> Function() guard,
-  ) async {
+    Future<void> Function() guard, {
+    OcrAnswerRepair? answerRepair,
+  }) async {
     await guard();
     saves++;
     ids.add(draftId);

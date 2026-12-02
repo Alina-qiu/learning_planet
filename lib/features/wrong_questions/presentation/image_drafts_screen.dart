@@ -5,6 +5,8 @@ import '../../auth_family/presentation/parent_mode_prompt.dart';
 import '../data/question_media_repository.dart';
 import '../data/offline_question_media_repository.dart';
 import 'question_ocr_screen.dart';
+import '../domain/review_answers.dart';
+import 'ocr_answer_repair_screen.dart';
 import 'replace_image_selection_dialog.dart';
 
 class ImageDraftsScreen extends ConsumerStatefulWidget {
@@ -48,6 +50,66 @@ class _ImageDraftsScreenState extends ConsumerState<ImageDraftsScreen> {
       );
     }
   });
+  Future<void> _repair(OfflineQuestionMediaRepository repo, String id) =>
+      _run(() async {
+        final owner = repo.accountId(), privacy = repo.store.privacyGeneration;
+        final revision = ref.read(parentAuthorizationRevisionProvider);
+        final family = widget.familyId, child = widget.childId;
+        final selectedChild = ref.read(selectedChildIdProvider);
+        final familyAccess = owner == null
+            ? null
+            : repo.store.familyAccessGeneration(owner);
+        bool current() =>
+            mounted &&
+            identical(ref.read(questionMediaRepositoryProvider), repo) &&
+            widget.familyId == family &&
+            widget.childId == child &&
+            ref.read(selectedChildIdProvider) == selectedChild &&
+            ref.read(activeParentFamilyProvider) == family &&
+            ref.read(parentAuthorizationRevisionProvider) == revision &&
+            owner != null &&
+            repo.accountId() == owner &&
+            repo.store.familyAccessGeneration(owner) == familyAccess &&
+            repo.store.privacyGeneration == privacy;
+        final row = await repo.prepareAnswerRepair(child, family, id);
+        if (!mounted || !current()) return;
+        final queued = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => Consumer(
+              builder: (_, ref, _) {
+                ref.watch(activeParentFamilyProvider);
+                ref.watch(selectedChildIdProvider);
+                ref.watch(parentAuthorizationRevisionProvider);
+                ref.watch(questionMediaRepositoryProvider);
+                ref.watch(imageDraftChangesProvider);
+                if (!current()) {
+                  return const Scaffold(
+                    body: Center(child: Text('资料或家长授权已变化，请返回重新打开草稿。')),
+                  );
+                }
+                return OcrAnswerRepairScreen(
+                  row: row,
+                  onConfirm: (answers) => repo.queueAnswerRepair(
+                    child,
+                    family,
+                    id,
+                    answers,
+                    checkPage: () {
+                      if (!current()) throw StateError('资料或家长授权已变化');
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        if (mounted && queued == true && current()) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已保存更正，联网并取得家长授权后继续确认同一道题。')),
+          );
+        }
+      });
+
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -160,6 +222,7 @@ class _ImageDraftsScreenState extends ConsumerState<ImageDraftsScreen> {
                                         ? '请确认登录和家庭权限后重试'
                                         : '待重新验证家长授权',
                                   'blocked' => '上传未被接受',
+                                  'answer_repair' => '待家长修改过长的标准答案',
                                   _ => '已保存本机 · 等待上传',
                                 }),
                                 if (row['requires_parent_review'] == 1)
@@ -172,6 +235,22 @@ class _ImageDraftsScreenState extends ConsumerState<ImageDraftsScreen> {
                                 Wrap(
                                   spacing: 12,
                                   children: [
+                                    if (parent &&
+                                        row['requires_parent_review'] != 1 &&
+                                        (row['stage'] == 'answer_repair' ||
+                                            (row['longest_blocked_answer']
+                                                        as int? ??
+                                                    0) >
+                                                maxGradingAnswerCharacters))
+                                      TextButton(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _repair(
+                                                repo,
+                                                row['draft_id'] as String,
+                                              ),
+                                        child: const Text('重新校对标准答案'),
+                                      ),
                                     if (row['stage'] == 'editing')
                                       TextButton(
                                         onPressed: _busy

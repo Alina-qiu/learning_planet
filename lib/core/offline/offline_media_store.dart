@@ -114,7 +114,17 @@ extension OfflineMediaStore on OfflineStore {
   }) async {
     if (await accountDeletionJob(owner) != null) return [];
     final rows = await customSelect(
-      "SELECT owner,draft_id,child_id,family_id,stage,attempts,next_attempt,error,updated_at,json_extract(metadata,'\$.requires_parent_review') requires_parent_review,json_extract(metadata,'\$.import_index') import_index,json_extract(metadata,'\$.import_count') import_count FROM image_drafts d WHERE owner=? AND $_directoryVisible${childId == null ? '' : ' AND child_id=?'} ORDER BY coalesce(json_extract(metadata,'\$.import_created_at'),updated_at),json_extract(metadata,'\$.import_batch'),import_index,draft_id",
+      """SELECT owner,draft_id,child_id,family_id,stage,attempts,next_attempt,error,updated_at,
+                CASE WHEN stage='blocked' AND coalesce(json_extract(metadata,'\$.requires_parent_review'),0)=0
+                     AND json_type(metadata,'\$.repair_answers') IS NULL THEN
+                     (SELECT max(length(trim(value))) FROM json_each(d.metadata,'\$.config.answers') WHERE type='text')
+                END longest_blocked_answer,
+                json_extract(metadata,'\$.requires_parent_review') requires_parent_review,
+                json_extract(metadata,'\$.import_index') import_index,
+                json_extract(metadata,'\$.import_count') import_count
+         FROM image_drafts d WHERE owner=? AND $_directoryVisible${childId == null ? '' : ' AND child_id=?'}
+         ORDER BY coalesce(json_extract(metadata,'\$.import_created_at'),updated_at),
+                  json_extract(metadata,'\$.import_batch'),import_index,draft_id""",
       variables: [Variable(owner), if (childId != null) Variable(childId)],
     ).get();
     return [for (final row in rows) row.data];
@@ -234,6 +244,40 @@ extension OfflineMediaStore on OfflineStore {
         DateTime.now().millisecondsSinceEpoch,
       ],
     );
+  });
+  Future<void> queueCorrectedImageAnswers(
+    String owner,
+    String family,
+    String child,
+    String id,
+    List<String> answers, {
+    required void Function() checkAccess,
+  }) => transaction(() async {
+    checkAccess();
+    if (await accountDeletionJob(owner) != null ||
+        await isChildDeleted(child) ||
+        await familyAccessRevoked(owner, familyId: family, childId: child)) {
+      throw StateError('家庭或孩子资料已变化');
+    }
+    final count = await customUpdate(
+      """UPDATE image_drafts AS d
+         SET metadata=json_set(metadata,'\$.repair_answers',json(?)),stage='queued',
+             error=NULL,attempts=0,next_attempt=0,updated_at=?
+         WHERE owner=? AND family_id=? AND child_id=? AND draft_id=?
+           AND stage='answer_repair' AND $_directoryVisible
+           AND coalesce(json_extract(metadata,'\$.requires_parent_review'),0)=0
+           AND json_type(metadata,'\$.repair_answers') IS NULL""",
+      variables: [
+        Variable(jsonEncode(answers)),
+        Variable(DateTime.now().millisecondsSinceEpoch),
+        Variable(owner),
+        Variable(family),
+        Variable(child),
+        Variable(id),
+      ],
+    );
+    if (count != 1) throw StateError('原草稿已变化，请刷新');
+    checkAccess();
   });
   Future<void> updateImageDraftState(
     String owner,
