@@ -130,4 +130,43 @@ export async function familyInvitationCases({client,scalar,login,denied,check}) 
     assert.equal(JSON.stringify(receipt).includes('@'),false);
     await auth();
   });
+  await check('reinviting an expired address requires explicit renewal and preserves the conflict receipt',async()=>{
+    const command={kind:'invite',email:'invitation-outsider@example.test'};
+    const firstKey=randomUUID(), repeatedKey=randomUUID();
+    const first=await run(command,firstKey);
+    assert.equal(first.status,'applied');
+    const item=(await roster()).invitations.find(i=>i.email===command.email);
+    await client.query('reset role');
+    await client.query("update public.family_invitations set expires_at=clock_timestamp()-interval '1 day' where id=$1",[item.id]);
+    await auth();
+    const expired=(await roster()).invitations.find(i=>i.id===item.id);
+    assert.equal(expired.expired,true);
+    const conflict={family_id:family,request_id:repeatedKey,kind:'invite',status:'conflict',reason:'expired_invitation'};
+    const otherSession=await peer(), recipient=await peer(outsider,'recipient-session');
+    try {
+      const [one,two]=await Promise.all([run(command,repeatedKey),
+        otherSession.query(sql,[family,repeatedKey,command,'submit'])]);
+      assert.deepEqual(one,conflict); assert.deepEqual(two.rows[0].resolve_family_invitation,conflict);
+      assert.deepEqual(await run(command,repeatedKey,'inspect'),conflict);
+      assert.deepEqual(await run(command,repeatedKey,'cancel'),conflict);
+      assert.deepEqual(await run(command,firstKey),first);
+      await assert.rejects(scalar('select public.invite_family_parent($1,$2)',[family,command.email]),{code:'22023'});
+      assert.deepEqual((await roster()).invitations.filter(i=>i.email===command.email),[expired]);
+      assert.equal((await recipient.query('select public.accept_family_invitations() as count')).rows[0].count,0);
+      await client.query('reset role');
+      const audits=await scalar("select count(*)::int from public.audit_logs where family_id=$1 and action='family.invitation.invite' and target_id=$2",
+        [family,item.id]);
+      assert.equal(audits,1);
+      await auth();
+      const renew={kind:'renew',invitation_id:item.id,version:expired.version};
+      assert.equal((await run(renew)).status,'applied');
+      const active=(await roster()).invitations.find(i=>i.id===item.id);
+      assert.equal(active.expired,false);assert.equal(active.version,expired.version+1);
+      assert.deepEqual(await run(command,repeatedKey),conflict);
+      assert.equal((await run(renew)).status,'conflict');
+      assert.equal((await recipient.query('select public.accept_family_invitations() as count')).rows[0].count,1);
+      assert.equal((await recipient.query('select public.accept_family_invitations() as count')).rows[0].count,0);
+      assert.equal((await run(command)).status,'already_member');
+    } finally {await otherSession.end();await recipient.end();}
+  });
 }
