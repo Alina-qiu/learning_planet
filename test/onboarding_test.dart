@@ -18,7 +18,13 @@ import 'package:learning_planet/features/auth_family/domain/family.dart';
 import 'package:learning_planet/features/auth_family/presentation/child_profile_editor.dart';
 import 'package:learning_planet/features/auth_family/presentation/getting_started_screen.dart';
 import 'package:learning_planet/features/auth_family/presentation/family_management_screen.dart';
+import 'package:learning_planet/features/economy/data/economy_repository.dart';
+import 'package:learning_planet/features/economy/presentation/economy_screen.dart';
 import 'package:learning_planet/features/tasks/domain/schedule_config.dart';
+import 'package:learning_planet/features/tasks/application/task_providers.dart';
+import 'package:learning_planet/features/tasks/data/task_repository.dart';
+import 'economy_test.dart' show FakeEconomy;
+import 'support/mock_supabase.dart';
 import 'widget_test.dart' show FakeFamilyRepository;
 import 'package:learning_planet/features/reports/data/configuration_time_recorder.dart';
 
@@ -104,7 +110,59 @@ class PinSessionFamily extends HandoffFamily
   Future<List<String>> loadDeletedChildIds() async => [];
 }
 
+class StarterShopEconomy extends FakeEconomy {
+  final row = <String, dynamic>{
+    'id': 'cartoon-id',
+    'title': '周六家庭动画',
+    'cost': 60,
+    'active': false,
+    'version': 8,
+    'rules': '周六晚饭后',
+    'stock_total': 4,
+    'stock_fulfilled': 1,
+    'quota_period': 'week',
+    'quota_limit': 2,
+    'request_days': 7,
+    'fulfillment_days': 30,
+    'minimum_level': 1,
+  };
+  @override
+  Future<Map<String, dynamic>> load(String childId, String familyId) async => {
+    ...await super.load(childId, familyId),
+    'rewards': [row],
+  };
+  @override
+  Future<void> saveReward(
+    String familyId,
+    Map<String, dynamic> config, {
+    String? rewardId,
+  }) async {
+    expect(rewardId, row['id']);
+    expect(familyId, 'family');
+    expect(config['expected_version'], row['version']);
+    for (final key in [
+      'title',
+      'cost',
+      'rules',
+      'stock_total',
+      'quota_period',
+      'quota_limit',
+    ]) {
+      expect(config[key], row[key]);
+    }
+    row.addAll(config);
+  }
+}
+
 class StarterRepository implements OnboardingRepository {
+  StarterRewardShop shop = const StarterRewardShop(0, 0, {});
+  bool shopUnavailable = false;
+  @override
+  Future<StarterRewardShop> rewardShop(String familyId) async {
+    if (shopUnavailable) throw const SocketException('offline');
+    return shop;
+  }
+
   final data = <String, dynamic>{
     'child': {
       'id': 'child',
@@ -186,6 +244,7 @@ void main() {
     Widget page, {
     ProfileFamily? family,
     StarterRepository? starter,
+    FakeEconomy? economy,
     bool parent = true,
     double scale = 1,
   }) async {
@@ -204,6 +263,10 @@ void main() {
       ProviderScope(
         overrides: [
           configurationTimeRecorderProvider.overrideWithValue(null),
+          economyRepositoryProvider.overrideWithValue(economy ?? FakeEconomy()),
+          taskRepositoryProvider.overrideWithValue(
+            const UnconfiguredTaskRepository(),
+          ),
           familyRepositoryProvider.overrideWithValue(selectedFamily),
           authAccountIdProvider.overrideWith(
             (ref) => ref.watch(_signedInOwner),
@@ -260,6 +323,50 @@ void main() {
   }
 
   Finder field(String label) => find.widgetWithText(TextFormField, label);
+  test(
+    'the SDK reads a bounded starter list and all active family rewards in one family-scoped request',
+    () async {
+      final server = MockSupabase();
+      addTearDown(server.close);
+      await server.signIn();
+      server.handle = (request) {
+        expect(request.url.path, '/rest/v1/families');
+        expect(request.url.queryParameters, {
+          'select':
+              'id,starter:rewards(starter_key,title,cost,active),listed:rewards(count),total:rewards(count)',
+          'id': 'eq.family',
+          'starter.starter_key': 'not.is.null',
+          'listed.active': 'eq.true',
+        });
+        return MockSupabase.json(request, {
+          'id': 'family',
+          'starter': [
+            {
+              'starter_key': 'movie',
+              'title': '周末电影',
+              'cost': 45,
+              'active': false,
+            },
+          ],
+          'listed': [
+            {'count': 3},
+          ],
+          'total': [
+            {'count': 4},
+          ],
+        });
+      };
+      final shop = await SupabaseOnboardingRepository(
+        server.client,
+      ).rewardShop('family');
+      expect(shop.total, 4);
+      expect(shop.active, 3);
+      expect(shop.existing, {
+        'movie': (title: '周末电影', cost: 45, active: false),
+      });
+      expect(server.calls, hasLength(1));
+    },
+  );
   test(
     'extended profiles survive online cache and offline reload with legacy defaults and account isolation',
     () async {
@@ -564,6 +671,136 @@ void main() {
       expect(saved.limit, 150);
       expect(saved.rewards, containsAll(['cartoon', 'book']));
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'an existing shop shows actual family prices and listing status and saves only new templates',
+    (tester) async {
+      final starter = StarterRepository()
+        ..shop = const StarterRewardShop(3, 2, {
+          'cartoon': (title: '周六家庭动画', cost: 60, active: false),
+          'book': (title: '自选绘本', cost: 230, active: true),
+        });
+      await show(
+        tester,
+        const GettingStartedScreen(childId: 'child', familyId: 'family'),
+        starter: starter,
+      );
+      await tap(tester, '家长设置积分与奖励');
+      expect(find.text('家庭商城已有 3 项奖励，2 项已上架'), findsOneWidget);
+      expect(find.text('另有 1 项自定义奖励，可在商城中查看。'), findsOneWidget);
+      expect(find.text('周六家庭动画 · 60金币'), findsOneWidget);
+      expect(find.text('已有 · 已下架'), findsOneWidget);
+      expect(find.text('自选绘本 · 230金币'), findsOneWidget);
+      expect(find.text('已有 · 已上架'), findsOneWidget);
+      expect(find.text('动画片30分钟 · 120金币'), findsNothing);
+      expect(
+        find.widgetWithText(CheckboxListTile, '自选绘本 · 230金币'),
+        findsNothing,
+      );
+      await tap(tester, '周末游戏30分钟 · 220金币');
+      await tap(tester, '确认保存初始规则');
+      expect(starter.configurations.single.rewards, ['game']);
+      await tap(tester, '查看或调整初始规则');
+      await tap(tester, '确认保存初始规则');
+      expect(starter.configurations.last.rewards, isEmpty);
+    },
+  );
+  testWidgets(
+    'all hidden rewards require an explicit shop edit or a new template and returning refreshes the actual catalog',
+    (tester) async {
+      final economy = StarterShopEconomy();
+      final starter = StarterRepository()
+        ..shop = const StarterRewardShop(1, 0, {
+          'cartoon': (title: '周六家庭动画', cost: 60, active: false),
+        });
+      await show(
+        tester,
+        const GettingStartedScreen(childId: 'child', familyId: 'family'),
+        starter: starter,
+        economy: economy,
+      );
+      await tap(tester, '家长设置积分与奖励');
+      await tap(tester, '确认保存初始规则');
+      expect(starter.configurations, isEmpty);
+      expect(find.text('请选择一项新奖励或在商城中上架已有奖励'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.ensureVisible(find.text('选择一本书 · 500金币'));
+      await tester.tap(find.text('选择一本书 · 500金币'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('管理家庭商城奖励'));
+      await tester.tap(find.text('管理家庭商城奖励'));
+      await tester.pumpAndSettle();
+      expect(find.byType(EconomyScreen), findsOneWidget);
+      expect(find.text('新增奖励'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('编辑奖励'));
+      await tester.tap(find.byTooltip('编辑奖励'));
+      await tester.pumpAndSettle();
+      await tap(tester, '上架（下架不影响已有申请）');
+      await tap(tester, '保存奖励');
+      expect(economy.row['active'], true);
+      // A sibling also added a book while the shared shop was open.
+      starter.shop = const StarterRewardShop(2, 2, {
+        'cartoon': (title: '周六家庭动画', cost: 60, active: true),
+        'book': (title: '姐妹的图书', cost: 80, active: true),
+      });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('家庭商城已有 2 项奖励，2 项已上架'), findsOneWidget);
+      expect(find.text('姐妹的图书 · 80金币'), findsOneWidget);
+      expect(find.text('已有 · 已下架'), findsNothing);
+      await tap(tester, '确认保存初始规则');
+      expect(starter.configurations.single.rewards, isEmpty);
+    },
+  );
+  testWidgets(
+    'changing account inside the nested reward editor closes it and prevents a save',
+    (tester) async {
+      final economy = StarterShopEconomy();
+      final starter = StarterRepository()
+        ..shop = const StarterRewardShop(1, 0, {
+          'cartoon': (title: '周六家庭动画', cost: 60, active: false),
+        });
+      await show(
+        tester,
+        const GettingStartedScreen(childId: 'child', familyId: 'family'),
+        starter: starter,
+        economy: economy,
+      );
+      await tap(tester, '家长设置积分与奖励');
+      await tap(tester, '管理家庭商城奖励');
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(EconomyScreen)),
+      );
+      await tester.ensureVisible(find.byTooltip('编辑奖励'));
+      await tester.tap(find.byTooltip('编辑奖励'));
+      await tester.pumpAndSettle();
+      expect(find.text('奖励规则配置'), findsOneWidget);
+      container.read(_signedInOwner.notifier).state = 'other-owner';
+      await tester.pumpAndSettle();
+      expect(find.text('奖励规则配置'), findsNothing);
+      expect(find.byType(EconomyScreen), findsNothing);
+      expect(find.text('家长授权或当前孩子已变化，请返回指引。'), findsOneWidget);
+      expect(economy.row['active'], false);
+      expect(starter.configurations, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'a failed shop lookup offers a retry before any rules can be submitted',
+    (tester) async {
+      final starter = StarterRepository()..shopUnavailable = true;
+      await show(
+        tester,
+        const GettingStartedScreen(childId: 'child', familyId: 'family'),
+        starter: starter,
+      );
+      await tap(tester, '家长设置积分与奖励');
+      expect(find.text('确认保存初始规则'), findsNothing);
+      starter.shopUnavailable = false;
+      await tap(tester, '重新读取商城');
+      await tap(tester, '确认保存初始规则');
+      expect(starter.configurations.single.rewards, ['cartoon', 'book']);
     },
   );
   testWidgets(

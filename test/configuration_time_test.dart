@@ -8,6 +8,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:uuid/uuid.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/data/onboarding_repository.dart';
 import 'package:learning_planet/features/auth_family/presentation/getting_started_screen.dart';
 import 'package:learning_planet/features/economy/presentation/reward_editor.dart';
 import 'package:learning_planet/features/reports/data/configuration_time_recorder.dart';
@@ -540,6 +541,8 @@ void main() {
           'task' => ScheduleEditor(today: DateTime(2026, 11, 4)),
           'reward' => const RewardEditor(),
           _ => const StarterRulesEditor(
+            familyId: 'family',
+            childId: 'child',
             data: {
               'child': {'starter_task_preset': 'study20'},
               'daily_limit': 100,
@@ -550,6 +553,9 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              starterRewardShopProvider.overrideWith(
+                (_, _) async => const StarterRewardShop(0, 0, {}),
+              ),
               configurationTimeRecorderProvider.overrideWithValue(r),
               configurationElapsedProvider.overrideWithValue(() => tick),
               activeParentFamilyProvider.overrideWith((ref) => ref.watch(auth)),

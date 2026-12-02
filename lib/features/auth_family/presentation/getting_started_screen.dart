@@ -13,6 +13,7 @@ import '../../tasks/presentation/schedule_management_screen.dart';
 import '../../growth/data/growth_repository.dart';
 import '../../growth/presentation/growth_screen.dart';
 import '../../economy/data/economy_repository.dart';
+import '../../economy/presentation/economy_screen.dart';
 import 'parent_mode_prompt.dart';
 import 'app_sign_out.dart';
 import '../../reports/presentation/configuration_time_scope.dart';
@@ -159,7 +160,14 @@ class _GettingStartedScreenState extends ConsumerState<GettingStartedScreen> {
 
   Future<void> _rules(Map<String, dynamic> data) =>
       _parentEdit<StarterRulesConfig>(
-        _timed(ConfigurationKind.rules, StarterRulesEditor(data: data)),
+        _timed(
+          ConfigurationKind.rules,
+          StarterRulesEditor(
+            data: data,
+            familyId: widget.familyId,
+            childId: widget.childId,
+          ),
+        ),
         (repository, config) => repository.configure(
           widget.childId,
           config.preset,
@@ -434,23 +442,112 @@ class StarterRulesConfig {
   final List<String> rewards;
 }
 
-class StarterRulesEditor extends StatefulWidget {
-  const StarterRulesEditor({required this.data, super.key});
+class StarterRulesEditor extends ConsumerStatefulWidget {
+  const StarterRulesEditor({
+    required this.data,
+    required this.familyId,
+    required this.childId,
+    super.key,
+  });
   final Map<String, dynamic> data;
+  final String familyId, childId;
   @override
-  State<StarterRulesEditor> createState() => _StarterRulesEditorState();
+  ConsumerState<StarterRulesEditor> createState() => _StarterRulesEditorState();
 }
 
-class _StarterRulesEditorState extends State<StarterRulesEditor> {
+class _StarterRulesEditorState extends ConsumerState<StarterRulesEditor> {
   final _form = GlobalKey<FormState>();
   late String _preset =
       (widget.data['child'] as Map)['starter_task_preset'] as String;
   late final _limit = TextEditingController(
     text: '${widget.data['daily_limit']}',
   );
-  late final Set<String> _rewards = widget.data['active_rewards'] == 0
-      ? {'cartoon', 'book'}
-      : {};
+  Set<String>? _rewards;
+
+  Future<void> _manageShop() async {
+    final target = (family: widget.familyId, child: widget.childId);
+    final access = ref.read(parentChildAccessProvider(target));
+    if (!hasParentChildAccess(ref, target, access)) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Consumer(
+          builder: (_, shopRef, _) =>
+              shopRef.watch(parentChildAccessProvider(target)) == access
+              ? EconomyScreen(childId: target.child, familyId: target.family)
+              : Scaffold(
+                  appBar: AppBar(),
+                  body: const Center(child: Text('家长授权或当前孩子已变化，请返回指引。')),
+                ),
+        ),
+      ),
+    );
+    if (!mounted || !hasParentChildAccess(ref, target, access)) return;
+    ref.invalidate(starterRewardShopProvider(target.family));
+    ref.invalidate(onboardingProvider(target.child));
+  }
+
+  Widget _shopFields(StarterRewardShop shop) {
+    final selected =
+        (_rewards ?? (shop.total == 0 ? {'cartoon', 'book'} : <String>{}))
+            .difference(shop.existing.keys.toSet());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (shop.total > 0) ...[
+          Text('家庭商城已有 ${shop.total} 项奖励，${shop.active} 项已上架'),
+          for (final key in starterRewards.keys)
+            if (shop.existing[key] case final reward?)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('${reward.title} · ${reward.cost}金币'),
+                subtitle: Text(reward.active ? '已有 · 已上架' : '已有 · 已下架'),
+              ),
+          if (shop.total > shop.existing.length)
+            Text('另有 ${shop.total - shop.existing.length} 项自定义奖励，可在商城中查看。'),
+          OutlinedButton(onPressed: _manageShop, child: const Text('管理家庭商城奖励')),
+          const Text('在商城中编辑奖励可以调整价格或重新上架。'),
+        ],
+        if (starterRewards.keys.any((key) => !shop.existing.containsKey(key)))
+          const Text('选择要加入商城的家庭奖励'),
+        for (final entry in starterRewards.entries)
+          if (!shop.existing.containsKey(entry.key))
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: selected.contains(entry.key),
+              onChanged: (value) => setState(() {
+                _rewards = {...selected};
+                if (value == true) {
+                  _rewards!.add(entry.key);
+                } else {
+                  _rewards!.remove(entry.key);
+                }
+              }),
+              title: Text('${entry.value.$1} · ${entry.value.$2}金币'),
+            ),
+        FilledButton(
+          onPressed: () {
+            if (!_form.currentState!.validate()) return;
+            if (selected.isEmpty && shop.active == 0) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('请选择一项新奖励或在商城中上架已有奖励')),
+              );
+              return;
+            }
+            Navigator.pop(
+              context,
+              StarterRulesConfig(
+                _preset,
+                int.parse(_limit.text),
+                selected.toList(),
+              ),
+            );
+          },
+          child: const Text('确认保存初始规则'),
+        ),
+      ],
+    );
+  }
+
   @override
   void dispose() {
     _limit.dispose();
@@ -497,39 +594,24 @@ class _StarterRulesEditorState extends State<StarterRulesEditor> {
               },
             ),
             const SizedBox(height: 20),
-            const Text('选择要加入商城的家庭奖励'),
-            const Text('已存在的初始奖励不会重复创建或覆盖你修改过的价格、库存。之后可在商城修改规则。'),
-            for (final entry in starterRewards.entries)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _rewards.contains(entry.key),
-                onChanged: (value) => setState(
-                  () => value!
-                      ? _rewards.add(entry.key)
-                      : _rewards.remove(entry.key),
-                ),
-                title: Text('${entry.value.$1} · ${entry.value.$2}金币'),
-              ),
-            FilledButton(
-              onPressed: () {
-                if (!_form.currentState!.validate()) return;
-                if (_rewards.isEmpty && widget.data['active_rewards'] == 0) {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('请至少选择一项奖励')));
-                  return;
-                }
-                Navigator.pop(
-                  context,
-                  StarterRulesConfig(
-                    _preset,
-                    int.parse(_limit.text),
-                    _rewards.toList(),
+            ref
+                .watch(starterRewardShopProvider(widget.familyId))
+                .when(
+                  skipLoadingOnRefresh: false,
+                  data: _shopFields,
+                  loading: () => const LinearProgressIndicator(),
+                  error: (_, _) => Column(
+                    children: [
+                      const Text('暂时无法读取家庭商城奖励'),
+                      TextButton(
+                        onPressed: () => ref.invalidate(
+                          starterRewardShopProvider(widget.familyId),
+                        ),
+                        child: const Text('重新读取商城'),
+                      ),
+                    ],
                   ),
-                );
-              },
-              child: const Text('确认保存初始规则'),
-            ),
+                ),
           ],
         ),
       ),
