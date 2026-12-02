@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../application/family_providers.dart';
+import '../domain/family.dart' show ParentPinVerification;
 import '../application/auth_providers.dart';
 
 Future<void> enterParentMode(
@@ -10,6 +11,7 @@ Future<void> enterParentMode(
   String familyId, {
   String? familyName,
   bool Function()? isCurrent,
+  ValueChanged<ParentPinVerification>? onAuthorized,
 }) async {
   if (ref.read(signingOutProvider)) return;
   final revision = ref.read(parentAuthorizationRevisionProvider);
@@ -69,6 +71,7 @@ Future<void> enterParentMode(
           result.authorizedUntil;
       ref.read(parentFamilyIdProvider.notifier).state = familyId;
       ref.read(parentModeProvider.notifier).state = true;
+      onAuthorized?.call(result);
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('已进入家长模式')));
@@ -123,6 +126,7 @@ Future<void> enterParentMode(
             verified.authorizedUntil;
         ref.read(parentFamilyIdProvider.notifier).state = familyId;
         ref.read(parentModeProvider.notifier).state = true;
+        onAuthorized?.call(verified);
       } catch (setupError) {
         if (context.mounted && current()) {
           ScaffoldMessenger.of(

@@ -5,6 +5,10 @@ import '../domain/parent_authorization_clock.dart';
 
 abstract interface class FamilyRepository {
   Future<void> revokeParentAuthorization();
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  });
   Future<List<Family>> loadFamilies();
 
   Future<void> createFamilyWithChild({
@@ -55,6 +59,18 @@ class SupabaseFamilyRepository implements FamilyRepository {
   @override
   Future<void> revokeParentAuthorization() =>
       _client.rpc<void>('revoke_parent_authorization');
+
+  @override
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  }) => _client.rpc<void>(
+    'release_parent_authorization',
+    params: {
+      'target_family_id': familyId,
+      'expected_expiration': serverAuthorizedUntil.toUtc().toIso8601String(),
+    },
+  );
 
   Future<List<String>> loadDeletedChildIds() async {
     final ids = <String>[];
@@ -270,6 +286,9 @@ class SupabaseFamilyRepository implements FamilyRepository {
       authorizedUntil: row['authorized_until'] == null
           ? null
           : ParentAuthorizationClock.deadline(requestStart, row),
+      serverAuthorizedUntil: row['authorized_until'] == null
+          ? null
+          : DateTime.parse(row['authorized_until'] as String).toUtc(),
       retryAt: row['retry_at'] == null
           ? null
           : DateTime.parse(row['retry_at'] as String),
@@ -278,6 +297,12 @@ class SupabaseFamilyRepository implements FamilyRepository {
 }
 
 class UnconfiguredFamilyRepository implements FamilyRepository {
+  @override
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  }) async {}
+
   @override
   Future<void> revokeParentAuthorization() async {}
   const UnconfiguredFamilyRepository();

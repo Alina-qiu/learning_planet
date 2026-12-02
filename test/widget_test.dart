@@ -236,6 +236,12 @@ class SwitchingAuthRepository extends FakeAuthRepository {
 
 class FakeFamilyRepository implements FamilyRepository {
   @override
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  }) async {}
+
+  @override
   Future<void> revokeParentAuthorization() async {}
   FakeFamilyRepository() : families = [];
 

@@ -1,14 +1,44 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../application/auth_providers.dart';
+import '../data/family_repository.dart';
 import '../application/family_providers.dart';
 import '../../tasks/data/notification_scheduler.dart';
 
-void clearLocalParentAuthorization(WidgetRef ref) {
+void clearLocalParentAuthorization(WidgetRef ref) => _clearParentAuthorization(
+  ProviderScope.containerOf(ref.context, listen: false),
+);
+
+void _clearParentAuthorization(ProviderContainer ref) {
   ref.read(parentAuthorizationRevisionProvider.notifier).state++;
   ref.read(parentModeProvider.notifier).state = false;
   ref.read(parentFamilyIdProvider.notifier).state = null;
   ref.read(parentAuthorizedUntilProvider.notifier).state = null;
+}
+
+Future<bool> exitParentMode(
+  BuildContext context, {
+  Future<void> Function(FamilyRepository)? revoke,
+}) async {
+  final ref = ProviderScope.containerOf(context, listen: false);
+  final wasInParentMode = ref.read(parentModeProvider);
+  _clearParentAuthorization(ref);
+  final revision = ref.read(parentAuthorizationRevisionProvider);
+  final repository = ref.read(familyRepositoryProvider);
+  try {
+    final operation = revoke == null
+        ? repository.revokeParentAuthorization()
+        : revoke(repository);
+    await operation.timeout(const Duration(seconds: 3));
+  } catch (_) {
+    if (context.mounted && wasInParentMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('本机已退出家长模式。再次进入时请联网验证 PIN。')),
+      );
+    }
+  }
+  return context.mounted &&
+      ref.read(parentAuthorizationRevisionProvider) == revision;
 }
 
 /// Every exit entry uses the same local cleanup and error handling. Logout does

@@ -21,6 +21,7 @@ import 'pinyin_import_screen.dart';
 import 'image_drafts_screen.dart';
 import 'child_question_submissions_screen.dart';
 import '../../worksheets/presentation/worksheet_screen.dart';
+import '../../worksheets/presentation/child_worksheet_screen.dart';
 
 class ReviewHubScreen extends ConsumerStatefulWidget {
   const ReviewHubScreen({
@@ -68,6 +69,18 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   bool _catalogPainted = false;
   ModalRoute<dynamic>? _overviewRoute;
   MaterialPageRoute<void>? _detailRoute;
+  MaterialPageRoute<void>? _practiceRoute;
+  List<ChildWorksheetQuestion>? _practicePicks;
+  String? _practiceOwner;
+  ({String family, String child}) get _practiceTarget =>
+      (family: widget.familyId, child: widget.childId);
+
+  void _leavePracticeSelection() {
+    _practiceOwner = null;
+    _practicePicks = null;
+    _dismissAfterFrame(_practiceRoute);
+  }
+
   Timer? _searchDebounce;
   final _search = TextEditingController();
   @override
@@ -83,6 +96,7 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
       _selected.clear();
       _dismissAfterFrame(_overviewRoute);
       _dismissAfterFrame(_detailRoute);
+      _leavePracticeSelection();
     }
   }
 
@@ -358,6 +372,40 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
       ),
     );
   });
+  void _startPracticeSelection() {
+    final owner = ref.read(childWorksheetOwnerProvider(_practiceTarget));
+    if (owner == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请回到当前孩子的错题本后再选题。')));
+      return;
+    }
+    setState(() {
+      _practiceOwner = owner;
+      _practicePicks = [];
+    });
+  }
+
+  Future<void> _previewPractice() => _run(() async {
+    final owner = _practiceOwner, picks = _practicePicks;
+    if (owner == null ||
+        picks == null ||
+        picks.isEmpty ||
+        ref.read(childWorksheetOwnerProvider(_practiceTarget)) != owner) {
+      return;
+    }
+    final target = _practiceTarget;
+    final route = _practiceRoute = MaterialPageRoute<void>(
+      builder: (_) =>
+          ChildWorksheetScreen(target: target, owner: owner, questions: picks),
+    );
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      _practiceRoute = null;
+    }
+  });
+
   void _afterCatalogFrame(QuestionCatalogScope scope) {
     // The summary can refresh and write its own cache. Give the visible catalog its first frame.
     if (_catalogPainted) return;
@@ -509,6 +557,48 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
     }
   }
 
+  Widget _practiceCheckbox(
+    Map<String, dynamic> row,
+    bool pinyin,
+    List<ChildWorksheetQuestion> picks,
+  ) {
+    final id = row['id'] as String;
+    final selected = picks.any((item) => item.id == id);
+    return CheckboxListTile(
+      key: ValueKey('child-worksheet-$id'),
+      controlAffinity: ListTileControlAffinity.leading,
+      title: const Text('选入练习卷'),
+      value: selected,
+      onChanged: _busy || !selected && picks.length >= 100
+          ? null
+          : (checked) {
+              if (!identical(picks, _practicePicks) ||
+                  ref.read(childWorksheetOwnerProvider(_practiceTarget)) !=
+                      _practiceOwner) {
+                return;
+              }
+              setState(() {
+                if (checked != true) {
+                  picks.removeWhere((item) => item.id == id);
+                  return;
+                }
+                if (picks.length >= 100 || picks.any((item) => item.id == id)) {
+                  return;
+                }
+                final text = row['final_text'] as String;
+                final contextText = row['pronunciation_context'] as String?;
+                final prompt = [
+                  if (pinyin) '写出“$text”的拼音。' else text,
+                  if (pinyin && contextText != null && contextText.isNotEmpty)
+                    '语境：$contextText',
+                ].join('\n');
+                final label = row['ai_generated'] == true ? '【AI生成·家长已审核】' : '';
+                picks.add((id: id, prompt: '$label$prompt'));
+              });
+            },
+    );
+  }
+
   Widget _questionCard(
     Map<String, dynamic> row,
     bool pinyin,
@@ -530,6 +620,8 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
           ),
           onTap: _busy ? null : () => _openDetail(row, familyId),
         ),
+        if (!authorized && _practicePicks != null)
+          _practiceCheckbox(row, pinyin, _practicePicks!),
         if (authorized)
           Wrap(
             alignment: WrapAlignment.end,
@@ -616,6 +708,15 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   @override
   Widget build(BuildContext context) {
     final authorized = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    if (_practiceOwner != null) {
+      final owner = ref.watch(childWorksheetOwnerProvider(_practiceTarget));
+      if (owner != _practiceOwner) _leavePracticeSelection();
+      ref.listen(childWorksheetOwnerProvider(_practiceTarget), (_, next) {
+        if (_practiceOwner != null && next != _practiceOwner) {
+          setState(_leavePracticeSelection);
+        }
+      });
+    }
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -635,6 +736,29 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
             ],
           ),
         ),
+        bottomNavigationBar: authorized || _practicePicks == null
+            ? null
+            : SafeArea(
+                top: false,
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [
+                    TextButton.icon(
+                      onPressed: _busy || _practicePicks!.isEmpty
+                          ? null
+                          : _previewPractice,
+                      icon: const Icon(Icons.description_outlined),
+                      label: Text('查看练习卷（${_practicePicks!.length}）'),
+                    ),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(_leavePracticeSelection),
+                      child: const Text('结束选题'),
+                    ),
+                  ],
+                ),
+              ),
         body: NestedScrollView(
           headerSliverBuilder: (context, innerScrolled) => [
             SliverToBoxAdapter(
@@ -651,28 +775,41 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                       padding: EdgeInsets.all(8),
                       child: Text('可以录入错题交给家长确认。编辑已入库题目及归档需家长验证 PIN。'),
                     ),
-                  TextButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _run(() async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => ImageDraftsScreen(
-                                  childId: widget.childId,
-                                  familyId: widget.familyId,
-                                ),
-                              ),
-                            );
-                          }),
-                    icon: const Icon(Icons.cloud_upload_outlined),
-                    label: const Text('本机图片草稿与上传'),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    children: [
+                      TextButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _run(() async {
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => ImageDraftsScreen(
+                                      childId: widget.childId,
+                                      familyId: widget.familyId,
+                                    ),
+                                  ),
+                                );
+                              }),
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('本机图片草稿与上传'),
+                      ),
+                      if (authorized)
+                        TextButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () => _openWorksheet(context),
+                          icon: const Icon(Icons.picture_as_pdf),
+                          label: const Text('A4组卷与PDF'),
+                        )
+                      else if (_practicePicks == null)
+                        TextButton.icon(
+                          onPressed: _busy ? null : _startPracticeSelection,
+                          icon: const Icon(Icons.playlist_add),
+                          label: const Text('选题组练习卷'),
+                        ),
+                    ],
                   ),
-                  if (authorized)
-                    TextButton.icon(
-                      onPressed: _busy ? null : () => _openWorksheet(context),
-                      icon: const Icon(Icons.picture_as_pdf),
-                      label: const Text('A4组卷与PDF'),
-                    ),
                   if (authorized)
                     TextButton.icon(
                       onPressed: _busy ? null : _cleanup,

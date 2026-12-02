@@ -42,24 +42,7 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
     }
   }
 
-  Future<bool> _exitParentMode() async {
-    final wasInParentMode = ref.read(parentModeProvider);
-    clearLocalParentAuthorization(ref);
-    final revision = ref.read(parentAuthorizationRevisionProvider);
-    final repository = ref.read(familyRepositoryProvider);
-    try {
-      await repository.revokeParentAuthorization().timeout(
-        const Duration(seconds: 3),
-      );
-    } catch (_) {
-      if (mounted && wasInParentMode) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('本机已退出家长模式。再次进入时请联网验证 PIN。')),
-        );
-      }
-    }
-    return mounted && ref.read(parentAuthorizationRevisionProvider) == revision;
-  }
+  Future<bool> _exitParentMode() => exitParentMode(context);
 
   Future<void> _selectChild(String id) async {
     if (_switchingChild) return;

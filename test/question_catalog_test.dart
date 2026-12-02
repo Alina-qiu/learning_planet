@@ -20,6 +20,8 @@ import 'package:learning_planet/features/wrong_questions/presentation/review_hub
 import 'package:learning_planet/features/wrong_questions/presentation/review_session_screen.dart';
 import 'review_module_test.dart' show FakeReviewRepository;
 import 'support/mock_supabase.dart';
+import 'widget_test.dart' show FakeFamilyRepository;
+import 'package:learning_planet/features/worksheets/data/worksheet_question_titles.dart';
 
 QuestionCatalogScope scope({
   String keyword = '',
@@ -102,6 +104,32 @@ class ScriptedCatalog implements QuestionCatalogRepository {
   ]) => read(scope, cursor);
   @override
   void dispose() {}
+}
+
+class WorksheetPinRepository extends FakeFamilyRepository {
+  final deadline = DateTime.utc(2099, 6, 2);
+  final releases = <({String family, DateTime deadline})>[];
+  @override
+  Future<ParentPinVerification> verifyParentPin({
+    required String familyId,
+    required String pin,
+  }) async => ParentPinVerification(
+    verified: pin == '2468',
+    remainingAttempts: 4,
+    authorizedUntil: pin == '2468' ? DateTime.utc(2100) : null,
+    serverAuthorizedUntil: pin == '2468' ? deadline : null,
+  );
+  @override
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  }) async {
+    releases.add((family: familyId, deadline: serverAuthorizedUntil));
+  }
+
+  @override
+  Future<void> revokeParentAuthorization() async =>
+      fail('A child handoff must release only its own grant');
 }
 
 void main() {
@@ -1045,6 +1073,205 @@ void main() {
     },
   );
 
+  group('child worksheet', () {
+    const family = Family(
+      id: 'family',
+      name: '家',
+      timezone: 'Asia/Shanghai',
+      children: [
+        ChildProfile(id: 'child', familyId: 'family', nickname: '甲', grade: 2),
+        ChildProfile(
+          id: 'sibling',
+          familyId: 'family',
+          nickname: '乙',
+          grade: 3,
+        ),
+      ],
+    );
+    final account = StateProvider<String?>((_) => 'first');
+
+    Future<ProviderContainer> mount(
+      WidgetTester tester, {
+      required void Function() historyRead,
+      WorksheetPinRepository? pins,
+    }) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 1500);
+      addTearDown(tester.view.reset);
+      final repo = ScriptedCatalog((scope, _) async {
+        final pinyin = scope.kind == 'pinyin';
+        return QuestionCatalogPage(
+          items: [
+            {
+              ...row(pinyin ? 2 : 1),
+              'final_text': pinyin ? '银行' : '7 + 2 = ?',
+              'pronunciation_context': pinyin ? '我去银行存钱。' : null,
+              'ai_generated': !pinyin,
+              'answers': ['不应展示的参考答案'],
+              'explanation': '不应展示的解析',
+            },
+          ],
+          syncedAt: DateTime.utc(2026),
+        );
+      });
+      await mountCatalog(
+        tester,
+        repo,
+        authorized: null,
+        families: () async => [family],
+        overrides: [
+          authAccountIdProvider.overrideWith((ref) => ref.watch(account)),
+          familyRepositoryProvider.overrideWithValue(
+            pins ?? WorksheetPinRepository(),
+          ),
+          worksheetHistoryProvider.overrideWith((_, _) async {
+            historyRead();
+            return [];
+          }),
+          worksheetQuestionTitlesProvider.overrideWith(
+            (_, _) async => {'question-1': '7 + 2 = ?', 'question-2': '银行'},
+          ),
+        ],
+      );
+      return ProviderScope.containerOf(
+        tester.element(find.byType(ReviewHubScreen)),
+      );
+    }
+
+    Future<void> tap(WidgetTester tester, Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pickFirst(WidgetTester tester) async {
+      await tap(tester, find.text('选题组练习卷'));
+      await tap(
+        tester,
+        find.byKey(const ValueKey('child-worksheet-question-1')),
+      );
+    }
+
+    testWidgets(
+      'mixes catalog filters, previews public prompts, and hands the chosen order to a verified parent',
+      (tester) async {
+        var privateReads = 0;
+        final pins = WorksheetPinRepository();
+        final container = await mount(
+          tester,
+          historyRead: () => privateReads++,
+          pins: pins,
+        );
+        await pickFirst(tester);
+        await tester.drag(find.byType(NestedScrollView), const Offset(0, 850));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '银行');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('拼音词库'));
+        await tap(
+          tester,
+          find.byKey(const ValueKey('child-worksheet-question-2')),
+        );
+        await tap(tester, find.text('查看练习卷（2）'));
+        expect(find.text('1. 【AI生成·家长已审核】7 + 2 = ?'), findsOneWidget);
+        expect(find.text('2. 写出“银行”的拼音。\n语境：我去银行存钱。'), findsOneWidget);
+        expect(find.textContaining('不应展示'), findsNothing);
+        expect(find.text('生成历史'), findsNothing);
+        await tap(tester, find.byTooltip('上移第2题'));
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('查看练习卷（2）'));
+        expect(find.text('2. 【AI生成·家长已审核】7 + 2 = ?'), findsOneWidget);
+        await tap(tester, find.text('请家长生成 PDF'));
+        await tap(tester, find.text('取消'));
+        expect(find.text('我的练习卷'), findsOneWidget);
+        expect(find.text('生成历史'), findsNothing);
+        expect(privateReads, 0);
+        await tap(tester, find.text('请家长生成 PDF'));
+        await tester.enterText(find.byType(TextField).last, '2468');
+        await tap(tester, find.text('验证'));
+        final parent = tester.widget<WorksheetScreen>(
+          find.byType(WorksheetScreen),
+        );
+        expect(parent.initialQuestionIds, ['question-2', 'question-1']);
+        expect(parent.childId, 'child');
+        expect(parent.familyId, 'family');
+        expect(pins.releases, isEmpty);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(container.read(parentModeProvider), false);
+        expect(pins.releases, [(family: 'family', deadline: pins.deadline)]);
+        await tap(tester, find.text('请家长生成 PDF'));
+        expect(find.text('输入家长 PIN'), findsOneWidget);
+        await tap(tester, find.text('取消'));
+        await tap(tester, find.byTooltip('移除第2题'));
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('查看练习卷（1）'), findsOneWidget);
+        expect(find.text('批量归档'), findsNothing);
+        expect(find.text('A4组卷与PDF'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+    testWidgets('leaving a handoff cannot release a later parent grant', (
+      tester,
+    ) async {
+      final pins = WorksheetPinRepository();
+      final container = await mount(tester, historyRead: () {}, pins: pins);
+      await pickFirst(tester);
+      await tap(tester, find.text('查看练习卷（1）'));
+      await tap(tester, find.text('请家长生成 PDF'));
+      await tester.enterText(find.byType(TextField).last, '2468');
+      await tap(tester, find.text('验证'));
+      expect(find.byType(WorksheetScreen), findsOneWidget);
+      container.read(parentAuthorizationRevisionProvider.notifier).state++;
+      container.read(parentAuthorizedUntilProvider.notifier).state =
+          DateTime.utc(2099);
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(pins.releases, isEmpty);
+      expect(container.read(parentModeProvider), true);
+      await tester.pumpWidget(const SizedBox());
+    });
+    for (final accountChanged in [true, false]) {
+      testWidgets(
+        'invalidates a pending PIN and discards selection after switching ${accountChanged ? "account" : "child"}',
+        (tester) async {
+          final container = await mount(
+            tester,
+            historyRead: () =>
+                fail('Read parent worksheets after a scope change'),
+          );
+          await pickFirst(tester);
+          await tap(tester, find.text('查看练习卷（1）'));
+          await tap(tester, find.text('请家长生成 PDF'));
+          await tester.enterText(find.byType(TextField).last, '2468');
+          if (accountChanged) {
+            container.read(account.notifier).state = 'other';
+          } else {
+            container.read(selectedChildIdProvider.notifier).state = 'sibling';
+          }
+          await tester.pumpAndSettle();
+          if (find.text('验证').evaluate().isNotEmpty) {
+            await tap(tester, find.text('验证'));
+          }
+          expect(find.byType(WorksheetScreen), findsNothing);
+          expect(container.read(parentModeProvider), false);
+          expect(find.text('查看练习卷（1）'), findsNothing);
+          await tester.drag(
+            find.byType(NestedScrollView),
+            const Offset(0, 900),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('选题组练习卷'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+  });
+
   for (final pinyin in [false, true]) {
     testWidgets(
       'A4 preserves the visible catalog tab, filters and just-typed search (pinyin=$pinyin)',
@@ -1155,7 +1382,7 @@ Future<void> mountCatalog(
   WidgetTester tester,
   QuestionCatalogRepository repository, {
   double scale = 1,
-  bool authorized = true,
+  bool? authorized = true,
   Future<Map<String, dynamic>> Function(String)? overview,
   Future<List<Family>> Function()? families,
   Widget? home,
@@ -1172,9 +1399,10 @@ Future<void> mountCatalog(
         taskRepositoryProvider.overrideWithValue(
           const UnconfiguredTaskRepository(),
         ),
-        activeParentFamilyProvider.overrideWithValue(
-          authorized ? 'family' : null,
-        ),
+        if (authorized != null)
+          activeParentFamilyProvider.overrideWithValue(
+            authorized ? 'family' : null,
+          ),
         if (overview != null)
           reviewOverviewProvider.overrideWith((_, child) => overview(child)),
         ...overrides,

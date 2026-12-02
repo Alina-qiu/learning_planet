@@ -712,7 +712,7 @@ void main() {
             {
               'verified': true,
               'server_now': '2001-03-02T00:00:00Z',
-              'authorized_until': '2001-03-02T00:05:00Z',
+              'authorized_until': '2001-03-02T00:05:00.123456Z',
               'retry_at': null,
               'remaining_attempts': 5,
             },
@@ -741,6 +741,18 @@ void main() {
         ParentAuthorizationClock.device.now(),
       );
       expect(remaining.inSeconds, inInclusiveRange(298, 300));
+      await repo.releaseParentAuthorization(
+        familyId: 'f1',
+        serverAuthorizedUntil: pin.serverAuthorizedUntil!,
+      );
+      expect(
+        backend.calls.last.url.path,
+        endsWith('/release_parent_authorization'),
+      );
+      expect(MockSupabase.body(backend.calls.last), {
+        'target_family_id': 'f1',
+        'expected_expiration': '2001-03-02T00:05:00.123456Z',
+      });
       await repo.revokeParentAuthorization();
       backend.handle = (r) => MockSupabase.denied(r);
       await expectLater(

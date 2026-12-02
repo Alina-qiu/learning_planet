@@ -74,6 +74,7 @@ class ParentPinVerification {
     required this.remainingAttempts,
     this.retryAt,
     this.authorizedUntil,
+    this.serverAuthorizedUntil,
   });
 
   final bool verified;
@@ -82,4 +83,7 @@ class ParentPinVerification {
 
   /// In-memory deadline on ParentAuthorizationClock’s timeline.
   final DateTime? authorizedUntil;
+
+  /// Server-issued expiry identifying this grant when returning a device to a child.
+  final DateTime? serverAuthorizedUntil;
 }
