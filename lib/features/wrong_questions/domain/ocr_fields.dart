@@ -26,8 +26,11 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
   final texts = {for (final key in ocrFieldLabels.keys) key: <String>[]};
   final indices = {for (final key in ocrFieldLabels.keys) key: <int>[]};
   final confidence = {for (final key in ocrFieldLabels.keys) key: <double?>[]};
+  const closingBrackets = {'【': '】', '[': ']', '［': '］'};
   final label = RegExp(
-    r'^\s*(?:【|\[)?(题干|题目|问题|选项|参考答案|标准答案|正确答案|学生答案|我的答案|答案|作答|教师批注|老师批注|批注|点评|解析|question|options|answer|annotation|comment)(?:】|\])?\s*[:：]\s*',
+    r'^\s*(?<open>[【\[［]?)\s*'
+    r'(?<name>题干|题目|问题|选项|参考答案|标准答案|正确答案|学生答案|我的答案|答案|作答|教师批注|老师批注|批注|点评|解析|question|options|answer|annotation|comment)'
+    r'\s*(?<close>[】\]］]?)\s*(?<colon>[:：]?)\s*',
     caseSensitive: false,
   );
   final option = RegExp(r'^\s*[A-HＡ-Ｈ][.．、)）]\s*');
@@ -37,8 +40,13 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
     if (text is! String || text.trim().isEmpty) continue;
     var value = text;
     final match = label.firstMatch(text);
-    if (match != null) {
-      final name = match.group(1)!.toLowerCase();
+    // A matching pair also delimits the heading in e.g. 【答案】18.
+    // A bare word such as “答案可能有多个” remains ordinary source text.
+    if (match != null &&
+        (match.namedGroup('colon')!.isNotEmpty ||
+            closingBrackets[match.namedGroup('open')] ==
+                match.namedGroup('close'))) {
+      final name = match.namedGroup('name')!.toLowerCase();
       section = switch (name) {
         '题干' || '题目' || '问题' || 'question' => 'prompt',
         '选项' || 'options' => 'options',
@@ -67,7 +75,7 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
   return {
     ...raw,
     'field_schema': 1,
-    'field_method': 'explicit-labels-v1',
+    'field_method': 'explicit-labels-v2',
     'field_line_source': useLines ? 'lines' : 'text',
     'fields': {
       for (final key in ocrFieldLabels.keys)

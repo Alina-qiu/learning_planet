@@ -99,10 +99,14 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
     _keyword = initial?.keyword ?? '';
     _search = TextEditingController(text: _keyword);
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (_activeJobs && _allowed) {
-        ref.invalidate(worksheetHistoryProvider(widget.childId));
-      }
+      if (_activeJobs) _refreshHistory();
     });
+  }
+
+  void _refreshHistory() {
+    if (!_allowed) return;
+    final history = worksheetHistoryProvider(widget.childId);
+    if (!ref.read(history).isLoading) ref.invalidate(history);
   }
 
   @override
@@ -758,11 +762,7 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
           actions: [
             IconButton(
               tooltip: '刷新生成历史',
-              onPressed: _busy
-                  ? null
-                  : () => ref.invalidate(
-                      worksheetHistoryProvider(widget.childId),
-                    ),
+              onPressed: _busy ? null : _refreshHistory,
               icon: const Icon(Icons.refresh),
             ),
           ],

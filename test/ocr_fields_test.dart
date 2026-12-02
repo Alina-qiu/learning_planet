@@ -32,6 +32,44 @@ Future<void> seeOcr(
 
 void main() {
   test(
+    'bracketed headings on a printed math question identify all four fields',
+    () {
+      const lines = [
+        '【题目】6 × 3 + 2 等于几？',
+        '【选项】A. 18    B. 20',
+        '【作答】18',
+        '【批注】先乘后加',
+      ];
+      final raw = structureQuestionOcr({
+        'text': lines.join('\n'),
+        'lines': [
+          for (var i = 0; i < lines.length; i++)
+            {'text': lines[i], 'confidence': i == 3 ? null : 0.9},
+        ],
+      });
+      final fields = questionOcrFields(raw);
+      const expected = ['6 × 3 + 2 等于几？', 'A. 18    B. 20', '18', '先乘后加'];
+      for (final (i, key) in ocrFieldLabels.keys.indexed) {
+        expect(fields[key]['text'], expected[i], reason: key);
+        expect(fields[key]['line_indices'], [i]);
+        expect(fields[key]['confidence'], i == 3 ? null : 0.9);
+      }
+      expect(raw['text'], lines.join('\n'));
+      expect((raw['lines'] as List).map((line) => line['text']), lines);
+    },
+  );
+  test('only paired known headings can omit the colon', () {
+    const prompt = '【选词填空】填入词语\n[答案】在下文\n答案可能有多个\n句子里的【答案】是原文';
+    final fields = questionOcrFields({
+      'text': '$prompt\n[ options ] A. 猫\n［ 我的答案 ］：猫\n【 批注 】\n再读一遍',
+    });
+    expect(fields['prompt']['text'], prompt);
+    expect(fields['options']['text'], 'A. 猫');
+    expect(fields['answer']['text'], '猫');
+    expect(fields['annotation']['text'], '再读一遍');
+    expect(fields['annotation']['line_indices'], [6, 7]);
+  });
+  test(
     'partial OCR line arrays fall back to all raw text without dropping unknown content',
     () {
       final raw = structureQuestionOcr({
@@ -103,8 +141,25 @@ void main() {
   test(
     'stored field schema is reused without reclassifying original source',
     () {
-      final raw = ocrSample();
+      const source = '【题目】3＋4\n【答案】8';
+      const raw = {
+        'text': source,
+        'field_schema': 1,
+        'field_method': 'explicit-labels-v1',
+        'fields': {
+          'prompt': {
+            'text': source,
+            'line_indices': [0, 1],
+          },
+          'options': {'text': ''},
+          'answer': {'text': ''},
+          'annotation': {'text': ''},
+        },
+      };
       expect(questionOcrFields(raw), raw['fields']);
+      final fresh = structureQuestionOcr({'text': source});
+      expect(questionOcrFields(fresh)['answer']['text'], '8');
+      expect(questionOcrFields(raw)['answer']['text'], '');
       expect(
         composeOcrQuestion({
           'prompt': '  题目  ',

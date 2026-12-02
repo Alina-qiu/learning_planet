@@ -99,6 +99,23 @@ class FakeOutput implements WorksheetOutput {
   }
 }
 
+class SlowWorksheetHistory extends FakeWorksheet {
+  int requests = 0;
+
+  @override
+  Future<List<Map<String, dynamic>>> history(String child) async {
+    requests++;
+    final jobs = await super.history(child);
+    if (requests == 1) {
+      return [
+        {...jobs.single, 'status': 'running', 'progress': 15, 'pages': null},
+      ];
+    }
+    await Future<void>.delayed(const Duration(seconds: 7));
+    return jobs;
+  }
+}
+
 void main() {
   Future<void> mount(
     WidgetTester tester,
@@ -158,6 +175,34 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    'slow worksheet updates reach a ready preview across polling intervals',
+    (tester) async {
+      final repo = SlowWorksheetHistory()..ready = true;
+      await mount(tester, repo);
+      await tester.tap(find.text('生成历史'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('正在生成 · 15%'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(repo.requests, 2);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      await tester.tap(find.byTooltip('刷新生成历史'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('预览 / 导出'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(repo.requests, 2);
+      await tester.tap(find.text('预览 / 导出'));
+      await tester.pumpAndSettle();
+      expect(find.text('原始字节预览'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets(
     'history actions follow server retention even with a skewed device clock',
     (tester) async {
