@@ -32,6 +32,114 @@ Future<void> seeOcr(
 
 void main() {
   test(
+    'inline worksheet columns keep the response and explanation out of the exercise',
+    () {
+      const lines = [
+        '【题目】6 × 3 + 2 等于几？',
+        '【选项】A. 18    B. 20   【作答】18   【解析】先乘后加',
+      ];
+      final original = [
+        {
+          'text': lines.first,
+          'confidence': 0.95,
+          'box': [0, 0, 10, 10],
+        },
+        {
+          'text': lines.last,
+          'confidence': 0.61,
+          'box': [0, 11, 80, 22],
+        },
+      ];
+      final raw = structureQuestionOcr({
+        'text': lines.join('\n'),
+        'lines': original,
+      });
+      final fields = questionOcrFields(raw);
+      expect(raw['text'], lines.join('\n'));
+      expect(raw['lines'], original);
+      expect(raw['field_method'], 'explicit-labels-v3');
+      expect(fields['prompt']['text'], '6 × 3 + 2 等于几？');
+      expect(fields['options']['text'], 'A. 18    B. 20');
+      expect(fields['answer']['text'], '18');
+      expect(fields['annotation']['text'], '先乘后加');
+      for (final key in ['options', 'answer', 'annotation']) {
+        expect(fields[key]['line_indices'], [1]);
+        expect(fields[key]['confidence'], 0.61);
+      }
+      expect(
+        composeOcrQuestion({
+          for (final key in ocrFieldLabels.keys) key: fields[key]['text'],
+        }),
+        '6 × 3 + 2 等于几？\nA. 18    B. 20',
+      );
+    },
+  );
+  test(
+    'tightly marked question, numeric choices, units and multiline continuation retain punctuation',
+    () {
+      const lines = [
+        '【题目】货架上有12.5米布，',
+        '又放入0.75米。共多少米？［选项］Ａ．12.75米　Ｂ．13.25米 【学生作答】12.75米 【批注】重算，',
+        '请写单位。',
+      ];
+      final fields = questionOcrFields(
+        structureQuestionOcr({
+          'text': lines.join('\n'),
+          'lines': [
+            for (final line in lines) {'text': line, 'confidence': null},
+          ],
+        }),
+      );
+      expect(fields['prompt']['text'], '货架上有12.5米布，\n又放入0.75米。共多少米？');
+      expect(fields['prompt']['line_indices'], [0, 1]);
+      expect(fields['options']['text'], 'Ａ．12.75米　Ｂ．13.25米');
+      expect(fields['answer']['text'], '12.75米');
+      expect(fields['annotation']['text'], '重算，\n请写单位。');
+      expect(fields['annotation']['line_indices'], [1, 2]);
+      expect(fields['annotation']['confidence'], isNull);
+      final sameLine = questionOcrFields(
+        structureQuestionOcr({'text': '题目：2+3？【选项】A.4 B.5【作答】4【解析】应相加'}),
+      );
+      expect(sameLine['options']['text'], 'A.4 B.5');
+      expect(sameLine['answer']['text'], '4');
+      expect(sameLine['annotation']['text'], '应相加');
+    },
+  );
+  test(
+    'quoted headings, narrative references and incomplete brackets remain in the stem',
+    () {
+      const stem =
+          '请解释词条2【答案】的含义。句子里的【答案】是原文。“请写  【作答】4”中的数字是什么？\n'
+          'Compare "A.1  [Answer] 2"; read 《【答案解析】》 and \'x? [answer] 2\'.\n'
+          'Choose  an answer: blue, red or yellow.\n'
+          '下文提到  答案：这是词语。\n'
+          '答案可能有多个，文中的答案：是词语。请保留  [批注】及说明。';
+      final raw = structureQuestionOcr({'text': '【题目】$stem\n学生作答：2'});
+      final fields = questionOcrFields(raw);
+      expect(fields['prompt']['text'], stem);
+      expect(fields['answer']['text'], '2');
+      expect(fields['annotation']['text'], isEmpty);
+    },
+  );
+  test(
+    'a saved older grouping is kept even when its raw text now has recognizable columns',
+    () {
+      const old = {
+        'text': '题目：2+2？  【作答】3',
+        'field_schema': 1,
+        'field_method': 'explicit-labels-v2',
+        'fields': {
+          'prompt': {
+            'text': '2+2？  【作答】3',
+            'line_indices': [0],
+            'confidence': 0.95,
+          },
+        },
+      };
+      expect(questionOcrFields(old), old['fields']);
+    },
+  );
+  test(
     'bracketed headings on a printed math question identify all four fields',
     () {
       const lines = [
