@@ -30,6 +30,8 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 
 取消在服务端建立屏障，阻止未开始的同编号请求；已发往供应商的请求无法撤回。已领取请求在关闭设置、永久清理、取消或账号注销后，迟到输出会被丢弃。新设置采用版本比较，避免两台设备静默覆盖。
 
+两户虚构家庭共提交了三次成功请求和一次模拟的输入审核拒绝。拒绝回执不会保存供应商返回的原文。重复提交复用同一回执，超出家庭额度的请求在调用模型之前被拦下。[本机验收日志](../build/review-income-20261202/model-local.log) · [DeepSeek 内容审核](https://api-docs.deepseek.com/zh-cn/guides/safety/)
+
 ## 模型边界
 
 业务界面与 RPC 依赖统一结果，包括 `model_version`、`prompt_version`、`confidence`、`raw_output`、`structured_output` 和 `safety_flags`。服务端可选择 DeepSeek 或 OpenAI Responses API。错题分类、相似题和学习周报共用家庭月额度。领取请求时绑定模型。

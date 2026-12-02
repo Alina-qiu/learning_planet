@@ -2,6 +2,8 @@
 
 ## 当前安装包
 
+本机联调包 `392e555` 可覆盖安装到原试用设备，与最新本机服务配套使用。Android 16 模拟器已从家长钱包的金币、XP 和补发记录打开同一份复习明细，并在家长确认或拒绝后核对实际余额。[安装包及验证记录](../build/review-income-20261202/DELIVERY.md)
+
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可继续使用同一测试家庭。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
 客户端 `cc037a3` 增加了兑换流水明细，配套服务端为 `ca02575`。已有试用家庭可用 `-KeepData` 启动新版电脑服务，再安装同一包名的本机联调版。打开孩子的账本后，家长可逐笔核对购买的是哪项奖励、申请时的价格及处理结果。[本版安装包与实测](../build/redemption-sources-20261202/DELIVERY.md)
