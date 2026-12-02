@@ -16,6 +16,7 @@ class FakeEconomy implements EconomyRepository {
   final calls = <String>[];
   String status = 'requested';
   int requests = 0;
+  List<Map<String, dynamic>> pending = [], ledger = [];
   @override
   Future<Map<String, dynamic>> load(String childId, String familyId) async => {
     'overview': {
@@ -52,8 +53,8 @@ class FakeEconomy implements EconomyRepository {
         'expires_at': '2026-10-10',
       },
     ],
-    'ledger': [],
-    'pending': [],
+    'ledger': ledger,
+    'pending': pending,
   };
   @override
   Future<void> request(
@@ -83,7 +84,10 @@ class FakeEconomy implements EconomyRepository {
   @override
   Future<void> limit(String childId, int limit) async {}
   @override
-  Future<void> decide(String id, bool approve, String reason) async {}
+  Future<void> decide(String id, bool approve, String reason) async {
+    calls.add('$id:$approve:$reason');
+  }
+
   @override
   Future<void> reconcile(String childId) async {}
 }
@@ -216,6 +220,93 @@ void main() {
       expect(find.textContaining('每日软上限 150'), findsOneWidget);
       expect(find.text('家长调账'), findsNothing);
       expect(find.text('按账本重算钱包'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'same-amount approvals show the selected task and send only its decision',
+    (tester) async {
+      const base = {
+        'source_type': 'task_completion',
+        'amount': 20,
+        'status': 'pending',
+        'task_due_date': '2026-09-18',
+        'created_at': '2026-09-18T18:50:00Z',
+      };
+      final live = FakeEconomy()
+        ..pending = [
+          {...base, 'id': 'first', 'task_title': '阅读二十分钟'},
+          {...base, 'id': 'second', 'task_title': '整理书包'},
+        ]
+        ..ledger = [
+          {
+            ...base,
+            'id': 'xp',
+            'amount': 4,
+            'asset_type': 'xp',
+            'task_title': '阅读二十分钟',
+          },
+          {...base, 'id': 'legacy', 'asset_type': 'coin'}
+            ..remove('task_due_date'),
+        ];
+      await mount(tester, live, parent: true);
+      await tester.tap(find.text('金币与XP账本'));
+      await tester.pumpAndSettle();
+      for (final (title, button, approve, id) in [
+        ('整理书包', '拒绝超额', false, 'second'),
+        ('阅读二十分钟', '确认发放', true, 'first'),
+      ]) {
+        final tile = find
+            .ancestor(
+              of: find.textContaining('$title · 任务日期 2026-09-18').first,
+              matching: find.byType(ListTile),
+            )
+            .first;
+        final action = find.descendant(
+          of: tile,
+          matching: find.byTooltip(button),
+        );
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.textContaining(
+              '20 金币 · 任务完成奖励\n$title · 任务日期 2026-09-18',
+            ),
+          ),
+          findsOneWidget,
+        );
+        await tester.enterText(find.byType(TextField), '已核对');
+        await tester.tap(find.text('确认'));
+        await tester.pumpAndSettle();
+        expect(live.calls.last, '$id:$approve:已核对');
+      }
+      final xp = find.byKey(const ValueKey('ledger:xp'));
+      await tester.scrollUntilVisible(
+        xp,
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(
+        find.descendant(
+          of: xp,
+          matching: find.textContaining('阅读二十分钟 · 任务日期 2026-09-18'),
+        ),
+        findsOneWidget,
+      );
+      final old = find.byKey(const ValueKey('ledger:legacy'));
+      await tester.ensureVisible(old);
+      expect(
+        find.descendant(of: old, matching: find.textContaining('任务完成奖励')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: old, matching: find.textContaining('任务日期')),
+        findsNothing,
+      );
       await tester.pumpWidget(const SizedBox());
     },
   );

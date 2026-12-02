@@ -146,6 +146,13 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     }
   }
 
+  String? _taskDescription(Map<String, dynamic> row) {
+    final title = row['task_title'];
+    if (title is! String || title.trim().isEmpty) return null;
+    final due = _time.format(row['task_due_date'], empty: '');
+    return due.isEmpty ? title : '$title · 任务日期 $due';
+  }
+
   Widget _ledgerTile(
     Map<String, dynamic> row,
     bool parent,
@@ -216,8 +223,11 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       key: ValueKey('ledger:$id'),
       title: Text(ledgerChangeLabel(row)),
       subtitle: Text(
-        '${economySourceLabel(source)}${isReview ? ' · 错题复习' : ''}${reward == null ? '' : ' · $reward'} · ${_time.format(row['created_at'])}'
-        '${hint == null ? '' : '\n$hint'}',
+        [
+          if (_taskDescription(row) case final task?) task,
+          '${economySourceLabel(source)}${isReview ? ' · 错题复习' : ''}${reward == null ? '' : ' · $reward'} · ${_time.format(row['created_at'])}',
+          if (hint != null) hint,
+        ].join('\n'),
       ),
       onTap: onTap,
     );
@@ -392,16 +402,24 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     }
   }
 
-  Future<String?> _reason(String title) async {
+  Future<String?> _reason(String title, {String? detail}) async {
     String value = '';
     return _dialog<String>(
       parent: true,
       builder: (context) => AlertDialog(
         title: Text(title),
-        content: TextField(
-          maxLength: 500,
-          onChanged: (v) => value = v,
-          decoration: const InputDecoration(labelText: '必填原因 / 履约说明'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (detail != null) Text(detail),
+            TextField(
+              maxLength: 500,
+              onChanged: (v) => value = v,
+              decoration: const InputDecoration(labelText: '必填原因 / 履约说明'),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -539,13 +557,21 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     }
     await repository.transition(id, operation, reason);
   });
-  Future<void> _decide(String id, bool approve) => _run((repository) async {
-    _parent();
-    final reason = await _reason(approve ? '确认发放超额金币' : '拒绝超额金币');
-    if (reason == null || !mounted) return;
-    _parent();
-    await repository.decide(id, approve, reason);
-  });
+  Future<void> _decide(Map<String, dynamic> row, bool approve) =>
+      _run((repository) async {
+        _parent();
+        final reason = await _reason(
+          approve ? '确认发放超额金币' : '拒绝超额金币',
+          detail: [
+            '${row['amount']} 金币 · ${economySourceLabel(row['source_type'])}',
+            if (_taskDescription(row) case final task?) task,
+            '记录时间 ${_time.format(row['created_at'])}',
+          ].join('\n'),
+        );
+        if (reason == null || !mounted) return;
+        _parent();
+        await repository.decide(row['id'] as String, approve, reason);
+      });
   Future<void> _limit(int current) => _run((repository) async {
     _parent();
     String value = '$current';
@@ -1097,7 +1123,13 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                                 title: Text(
                                   '${row['amount']}金币待确认 · ${economySourceLabel(row['source_type'])}',
                                 ),
-                                subtitle: Text(_time.format(row['created_at'])),
+                                subtitle: Text(
+                                  [
+                                    if (_taskDescription(row) case final task?)
+                                      task,
+                                    _time.format(row['created_at']),
+                                  ].join('\n'),
+                                ),
                                 trailing: !parent
                                     ? null
                                     : Wrap(
@@ -1105,20 +1137,14 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                                           IconButton(
                                             onPressed: readOnly
                                                 ? null
-                                                : () => _decide(
-                                                    row['id'] as String,
-                                                    true,
-                                                  ),
+                                                : () => _decide(row, true),
                                             icon: const Icon(Icons.check),
                                             tooltip: '确认发放',
                                           ),
                                           IconButton(
                                             onPressed: readOnly
                                                 ? null
-                                                : () => _decide(
-                                                    row['id'] as String,
-                                                    false,
-                                                  ),
+                                                : () => _decide(row, false),
                                             icon: const Icon(Icons.close),
                                             tooltip: '拒绝超额',
                                           ),

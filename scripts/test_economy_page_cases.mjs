@@ -139,4 +139,32 @@ export async function economyPageCases({client,scalar,login,denied,check,otherUi
       }
     } finally { await client.query('rollback'); }
   });
+  await check('equal excess awards and their posted income retain the original child task and due date', async () => {
+    const today=(await page('ledger')).family_today;
+    const titles=['Read together','Pack school bag'];
+    await scalar('select public.set_daily_coin_limit($1,0)',[child]);
+    for (const title of titles) {
+      const template=await scalar('select public.create_task_schedule($1,$2,$3)',[child,{
+        title,recurrence:'once',starts_on:today,ends_on:today,start_time:'00:00',due_time:'23:59',
+        coins:20,xp:4,minimum_seconds:0
+      },randomUUID()]);
+      const task=await scalar('select id from public.task_instances where template_id=$1 and child_id=$2',[template,child]);
+      await scalar('select public.complete_task($1,$2)',[task,randomUUID()]);
+    }
+    const snapshot=await scalar('select public.economy_snapshot($1,$2)',[child,family]);
+    const pending=snapshot.pages.pending.items.filter(row=>row.source_type==='task_completion');
+    assert.deepEqual(pending.map(row=>row.task_title).sort(),[...titles].sort());
+    assert.ok(pending.every(row=>row.amount===20 && row.task_due_date===today));
+    const first=await page('pending',null,1);
+    assert.deepEqual(first.items,[pending[0]]);
+    assert.deepEqual((await page('pending',first.next_cursor,1)).items,[pending[1]]);
+    for (const row of pending) {
+      await scalar('select public.decide_pending_coins($1,$2,$3)',[row.id,row.task_title===titles[0],'Checked']);
+    }
+    const ledger=(await page('ledger')).items;
+    const approvals=ledger.filter(row=>row.source_type==='coin_approval');
+    assert.deepEqual(approvals.map(row=>[row.task_title,row.task_due_date,row.amount]),[[titles[0],today,20]]);
+    assert.deepEqual(ledger.filter(row=>row.asset_type==='xp' && row.source_type==='task_completion').map(row=>row.task_title).sort(),[...titles].sort());
+    assert.ok(ledger.filter(row=>row.source_type==='page_fixture').every(row=>!('task_title' in row)));
+  });
 }
