@@ -4,6 +4,10 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
+提交 `1281997` 的本机调试包已更新。家长先排了明天的任务时，首次设置会引导补建今天可以打卡的任务。长期计划在有效日期内均可请假，计划变动后只撤下受影响的提醒。切换孩子时，上一名孩子迟到的提醒也不会打断当前孩子打卡。95 份数据库迁移通过 447 项检查，另有 33 项带数据的历史升级检查。两户虚构家庭走通错题分类、相似题和周报，真实模型调用为 0 次。[本轮交付与安装包](../build/family-trial-operations-20261202/DELIVERY.md) · [家庭试用步骤](LOCAL_DEBUG.md)
+
+本版在 Android 16 模拟器上经邮箱验证码、家长 PIN 和首页的普通入口完成首次打卡，测试孩子当天获得 15 金币、12 XP，明天的阅读安排仍在。首次读取引导遇到一次连接关闭，点「重试」后完成后续流程。全量 1,072 项 Flutter 测试及静态分析通过，核心行覆盖率 91.08%。[首次打卡与账本](../build/family-trial-operations-20261202/device/result.json) · [测试与覆盖率](../build/family-trial-operations-20261202/flutter-final/coverage-run.json)
+
 提交 `68b7679` 修复了两个会影响家庭试用的问题。Android 16 模拟器上，家长打开已掌握的错题直接点「保存」，原来的 5 次作答、掌握状态、80 金币和 65 XP 都保留。两位家长在同一设备切换账号时，上一位家长尚未存下的打卡会失效，已存下的打卡按原账号和孩子同步。本版通过 1,064 项 Flutter 测试和 445 项数据库检查，核心行覆盖率 91.06%。两户测试家庭复验了 DeepSeek 服务端的错题分类、相似题和周报，供应商调用为 0 次。[本轮交付和安装包](../build/offline-identity-review-20261202/DELIVERY.md) · [同一题保存前后](../build/offline-identity-review-20261202/device/result.json) · [本机试用步骤](LOCAL_DEBUG.md)
 
 提交 `f0eccc3` 在「家庭与孩子」中提供按姓名选择的孩子导出入口。家长可以把 ZIP 留存查阅。用 `-KeepData` 的服务管理者可以停机复制整个试用目录，在新位置恢复所有家庭的账号、私有图片和账本。新版 PDF 中的中英文混排算式和带声调的拼音可准确复制。本机已使用两户虚构家庭复验 DeepSeek 服务端适配的三个功能，外部模型调用 0 次。[本轮交付与安装包](../build/local-restore-worksheet-20261201/DELIVERY.md) · [导出与恢复](LOCAL_DEBUG.md#备份和恢复电脑上的家庭试用) · [题卷样张](PDF_INTEGRATION.md#复制题目和答案)
@@ -125,7 +129,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 客户端 | Flutter 3.47.4 / Dart 3.13.3、Riverpod | Android可构建；[iOS Debug/Release](IOS_BUILD.md)已通过CI未签名编译及资源检查，尚未签名或真机运行 |
 | 本机数据 | Drift、SQLite3MultipleCiphers、安全存储 | 有原生模拟器加密检查；真机备份/锁屏/物理清理待验收 |
-| 后端 | Supabase PostgreSQL/Auth/Storage，94 份迁移至 092 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
+| 后端 | Supabase PostgreSQL/Auth/Storage，95 份迁移至 093 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
 | 服务端任务 | Deno Edge Functions、SQL维护任务 | PDF、删除、AI与推送入口已实现；托管Cron、监控告警尚待运行确认 |
 | 图片与OCR | image_picker、端侧图像处理、ML Kit中文识别 | 不通过云OCR识别；真实教材、手写、公式和设备权限待验证 |
 | PDF与拼音 | 服务端确定性PDF、中文字体、拼音规则库；客户端读取原始字节预览和导出 | 已有本机真实PDF证据；系统打印/分享及两端一致性待验收 |
@@ -181,7 +185,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 3 / 3.1 角色、PIN与二次确认 | [家庭成员与权限](FAMILY_MEMBERS.md)、[PIN设置测试](../test/parent_pin_settings_test.dart)，服务端PIN与敏感操作确认 | 真机安全存储、两端权限失效；生物识别为可选方案，当前使用PIN |
 | 5.1 首次使用 | [孩子档案与引导](CHILD_PROFILE_ONBOARDING.md)、[创建恢复](FAMILY_CREATION_RELIABILITY.md)、[本机首用流程](LOCAL_DEBUG.md) | 新家庭真实首用、外部邮件与孩子独立操作 |
-| 6.3 长期计划 | [奖励编辑](PLAN_REWARD_EDITOR.md)、[离线计划](OFFLINE_SCHEDULES.md)，请假不计分母、最高终奖档位 | 真实计划周期、云端调度和两端操作 |
+| 6.3 长期计划 | 日历依照计划日期和重复规则接受请假。用第 400 天的计划日期连续提交两次，服务端只扣一天分母，保留原奖励。[请假回归](../build/family-trial-operations-20261202/plans/result.json) · [奖励编辑](PLAN_REWARD_EDITOR.md) · [离线计划](OFFLINE_SCHEDULES.md) | 真实计划周期、云端调度和两端操作 |
 | 6.4 经济与账本 | [库存](REWARD_INVENTORY.md)、[兑换恢复](ECONOMY_COMMANDS.md)、[审计明细](WALLET_ADJUSTMENT_DETAILS.md)、[真实并发报告](../build/concurrency_integration/results.json) | 真实家庭长期账本核对与经济平衡 |
 | 6.6 拼音练习 | 词条由家长确认。使用新版渲染器时，`lǜ4 shuǐ3` 在题页与答案页均印为 `lǜ shuǐ`，本机已通过真实组卷、下载与逐页核对。[词库](PINYIN_WORD_BANK.md) · [组卷验收](PDF_INTEGRATION.md) | Android 系统打印预览和另存 PDF 已通过；iPhone 系统打印、真实教材与多音字语境仍待验证。 |
 | 6.7 PDF生命周期 | [PDF集成](PDF_INTEGRATION.md)、[永久清理](PERMANENT_CLEANUP.md)、[本机文件恢复](BACKUP_RESTORE.md) | 真实30天保留期限、托管存储/调度与目标环境备份恢复 |
@@ -197,7 +201,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `68b7679` 在 Android 16 模拟器 3/3 次于 5.58 秒内显示完整首页。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `1281997` 在 Android 16 模拟器 3/3 次于 5.376 秒内显示孩子、余额、当日任务和可点击的「开始」。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
