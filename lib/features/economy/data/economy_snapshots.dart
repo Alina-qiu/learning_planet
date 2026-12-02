@@ -95,12 +95,12 @@ class EconomySnapshots {
     required bool parent,
     required bool Function() currentParent,
     required Future<void> Function(String owner, int? privacy) checkAccess,
-    required Future<Map<String, dynamic>> Function() fetch,
+    Future<Map<String, dynamic>> Function()? fetch,
   }) async {
     final owner = accountId(), privacy = store?.privacyGeneration;
     if (owner == null) throw StateError('请先登录');
     final key = 'economy-view:$child:$family:${parent ? 'parent' : 'child'}';
-    final sequence = (_reads[key] ?? 0) + 1;
+    final sequence = (_reads[key] ?? 0) + (fetch == null ? 0 : 1);
     _reads[key] = sequence;
     final revision = await _revision(owner);
     Future<void> check() async {
@@ -115,7 +115,17 @@ class EconomySnapshots {
       _guard(owner, privacy);
     }
 
+    Future<Map<String, dynamic>?> readCache() async {
+      final cached = await store?.read(owner, key);
+      await check();
+      if (cached == null || cached['cache_version'] != revision) return null;
+      return _validate(cached, owner, child, family, parent, offline: true);
+    }
+
     await check();
+    if (fetch == null) {
+      return await readCache() ?? (throw StateError('本机没有当前家庭的有效钱包快照'));
+    }
     try {
       final data = await fetch();
       await check();
@@ -152,10 +162,9 @@ class EconomySnapshots {
         }
       }
       if (!isNetworkFailure(error) || store == null) rethrow;
-      final cached = await store!.read(owner, key);
-      await check();
-      if (cached == null || cached['cache_version'] != revision) rethrow;
-      return _validate(cached, owner, child, family, parent, offline: true);
+      final cached = await readCache();
+      if (cached == null) rethrow;
+      return cached;
     }
   }
 

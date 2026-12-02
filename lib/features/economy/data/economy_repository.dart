@@ -8,6 +8,7 @@ import '../../auth_family/application/family_providers.dart';
 import '../domain/economy_page.dart';
 import 'economy_snapshots.dart';
 import '../domain/wallet_adjustment_details.dart';
+import '../domain/redemption_ledger_details.dart';
 
 abstract interface class EconomyRepository {
   Future<Map<String, dynamic>> load(String childId, String familyId);
@@ -77,8 +78,28 @@ abstract interface class AuditedEconomyRepository implements EconomyRepository {
   );
 }
 
+abstract interface class RedemptionLedgerRepository
+    implements EconomyRepository {
+  Future<RedemptionLedgerDetails> redemptionDetails(
+    String child,
+    String family,
+    String entryId,
+    String? sourceId,
+  );
+
+  Future<RedemptionLedgerDetails> cachedRedemptionDetails(
+    String child,
+    String family,
+    String entryId,
+    String? sourceId,
+  );
+}
+
 class SupabaseEconomyRepository
-    implements PagedEconomyRepository, AuditedEconomyRepository {
+    implements
+        PagedEconomyRepository,
+        AuditedEconomyRepository,
+        RedemptionLedgerRepository {
   SupabaseEconomyRepository(
     this.client, {
     this.store,
@@ -102,6 +123,58 @@ class SupabaseEconomyRepository
     String child,
     String family,
     String entryId,
+  ) => _parentLedgerDetail(
+    child,
+    family,
+    entryId,
+    'wallet_adjustment_details',
+    (data, owner) => WalletAdjustmentDetails.fromJson(
+      data,
+      owner: owner,
+      child: child,
+      family: family,
+      entryId: entryId,
+    ),
+  );
+
+  @override
+  Future<RedemptionLedgerDetails> redemptionDetails(
+    String child,
+    String family,
+    String entryId,
+    String? sourceId,
+  ) => _parentLedgerDetail(
+    child,
+    family,
+    entryId,
+    'redemption_ledger_details',
+    (data, owner) {
+      if (data['owner_id'] != owner ||
+          data['family_id'] != family ||
+          data['child_id'] != child ||
+          data['family_timezone'] is! String ||
+          data['entry'] is! Map ||
+          !data.containsKey('redemption') ||
+          data['redemption'] != null && data['redemption'] is! Map) {
+        throw const FormatException('兑换记录范围不正确');
+      }
+      return RedemptionLedgerDetails.fromRows(
+        entry: Map<String, dynamic>.from(data['entry'] as Map),
+        redemption: (data['redemption'] as Map?)?.cast<String, dynamic>(),
+        entryId: entryId,
+        child: child,
+        sourceId: sourceId,
+        timezone: data['family_timezone'] as String,
+      );
+    },
+  );
+
+  Future<T> _parentLedgerDetail<T>(
+    String child,
+    String family,
+    String entryId,
+    String rpc,
+    T Function(Map<String, dynamic> data, String owner) parse,
   ) async {
     final owner = client.auth.currentUser?.id,
         privacy = store?.privacyGeneration;
@@ -115,19 +188,55 @@ class SupabaseEconomyRepository
     }
 
     await check();
-    final data = await client
-        .rpc<Map<String, dynamic>>(
-          'wallet_adjustment_details',
-          params: {'target_child_id': child, 'target_ledger_id': entryId},
-        )
-        .timeout(const Duration(seconds: 15));
+    final Map<String, dynamic> data;
+    try {
+      data = await client
+          .rpc<Map<String, dynamic>>(
+            rpc,
+            params: {'target_child_id': child, 'target_ledger_id': entryId},
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      await check();
+      rethrow;
+    }
     await check();
-    return WalletAdjustmentDetails.fromJson(
-      data,
-      owner: owner,
+    return parse(data, owner);
+  }
+
+  @override
+  Future<RedemptionLedgerDetails> cachedRedemptionDetails(
+    String child,
+    String family,
+    String entryId,
+    String? sourceId,
+  ) async {
+    final revision = authorizationRevision();
+    final data = await snapshots.load(
       child: child,
       family: family,
+      parent: true,
+      currentParent: () =>
+          includeInactive(family) && authorizationRevision() == revision,
+      checkAccess: (owner, privacy) => _check(owner, child, family, privacy),
+    );
+    final entry = (data['ledger'] as List)
+        .cast<Map<String, dynamic>>()
+        .where((e) => e['id'] == entryId)
+        .firstOrNull;
+    if (entry == null) throw const UncachedLedgerEntry();
+    final redemption = (data['redemptions'] as List)
+        .cast<Map<String, dynamic>>()
+        .where((r) => r['id'] == entry['source_id'] && r['child_id'] == child)
+        .firstOrNull;
+    return RedemptionLedgerDetails.fromRows(
+      entry: entry,
+      redemption: redemption,
       entryId: entryId,
+      child: child,
+      sourceId: sourceId,
+      timezone: data['family_timezone'] as String?,
+      cachedAt: data['fetched_at'] as String,
     );
   }
 

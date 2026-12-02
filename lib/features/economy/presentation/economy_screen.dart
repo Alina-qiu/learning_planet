@@ -16,15 +16,8 @@ import 'reward_editor.dart';
 import '../../reports/presentation/configuration_time_scope.dart';
 import 'economy_text.dart';
 import 'wallet_adjustment_screen.dart';
-
-const redemptionLabels = {
-  'requested': '待审批',
-  'approved': '待履约',
-  'rejected': '已拒绝',
-  'fulfilled': '已兑现',
-  'cancelled': '已取消',
-  'expired': '已过期退款',
-};
+import 'redemption_ledger_screen.dart';
+import '../domain/redemption_ledger_details.dart';
 
 class EconomyScreen extends ConsumerWidget {
   const EconomyScreen({
@@ -150,6 +143,61 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       _pageDays[section] =
           (data['page_days'] as Map?)?[section] as String? ?? '';
     }
+  }
+
+  Widget _ledgerTile(
+    Map<String, dynamic> row,
+    bool parent,
+    Map<String, dynamic>? request,
+  ) {
+    final source = row['source_type'], id = row['id'] as String;
+    final isRedemption = redemptionLedgerSources.contains(source);
+    final reward = isRedemption
+        ? (row['reward_title'] ?? request?['reward_title'])
+        : null;
+    String? hint;
+    VoidCallback? onTap;
+    if (source == 'parent_adjustment') {
+      hint = parent && !_offline ? '点击查看操作人和原因' : '联网并验证家长PIN后可查看调账明细';
+      if (parent && !_offline) {
+        onTap = () => _open<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => WalletAdjustmentScreen(
+              scope: (
+                child: widget.childId,
+                family: widget.familyId,
+                entryId: id,
+              ),
+            ),
+          ),
+          parent: true,
+        );
+      }
+    } else if (parent && isRedemption) {
+      hint = '查看兑换申请';
+      onTap = () => _open<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => RedemptionLedgerScreen(
+            scope: (
+              child: widget.childId,
+              family: widget.familyId,
+              entryId: id,
+              sourceId: row['source_id'] as String?,
+            ),
+          ),
+        ),
+        parent: true,
+      );
+    }
+    return ListTile(
+      key: ValueKey('ledger:$id'),
+      title: Text(ledgerChangeLabel(row)),
+      subtitle: Text(
+        '${economySourceLabel(source)}${reward == null ? '' : ' · $reward'} · ${_time.format(row['created_at'])}'
+        '${hint == null ? '' : '\n$hint'}',
+      ),
+      onTap: onTap,
+    );
   }
 
   Future<void> _more(String section) async {
@@ -815,6 +863,10 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                   final progress = XpProgress((overview['xp'] as num).toInt());
                   final rewards = _rows['rewards']!;
                   final redemptions = _rows['redemptions']!;
+                  final requestsById = {
+                    for (final r in redemptions)
+                      if (r['child_id'] == widget.childId) r['id']: r,
+                  };
                   return NestedScrollView(
                     headerSliverBuilder: (context, innerBoxIsScrolled) => [
                       SliverToBoxAdapter(
@@ -1053,29 +1105,10 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                             ),
                           () => _moreButton('pending'),
                           for (final row in _rows['ledger']!)
-                            () => ListTile(
-                              title: Text(ledgerChangeLabel(row)),
-                              subtitle: Text(
-                                '${economySourceLabel(row['source_type'])} · ${_time.format(row['created_at'])}'
-                                '${row['source_type'] == 'parent_adjustment' ? '\n${parent && !_offline ? '点击查看操作人和原因' : '联网并验证家长PIN后可查看调账明细'}' : ''}',
-                              ),
-                              onTap:
-                                  row['source_type'] == 'parent_adjustment' &&
-                                      parent &&
-                                      !_offline
-                                  ? () => _open<void>(
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => WalletAdjustmentScreen(
-                                          scope: (
-                                            child: widget.childId,
-                                            family: widget.familyId,
-                                            entryId: row['id'] as String,
-                                          ),
-                                        ),
-                                      ),
-                                      parent: true,
-                                    )
-                                  : null,
+                            () => _ledgerTile(
+                              row,
+                              parent,
+                              requestsById[row['source_id']],
                             ),
                           () => _moreButton('ledger'),
                         ]),

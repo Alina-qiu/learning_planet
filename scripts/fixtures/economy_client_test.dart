@@ -2,14 +2,17 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:learning_planet/core/offline/offline_store.dart';
+import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/data/auth_repository.dart';
 import 'package:learning_planet/features/auth_family/data/email_otp.dart';
 import 'package:learning_planet/features/auth_family/data/family_repository.dart';
 import 'package:learning_planet/features/economy/data/economy_commands.dart';
 import 'package:learning_planet/features/economy/data/economy_repository.dart';
+import 'package:learning_planet/features/economy/presentation/redemption_ledger_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
@@ -264,6 +267,120 @@ void main() {
         'fulfilled',
       });
       expect((view['rewards'] as List).single['stock_available'], 1);
+    },
+  );
+
+  test(
+    'each redemption ledger row opens the original request after catalog changes',
+    () async {
+      final user = await account(), scope = await seed(user.client);
+      final store = OfflineStore(NativeDatabase.memory());
+      addTearDown(store.close);
+      final repository = SupabaseEconomyRepository(
+        user.client,
+        store: store,
+        includeInactive: (_) => true,
+      );
+      addTearDown(repository.dispose);
+      await repository.saveReward(scope.family, {
+        'title': '亲子阅读',
+        'cost': 120,
+        'rules': '选一本书一起读',
+      });
+      final initial = await repository.load(scope.child, scope.family);
+      for (final reward in initial['rewards'] as List) {
+        await repository.request(
+          scope.child,
+          reward['id'] as String,
+          uuid.v4(),
+          reward['version'] as int,
+        );
+      }
+      final requested = await repository.load(scope.child, scope.family);
+      final ids = {
+        for (final row in requested['redemptions'] as List)
+          row['reward_title'] as String: row['id'] as String,
+      };
+      expect(ids.keys, unorderedEquals(['家庭电影', '亲子阅读']));
+      await repository.saveReward(scope.family, {
+        'title': '新电影名',
+        'cost': 135,
+        'rules': '新规则',
+        'expected_version': scope.reward['version'],
+      }, rewardId: scope.reward['id'] as String);
+      await repository.transition(ids['家庭电影']!, 'reject', '周末改期');
+      await repository.transition(ids['亲子阅读']!, 'approve', '已安排');
+      await repository.transition(ids['亲子阅读']!, 'fulfill', '已读完');
+
+      final before = await ledger(user.client, scope.child);
+      final page = await repository.page(scope.child, scope.family, 'ledger');
+      final rows = page.items
+          .where((row) => ids.values.contains(row['source_id']))
+          .toList();
+      expect(rows, hasLength(4));
+      for (final row in rows) {
+        final source = row['source_id'] as String;
+        final title = ids.entries.singleWhere((r) => r.value == source).key;
+        expect(row['reward_title'], title);
+        final details = await repository.redemptionDetails(
+          scope.child,
+          scope.family,
+          row['id'] as String,
+          source,
+        );
+        expect(details.entry['id'], row['id']);
+        expect(details.redemption!['id'], source);
+        expect(details.redemption!['reward_title'], title);
+        expect(details.redemption!['frozen_amount'], 120);
+        expect(
+          details.redemption!['reward_rules'],
+          title == '家庭电影' ? '周末一起观看' : '选一本书一起读',
+        );
+        expect(
+          details.redemption!['decision_reason'],
+          title == '家庭电影' ? '周末改期' : '已读完',
+        );
+      }
+      final after = await repository.load(scope.child, scope.family);
+      expect(after['overview']['coin_balance'], 180);
+      expect(after['overview']['frozen_balance'], 0);
+      final row = rows.firstWhere(
+        (e) => e['source_type'] == 'redemption_refund',
+      );
+      final container = ProviderContainer(
+        overrides: [
+          activeParentFamilyProvider.overrideWithValue(scope.family),
+          economyRepositoryProvider.overrideWithValue(repository),
+          economyDataProvider((
+            childId: scope.child,
+            familyId: scope.family,
+          )).overrideWith((ref) async => after),
+        ],
+      );
+      addTearDown(container.dispose);
+      final detail = redemptionLedgerProvider((
+        child: scope.child,
+        family: scope.family,
+        entryId: row['id'] as String,
+        sourceId: row['source_id'] as String,
+      ));
+      user.network.offline = true;
+      final listener = container.listen(detail, (_, _) {});
+      addTearDown(listener.close);
+      final cached = await container.read(detail.future);
+      expect(cached.cachedAt, after['fetched_at']);
+      expect(cached.redemption!['id'], ids['家庭电影']);
+      expect(cached.redemption!['status'], 'rejected');
+      user.network.offline = false;
+      await user.client.rpc<void>(
+        'revoke_parent_authorization',
+        params: {'target_family_id': scope.family},
+      );
+      await expectLater(
+        container.refresh(detail.future),
+        throwsA(isA<PostgrestException>()),
+      );
+      expect(await ledger(user.client, scope.child), before);
     },
   );
 
