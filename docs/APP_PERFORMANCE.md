@@ -2,6 +2,8 @@
 
 根据 2026-11-26 更新的 PRD 第 9 节，首页需在冷启动后 6 秒内显示孩子、任务和余额。主要列表首屏 <1.5 秒，任务完成反馈 <500 毫秒。页面应适应系统字号，儿童正文不小于 14sp。
 
+提交 `14da3e4` 的 Release 在 Android 16 模拟器上测试了已登录家庭的三次强停冷启动。逐次截图分别在 5,543.28、5,511.44 和 5,522.99 毫秒时确认孩子昵称、余额、当天任务和可点击按钮均可见，此后直到每次观察结束均保持可见。三次均达到 6 秒目标。测试家庭有 75 道错题，使用本机后端。首次安装、Android 和 iPhone 真机仍待测量。[三次测量记录](../build/family-revocation-20261202/performance/verified-results.json) · [最慢一次的首页截图](../build/family-revocation-20261202/performance/api36-home/candidate-home/1/frame-00.png)
+
 提交 `17e0db8` 在 Android 16 模拟器上对已登录家庭进行了三次强停冷启动。家庭有 75 道错题和 7 项普通任务。三次观察到完整可操作首页的时间上界约为 5.468、5.450、5.489 秒，3/3 次符合 6 秒目标。首次安装和 Android、iPhone 真机仍待测量。[逐次测量与截图](../build/family-pilot-20261202/performance-calendar/verified-results.json)
 
 提交 `6cc08a9` 的 Release 配合服务端 `a7250439`，在 Android 16 模拟器对已登录测试家庭做了三次强停冷启动。家庭有 75 道错题和 7 项普通任务。从启动到截图上同时看到孩子、余额、当日任务和可点击的「开始」，三次分别为 5,376.31、5,366.03、5,376.87 毫秒，均达到 6 秒目标。这些是截图给出的时间上界。首次安装及 Android、iPhone 真机仍待测量。[逐次测量与截图](../build/classroom-worksheet-20261202/performance/verified-results.json)
