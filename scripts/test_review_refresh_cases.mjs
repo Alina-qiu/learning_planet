@@ -84,6 +84,31 @@ export async function reviewRefreshCases({client, scalar, login, denied, check, 
           assert.equal(cleanup.task_id, null);
         }
       }
+      // Havana's autumn transition repeats the entire first hour, including
+      // midnight and the generator's 00:05 boundary.
+      await client.query('reset role');
+      await client.query("update public.families set timezone='America/Havana' where id=$1", [family]);
+      await auth();
+      for (const [instant, cutoff] of [
+        ['2030-11-03T03:59Z','2030-11-03T04:00Z'],
+        ['2030-11-03T04:03Z','2030-11-03T04:05Z'],
+        ['2030-11-03T04:06Z','2030-11-04T05:00Z'],
+        ['2030-11-03T05:03Z','2030-11-03T05:05Z'],
+        ['2030-11-03T05:06Z','2030-11-04T05:00Z'],
+        ['2030-03-10T04:59:55Z','2030-03-10T05:00Z'],
+      ]) {
+        await client.query("select set_config('fixture.now',$1,true)",[instant]);
+        const summary=await scalar('select public.review_overview($1)',[children[0]]);
+        assert.equal(new Date(summary.valid_until).toISOString(),new Date(cutoff).toISOString(),instant);
+      }
+      // This gap jumped from 00:00:59 directly to 02:01. The scheduler can
+      // generate at the jump itself; waiting until 02:05 would retain old data.
+      await client.query('reset role');
+      await client.query("update public.families set timezone='America/St_Johns' where id=$1", [family]);
+      await auth();
+      await client.query("select set_config('fixture.now','1988-04-03T03:30:30Z',true)");
+      const gap=await scalar('select public.review_overview($1)',[children[0]]);
+      assert.equal(new Date(gap.valid_until).toISOString(),'1988-04-03T03:31:00.000Z');
       await login(otherUid);
       await client.query('savepoint outsider');
       await denied('select public.review_overview($1)', [children[1]]);
