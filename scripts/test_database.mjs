@@ -53,6 +53,7 @@ import { questionCatalogCases } from './test_question_catalog_cases.mjs';
 import { reviewMilestoneCases } from './test_review_milestone_cases.mjs';
 import { reviewAutoCompletionCases } from './test_review_auto_completion_cases.mjs';
 import { reviewRefreshCases } from './test_review_refresh_cases.mjs';
+import { reviewMaintenanceIsolationCases } from './test_review_maintenance_isolation_cases.mjs';
 import { reviewConfidenceCases } from './test_review_confidence_cases.mjs';
 import { familyTimezoneCases } from './test_family_timezone_cases.mjs';
 import { daytimeReviewZone } from './fixtures/review_generation.mjs';
@@ -1241,6 +1242,7 @@ try {
   await reviewMilestoneCases({client,scalar,login,denied,check,otherUid});
   await reviewAutoCompletionCases({client,scalar,login,denied,check,otherUid});
   await reviewRefreshCases({client,scalar,login,denied,check,otherUid});
+  await reviewMaintenanceIsolationCases({client,scalar,login,check});
   await reviewConfidenceCases({client,scalar,login,denied,check,otherUid});
   await familyTimezoneCases({client,scalar,login,denied,check,otherUid});
   await worksheetVersionCases({client,scalar,login,denied,check,otherUid});
