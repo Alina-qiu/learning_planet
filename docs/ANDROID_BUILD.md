@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-本机联调包 `e7e0724` 已能在错题分类、相似题和周报中说明 AI 发送结果。旧版测试邮箱、家长 PIN 和持久家庭可继续使用。Android 16 模拟器上，同一源码的 Release 三次均在 6 秒内显示可操作首页，最慢上界为 5.727 秒。[安装包及本版验证记录](../build/family-ai-feedback-20261202/DELIVERY.md)
+本机联调包 `9b8b87f` 修复了多图导入后旧编辑页覆盖识别结果的问题。旧版测试邮箱、家长 PIN 和持久家庭可继续使用。[安装包、校验与本版验证记录](../build/multiphoto-recovery-20261202/DELIVERY.md)
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可继续使用同一测试家庭。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 

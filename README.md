@@ -10,11 +10,13 @@
 
 本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData`，下次用同一命令即可继续使用已有测试家庭、账本和文件。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
 
-DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭验证错题分类、相似题和学习周报，模型费用为 0 元。家长可从页面识别家庭开关、额度不足、原题或周报数据变化，并在网络中断时核对原请求。日常试用时 AI 默认关闭，两家可以各自建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/family-ai-feedback-20261202/model-local.log)
+DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭验证错题分类、相似题和学习周报，模型费用为 0 元。家长可从页面识别家庭开关、额度不足、原题或周报数据变化，并在网络中断时核对原请求。日常试用时 AI 默认关闭，两家可以各自建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/multiphoto-recovery-20261202/model-local.log)
+
+Android 试用版已修复多图录题时旧页面覆盖识别结果的问题。每张图分别校对、同意上传和送审；第一张提交后退出，第二张仍可在本机草稿里继续。[试用包与验证记录](build/multiphoto-recovery-20261202/DELIVERY.md)
 
 孩子或家长打开今日复习时，应用会刷新到期题目。孩子首次开始后，题目、顺序和标准答案随本次复习固定。离线开始时如果题目已更新，应用保留原作答供核对，孩子可采用新题单重新作答。孩子自行录入的错题需由家长确认标准答案后才会进入奖励复习。[复习规则与验收](docs/REVIEW_AUTO_COMPLETION.md)
 
-本机服务已升至迁移 106。一家编辑错题时，另一家仍会按时获得完整复习任务。已有家庭从迁移 104 原地升级后，未答完的复习和待审批兑换均可继续。489 项数据库检查通过，22 个历史升级节点通过 46 项检查。两户家庭试用可沿用现有 Android 包。[复习、账本及升级验收](build/review-restart-20261202/DELIVERY.md) · [逐项功能进度](docs/CURRENT_STATUS.md) · [远端草稿 PR 的 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
+本机服务已升至迁移 106。一家编辑错题时，另一家仍会按时获得完整复习任务。已有家庭从迁移 104 原地升级后，未答完的复习和待审批兑换均可继续。489 项数据库检查通过，22 个历史升级节点通过 46 项检查。[复习、账本及升级验收](build/review-restart-20261202/DELIVERY.md) · [逐项功能进度](docs/CURRENT_STATUS.md) · [远端草稿 PR 的 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
 
 - [当前需求覆盖与逐项验收](docs/CURRENT_STATUS.md)：ACC、TSK、ERR、AC-01至AC-11、非功能要求及剩余依赖。
 - 常规 CI 覆盖 Flutter、Android 构建、iOS 未签名构建与模拟器、数据库升级和备份恢复。同一家庭的 Android 与 iPhone 同步另设独立验收。[当前分支检查](https://github.com/Alina-qiu/learning_planet/pull/1/checks) · [历史测试记录](docs/TESTING.md)
