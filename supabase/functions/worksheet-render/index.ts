@@ -29,9 +29,11 @@ Deno.serve(async (request) => {
   const caller = createClient(url, Deno.env.get('SUPABASE_ANON_KEY')!, {
     global: { headers: { Authorization: bearer } }, auth: { persistSession: false },
   });
+  let owner: string | undefined;
   if (!trusted) {
     const { data, error } = await caller.auth.getUser();
     if (error || !data.user) return new Response('{}', { status: 401, headers });
+    owner = data.user.id;
   }
   try {
     const text = await request.text();
@@ -48,7 +50,31 @@ Deno.serve(async (request) => {
       body.worksheet_id = id;
     }
     if (typeof body.worksheet_id !== 'string' || !/^[0-9a-f-]{36}$/.test(body.worksheet_id)) return new Response('{}', { status: 400, headers });
-    const { data: claim, error } = await (trusted ? admin : caller).rpc('claim_worksheet', { target_worksheet_id: body.worksheet_id });
+    const childRequest = body.mode === 'child' || body.mode === 'child_download';
+    const childTarget = { target_child_id: body.child_id, target_worksheet_id: body.worksheet_id };
+    if (childRequest && (!owner || typeof body.child_id !== 'string' || !/^[0-9a-f-]{36}$/.test(body.child_id))) {
+      return new Response('{}', { status: 403, headers });
+    }
+    if (body.mode === 'child_download') {
+      const { data: file, error } = await caller.rpc('read_child_worksheet', childTarget);
+      if (error || file?.id !== body.worksheet_id || file.child_id !== body.child_id || file.status !== 'ready') {
+        return new Response('{}', { status: 403, headers });
+      }
+      if (!Number.isSafeInteger(file.byte_size) || file.byte_size < 5 || file.byte_size > 20971520) throw new Error('INVALID_PDF_SIZE');
+      const { data: blob, error: storageError } = await admin.storage.from('worksheets')
+        .download(`${file.family_id}/${file.id}/worksheet.pdf`);
+      if (storageError || !blob || blob.size !== file.byte_size) throw new Error('PDF_UNAVAILABLE');
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-' || await hash(bytes) !== file.sha256) throw new Error('INVALID_PDF');
+      // A source or the family membership can be removed while Storage is reading.
+      const { data: current, error: revoked } = await caller.rpc('read_child_worksheet', childTarget);
+      if (revoked || current?.status !== 'ready' || current.sha256 !== file.sha256) return new Response('{}', { status: 403, headers });
+      const mime = request.headers.get('Accept') === 'application/octet-stream' ? 'application/octet-stream' : 'application/pdf';
+      return new Response(bytes, { headers: { ...headers, 'Content-Type': mime, 'Content-Length': String(bytes.length), Vary: 'Accept' } });
+    }
+    const { data: claim, error } = body.mode === 'child'
+      ? await admin.rpc('claim_child_worksheet_job', { ...childTarget, requesting_user_id: owner })
+      : await (trusted ? admin : caller).rpc('claim_worksheet', { target_worksheet_id: body.worksheet_id });
     if (error) return new Response(JSON.stringify({ error: 'WORKSHEET_ACCESS_DENIED' }), { status: 403, headers });
     if (claim.status !== 'claimed') return new Response(JSON.stringify({ id: claim.id, status: claim.status }), { status: 200, headers });
     const work = executeWorksheet(claim, {

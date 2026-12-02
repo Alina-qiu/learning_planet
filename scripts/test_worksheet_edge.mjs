@@ -13,6 +13,9 @@ const path = `${family}/${snapshot.id}/worksheet.pdf`;
 const service = 'local-test-only-service-key';
 let uploaded, result, status='queued', claims=0, finishCalls=0;
 const progress=[];
+const childSheet='20000000-0000-0000-0000-000000000002';
+const childBytes=Buffer.from('%PDF-test-storage-read');
+let childReads=0, childFileRead=false;
 const mock = createServer(async (request,response) => {
   const buffers=[]; for await (const data of request) buffers.push(data);
   const body=Buffer.concat(buffers);
@@ -23,6 +26,20 @@ const mock = createServer(async (request,response) => {
     return authorized==='Bearer parent-token' || authorized==='Bearer child-token'
       ? reply(200,{id:family,email:'local@example.test',app_metadata:{},user_metadata:{},aud:'authenticated',created_at:'2026-01-01T00:00:00Z'})
       : reply(401,{message:'local authentication denied'});
+  }
+  if(route==='/rest/v1/rpc/read_child_worksheet') {
+    assert.equal(authorized,'Bearer child-token');
+    assert.deepEqual(JSON.parse(body),{target_child_id:family,target_worksheet_id:childSheet});
+    childReads++;
+    if(childFileRead) return reply(403,{code:'42501',message:'Source removed while downloading'});
+    return reply(200,{id:childSheet,child_id:family,family_id:family,status:'ready',byte_size:childBytes.length,
+      sha256:createHash('sha256').update(childBytes).digest('hex')});
+  }
+  if(route.endsWith('/worksheets/'+family+'/'+childSheet+'/worksheet.pdf') && request.method==='GET'){
+    assert.equal(authorized,`Bearer ${service}`);
+    childFileRead=true;
+    response.writeHead(200,{'Content-Type':'application/pdf'});
+    response.end(childBytes);return;
   }
   if(route==='/rest/v1/rpc/claim_worksheet') {
     claims++;
@@ -98,6 +115,11 @@ try {
   assert.deepEqual(uploaded,await readFile('tmp/pdfs/worksheet-mixed.pdf'));
   const empty=await fetch(endpoint,{method:'POST',headers:{Authorization:`Bearer ${service}`},body:JSON.stringify({mode:'drain'})});
   assert.equal(empty.status,202); assert.equal((await empty.json()).jobs,0);
+  const removed=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer child-token',Accept:'application/octet-stream'},
+    body:JSON.stringify({mode:'child_download',worksheet_id:childSheet,child_id:family})});
+  assert.equal(removed.status,403);
+  assert.deepEqual(await removed.json(),{});
+  assert.equal(childFileRead,true);assert.equal(childReads,2);
   console.log(`Edge HTTP smoke passed: real Deno entrypoint, Auth/PIN denials, background202, ${uploaded.length} identical bytes, acknowledged replay. Supabase HTTP backend is local mock (${claims} claims).`);
 } finally {
   child.kill(); await exited;

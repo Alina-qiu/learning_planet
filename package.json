@@ -18,7 +18,7 @@
     "test:concurrency": "node scripts/test_concurrent_integration.mjs",
     "test:storage": "node scripts/test_storage.mjs",
     "test:privacy": "node scripts/test_privacy_integration.mjs",
-    "test:pdf-integration": "node scripts/test_worksheet_integration.mjs",
+    "test:pdf-integration": "node scripts/test_worksheet_integration.mjs && node scripts/test_child_worksheet_integration.mjs",
     "test:cleanup": "node scripts/test_cleanup_worker.mjs",
     "test:account-worker": "node scripts/test_account_deletion_worker.mjs",
     "test:parent-push": "node --test scripts/test_parent_push_worker.mjs && node scripts/test_parent_push_http2.mjs",

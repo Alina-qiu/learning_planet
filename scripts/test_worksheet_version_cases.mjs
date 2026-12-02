@@ -85,4 +85,56 @@ export async function worksheetVersionCases({client,scalar,login,denied,check,ot
     await admin("update public.worksheet_jobs set renderer_version='a4-v2',expires_at=now()-interval '1 second' where id=$1",[id]);
     const before=await row(id);await denied('select public.claim_worksheet($1)',[id]);assert.deepEqual(await row(id),before);
   });
+  await check('child worksheet snapshots contain only ordered public prompts and preserve the independent parent scope',async()=>{
+    const adult=await create(), id=randomUUID(), wrongId=randomUUID();
+    const make=(key,ids=[question])=>scalar('select public.request_child_worksheet($1,$2,$3)',[child,ids,key]);
+    const read=(key,which=child)=>scalar('select public.read_child_worksheet($1,$2)',[which,key]);
+    await scalar('select public.revoke_parent_authorization($1)',[family]);
+    assert.equal(await make(id),id);
+    assert.equal(await make(id),id);
+    assert.equal((await read(id)).status,'queued');
+    assert.deepEqual((await client.query('select id from public.worksheet_jobs where id=$1',[id])).rows,[]);
+    await denied('select public.read_child_worksheet($1,$2)',[child,adult]);
+    await denied('select public.read_child_worksheet($1,$2)',[wrongId,id]);
+    await denied('select public.request_child_worksheet($1,$2,$3)',[child,[question],adult]);
+    await denied('select public.request_child_worksheet($1,$2,$3)',[child,[question,question],wrongId]);
+    await denied('select public.request_child_worksheet($1,$2,$3)',[child,Array.from({length:101},()=>randomUUID()),wrongId]);
+    await denied('select public.request_child_worksheet($1,$2,$3)',[child,[question,wrongId],wrongId]);
+    await denied('select public.claim_child_worksheet_job($1,$2,$3)',[child,id,user]);
+    await denied('select public.claim_worksheet($1)',[adult]);
+    await login(otherUid); await denied('select public.read_child_worksheet($1,$2)',[child,id]);
+    await trusted();
+    assert.deepEqual((await client.query('select accepted_answers,explanation from public.worksheet_items where worksheet_id=$1',[id])).rows,
+      [{accepted_answers:[],explanation:''}]);
+    assert.equal((await client.query('select id from public.worksheet_jobs where id=$1',[wrongId])).rowCount,0);
+    await denied('select public.claim_child_worksheet_job($1,$2,$3)',[child,adult,user]);
+    await denied('select public.claim_child_worksheet_job($1,$2,$3)',[child,id,otherUid]);
+    const lease=await scalar('select public.claim_child_worksheet_job($1,$2,$3)',[child,id,user]);
+    assert.equal(lease.snapshot.config.pinyin_mode,'word_to_pinyin');
+    assert.equal(lease.snapshot.config.include_answers,false);
+    assert.equal(lease.snapshot.config.include_explanations,false);
+    assert.deepEqual(lease.snapshot.items[0].accepted_answers,[]);
+    await scalar('select public.finish_worksheet($1,$2,$3)',[id,lease.lease_token,{error_code:'PDF_UPLOAD_FAILED'}]);
+    const retry=await scalar('select public.claim_child_worksheet_job($1,$2,$3)',[child,id,user]);
+    assert.equal(retry.status,'claimed');
+    assert.notEqual(retry.lease_token,lease.lease_token);
+    assert.deepEqual(retry.snapshot,lease.snapshot);
+    await auth();await scalar("select public.verify_parent_pin($1,'2468')",[family]);
+    assert.equal((await claim(adult)).snapshot.items[0].explanation,'Frozen answer');
+    await admin("update public.worksheet_jobs set expires_at=now()-interval '1 second' where id=$1",[id]);
+    await denied('select public.read_child_worksheet($1,$2)',[child,id]);
+  });
+  await check('child and parent worksheets share the daily cap while replaying an existing child request consumes no slot',async()=>{
+    const total=Number(await scalar('select count(*) from public.worksheet_jobs where owner_id=$1',[user]));
+    assert.ok(total>0 && total<50);
+    await scalar('select public.revoke_parent_authorization($1)',[family]);
+    const createChild=id=>scalar('select public.request_child_worksheet($1,$2,$3)',[child,[question],id]);
+    await client.query('begin');
+    try {
+      let last;
+      for(let n=total;n<50;n++) {last=randomUUID();await createChild(last);}
+      assert.equal(await createChild(last),last);
+      await assert.rejects(createChild(randomUUID()),/50/);
+    } finally {await client.query('rollback');}
+  });
 }
