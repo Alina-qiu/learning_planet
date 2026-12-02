@@ -18,13 +18,15 @@ const values=[
   weeklyValue,
 ];
 const claims=new Map(), completions=new Map(), sent=[];
-let selected='openai', deny=false, claimCalls=0, lastProviders, outcome='ok';
+let selected='openai', claimCalls=0, lastProviders, outcome='ok';
+let authBusy=false, claimFailure, loseClaimResponse=false;
 
 const mock=createServer(async(req,res)=>{
   const chunks=[];for await(const v of req)chunks.push(v);
   const text=Buffer.concat(chunks).toString(); const body=text?JSON.parse(text):{};
   const path=new URL(req.url,'http://localhost').pathname;
   const reply=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+  if(path==='/auth/v1/user' && authBusy) return reply(429,{message:'Auth busy'});
   if(path==='/auth/v1/user') return req.headers.authorization===`Bearer ${token}`
     ?reply(200,{id:user,aud:'authenticated',app_metadata:{},user_metadata:{},created_at:'2026-01-01T00:00:00Z'}) :reply(401,{});
   if(path==='/rest/v1/rpc/claim_ai_analysis') {
@@ -32,11 +34,12 @@ const mock=createServer(async(req,res)=>{
     assert.equal(body.caller_id,user);assert.equal(body.caller_session,session);assert.equal(body.target_child_id,childId);
     assert.equal(body.classification_prompt_version, body.input.kind ? undefined : prompts[0]);
     lastProviders=body.available_providers;
-    if(deny)return reply(403,{message:'AI_DISABLED: private backend detail',code:'42501'});
+    if(claimFailure) return reply(claimFailure.status, claimFailure.error);
     const id=body.request_id;
     if(claims.has(id))return reply(200,{request_id:id,child_id:childId,status:claims.get(id)});
-    if(!lastProviders.includes(selected))return reply(403,{message:'AI_UNAVAILABLE',code:'42501'});
+    if(!lastProviders.includes(selected))return reply(400,{message:'AI_UNAVAILABLE',code:'P0001'});
     claims.set(id,'running');
+    if(loseClaimResponse) return reply(504,{message:'gateway timeout',code:'PGRST003'});
     const i=body.input.kind==='weekly_report'?2:body.input.kind==='similar'?1:0;
     return reply(200,{request_id:id,child_id:childId,status:'claimed',token:'private-claim',
       model:selected==='deepseek'?'deepseek-flash':'test-model',provider:selected,grade:3,prompt_version:prompts[i]});
@@ -105,7 +108,37 @@ try {
     for(const extra of [{consent:false},{input:{...classification,nickname:'private'}},{provider:'deepseek'}])
       assert.equal((await submit({...body,...extra})).status,400);
     assert.equal(claimCalls,0);
-    deny=true;const denied=await submit(body);assert.equal(denied.status,403);assert.deepEqual(await denied.json(),{error:'AI_DISABLED'});deny=false;
+    authBusy=true;
+    const busy=await submit(body);
+    assert.equal(busy.status,503);
+    assert.deepEqual(await busy.json(),{error:'AI_INSPECT_ORIGINAL_REQUEST'});
+    assert.equal(claimCalls,0);
+    authBusy=false;
+    for (const [status, code, message, expectedStatus, expectedError] of [
+      [400,'P0001','AI_DISABLED',403,'AI_DISABLED'],
+      [400,'P0001','AI_LIMIT_REACHED',403,'AI_LIMIT_REACHED'],
+      [400,'P0001','AI_UNAVAILABLE',403,'AI_UNAVAILABLE'],
+      [400,'P0001','AI_REPORT_CHANGED',403,'AI_REPORT_CHANGED'],
+      [400,'P0001','原题已变化，请重新打开相似题',403,'AI_SOURCE_CHANGED'],
+      [403,'42501','Parent authorization required or expired',403,'AI_ACCESS_DENIED'],
+      [503,'PGRST003','gateway unavailable AI_LIMIT_REACHED',503,'AI_INSPECT_ORIGINAL_REQUEST'],
+    ]) {
+      claimFailure={status, error:{code,message}};
+      const denied=await submit(body);
+      assert.equal(denied.status,expectedStatus);
+      assert.deepEqual(await denied.json(),{error:expectedError});
+    }
+    claimFailure=undefined;
+    assert.equal(claims.size,0);
+    assert.equal(sent.length,0);
+    const lost=submission(classification);
+    loseClaimResponse=true;
+    const unknown=await submit(lost);
+    assert.equal(unknown.status,503);
+    assert.deepEqual(await unknown.json(),{error:'AI_INSPECT_ORIGINAL_REQUEST'});
+    loseClaimResponse=false;
+    assert.deepEqual(await (await submit(lost)).json(),{request_id:lost.request_id,child_id:childId,status:'running'});
+    assert.equal(sent.length,0);
     for(const provider of ['openai','deepseek']) {
       selected=provider;
       for(const [i,input] of inputFor.entries()) {

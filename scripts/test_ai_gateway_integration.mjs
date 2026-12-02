@@ -101,10 +101,16 @@ await withAuthBackend(async (config, {database, secret}) => {
     assert.equal((await submit({...body(analysis), consent:false})).status, 400);
     assert.equal(hits.length, 0);
 
-    const qid = await rpc('save_review_question', parent.token, {target_child_id: home.child,
-      config: {kind:'question', subject:'math', prompt:text, answers:['5'], ocr_confirmed:true}});
-    const version = (await sql.query('select content_version from public.wrong_questions where id=$1',[qid])).rows[0].content_version;
-    const similar = {subject:'math', text, kind:'similar', source_question_id: qid, source_version: Number(version), knowledge_point:'加法', difficulty:'easy'};
+    const reportContext = () => rpc('weekly_report_ai_context', parent.token, {target_child_id:home.child, anchor_date:'2026-03-08'});
+    const {input: previousWeek} = await reportContext();
+    const sourceConfig = {kind:'question', subject:'math', prompt:text, answers:['4'], ocr_confirmed:true};
+    const qid = await rpc('save_review_question', parent.token, {target_child_id:home.child, config:sourceConfig});
+    const sourceVersion = async () => Number((await sql.query('select content_version from public.wrong_questions where id=$1',[qid])).rows[0].content_version);
+    const previousSource = {subject:'math', text, kind:'similar', source_question_id:qid, source_version:await sourceVersion(), knowledge_point:'加法', difficulty:'easy'};
+    await rpc('save_review_question', parent.token, {target_child_id:home.child, target_question_id:qid,
+      config:{...sourceConfig, answers:['5'], expected_version:previousSource.source_version}});
+    const similar = {...previousSource, source_version:await sourceVersion()};
+    assert.ok(similar.source_version > previousSource.source_version);
     const questionConfig = {kind:'question',subject:analysis.subject,prompt:analysis.text,answers:['mice'],ocr_confirmed:true};
     const question = await rpc('save_review_question',parent.token,{target_child_id:home.child,config:questionConfig});
     const matching = async subject => {
@@ -112,7 +118,20 @@ await withAuthBackend(async (config, {database, secret}) => {
         filters:{kind:'question',subject,archive:'active',mastery:'all',keyword:analysis.text}});
       return page.items.filter(row => row.id === question);
     };
-    const {input: weekly} = await rpc('weekly_report_ai_context', parent.token, {target_child_id:home.child, anchor_date:'2026-03-08'});
+    const {input: weekly} = await reportContext();
+    assert.ok(weekly.snapshot.due_now > previousWeek.snapshot.due_now);
+    const quota = await settings();
+    assert.ok(quota.requests < quota.monthly_limit && quota.reserved_cents + reserveCents <= quota.budget_cents);
+    for (const [input, error] of [[previousSource, 'AI_SOURCE_CHANGED'], [previousWeek, 'AI_REPORT_CHANGED']]) {
+      const request = body(input);
+      assert.deepEqual(await submit(request), {status:403, data:{error}});
+      assert.equal((await receiptFor(request)).status, 'unknown');
+      const after = await settings();
+      assert.equal(after.requests, quota.requests);
+      assert.equal(after.reserved_cents, quota.reserved_cents);
+      assert.equal(hits.length, 0);
+    }
+    console.log('PASS stale similar source and weekly snapshot: definite rejections, no receipt, no monthly usage, no budget reservation and no provider calls.');
     for (const [name,input] of [['question_analysis',analysis], ['similar_question',similar], ['weekly_report',weekly]]) {
       const request = body(input);
       assert.equal((await submit(request)).status, 202, name);
