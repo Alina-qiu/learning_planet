@@ -4,7 +4,11 @@
 
 **Android 本地联调版已可交付。** iOS 已完成未签名编译及指定模拟器测试。Android 本地闹钟、iPhone APNs 推送及两端性能仍需真机验证，云端部署和连续家庭试用尚待完成。
 
-最新本机调试包对应 `6cc08a9`，服务端对应 `a7250439`。在 Android 16 系统相册导入自制试卷时，旧版把四行都放进了题干，新版能分别填入题干、选项、图片作答和解析。另一张图的「批注」被设备读成「北注」，孩子已在界面把文字移到正确字段。家长通过 PIN 确认答案 20 后才生成当日复习，作答 18 判错，本次金币、XP 均增加 0。[本轮安装包和验收](../build/classroom-worksheet-20261202/DELIVERY.md) · [原生识别与校对](../build/classroom-worksheet-20261202/device/result.json) · [判题与账本](../build/classroom-worksheet-20261202/device/approval.json)
+最新本机调试包对应 `17e0db8`。月报现在可查看每个学科和知识点的当前掌握题数，包含本月没有练习的原错题。周报可按家庭日期选择截止日，恢复联网后仍可回看原先的七天。周报按已同步的毫秒数判断配置用时是否超过 10 分钟，家长也能核对 OCR 校正率里实际计入的字段。已提供可复制的四周家庭试用记录。[本轮安装包与验证](../build/family-pilot-20261202/DELIVERY.md) · [四周试用步骤](LOCAL_DEBUG.md#四周家庭试用记录)
+
+Android 16 模拟器上，已登录测试家庭的 Release 冷启动 3/3 次在 6 秒内显示孩子、任务、余额和可操作入口。最慢观测上界为 5.490 秒。全量 1,092 项 Flutter 测试和 449 项数据库检查通过，真实模型调用 0 次。[报告和计时](LEARNING_REPORTS.md) · [逐次测量与截图](../build/family-pilot-20261202/performance-calendar/verified-results.json)
+
+上一版客户端对应 `6cc08a9`，服务端对应 `a7250439`。在 Android 16 系统相册导入自制试卷时，旧版把四行都放进了题干，新版能分别填入题干、选项、图片作答和解析。另一张图的「批注」被设备读成「北注」，孩子已在界面把文字移到正确字段。家长通过 PIN 确认答案 20 后才生成当日复习，作答 18 判错，本次金币、XP 均增加 0。[本轮安装包和验收](../build/classroom-worksheet-20261202/DELIVERY.md) · [原生识别与校对](../build/classroom-worksheet-20261202/device/result.json) · [判题与账本](../build/classroom-worksheet-20261202/device/approval.json)
 
 错题本离线跨过家庭午夜或 00:05 时会收起旧的当日入口，联网后按新日期取题。生成 PDF 的历史页可等到耗时七秒的请求完成，生成后可立即预览。全量 1,083 项 Flutter 测试、静态分析和 447 项 PostgreSQL 检查通过。两户测试家庭在最终 97 份数据库迁移上用模拟响应走通错题分类、相似题及学习周报，DeepSeek 真实调用为 0 次。[复习时间与升级](../build/classroom-worksheet-20261202/review/result.json) · [PDF 样张](../build/classroom-worksheet-20261202/worksheets/final/result.json) · [模型验证](../build/classroom-worksheet-20261202/model-final.log)
 
@@ -133,7 +137,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 客户端 | Flutter 3.47.4 / Dart 3.13.3、Riverpod | Android可构建；[iOS Debug/Release](IOS_BUILD.md)已通过CI未签名编译及资源检查，尚未签名或真机运行 |
 | 本机数据 | Drift、SQLite3MultipleCiphers、安全存储 | 有原生模拟器加密检查；真机备份/锁屏/物理清理待验收 |
-| 后端 | Supabase PostgreSQL/Auth/Storage，97 份迁移至 095 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
+| 后端 | Supabase PostgreSQL/Auth/Storage，98 份迁移至 096 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
 | 服务端任务 | Deno Edge Functions、SQL维护任务 | PDF、删除、AI与推送入口已实现；托管Cron、监控告警尚待运行确认 |
 | 图片与OCR | image_picker、端侧图像处理、ML Kit中文识别 | 不通过云OCR识别；真实教材、手写、公式和设备权限待验证 |
 | PDF与拼音 | 服务端确定性PDF、中文字体、拼音规则库；客户端读取原始字节预览和导出 | 已有本机真实PDF证据；系统打印/分享及两端一致性待验收 |
@@ -198,14 +202,14 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | 7.1–7.3 AI契约/审核/隐私 | [AI分析](AI_ANALYSIS.md)、[相似题](SIMILAR_QUESTIONS.md)、[上传提示](WORKSHEET_ACCESSIBILITY.md) | 实际供应商配置、预算和保留策略、教材质量评测；端侧自动模糊未实现，PRD将其列为可选 |
 | 8 数据模型/状态机 | 每次升级核对带数据的历史节点、已有账本和仍待处理的请求。[本轮回执](../build/reward-flow-20261201/DELIVERY.md) · [升级用例](../scripts/test_database_upgrade.mjs) · [备份恢复](BACKUP_RESTORE.md) | 托管环境迁移、升级与备份恢复 |
 | 10 通知策略 | [任务本地通知](LOCAL_NOTIFICATIONS.md)、[家长通知](PARENT_NOTIFICATIONS.md)、[远程推送](PARENT_REMOTE_PUSH.md) | iOS后台安静边界、真实APNs送达与系统限制 |
-| 11 衡量指标 | [业务指标](BUSINESS_METRICS.md)、[自主开始](TASK_START_METRICS.md)、[家庭留存](FAMILY_RETENTION.md)、[配置耗时](PARENT_CONFIGURATION_TIME.md) | 真实家庭数据；四周连续使用、70%独立打卡、每周配置≤10分钟尚无证据 |
+| 11 衡量指标 | [业务指标](BUSINESS_METRICS.md)、[自主开始](TASK_START_METRICS.md)、[家庭留存](FAMILY_RETENTION.md)、[配置耗时](PARENT_CONFIGURATION_TIME.md) | 已提供[四周试用记录](LOCAL_DEBUG.md#四周家庭试用记录)。连续使用、孩子实际独立完成打卡的比例、每周配置用时和账本差异仍待两家据实填写 |
 | 12 / 15 迭代与原型 | [离线 HTML 原型](demo/index.html)覆盖冒险大厅、今日复习、错题宝库、任务中心、奖励商店和家长控制台。支持用示例家庭完成第 15.1 节的五项操作，运行 `node scripts/package_demo.mjs` 可生成单文件版本。 | 孩子与家长的实际可用性观察、四周家庭试用仍待开展。V2 功能按验证结果决定。 |
 
 ## 第9节非功能要求
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `6cc08a9` 在 Android 16 模拟器 3/3 次于 5.377 秒内显示孩子、余额、当日任务和可点击的「开始」。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 提交 `17e0db8` 在 Android 16 模拟器 3/3 次于 6 秒内显示孩子、余额、当日任务和可点击的「开始」，最慢观测上界 5.490 秒。此前 `66dced7` 在 Android 10 模拟器 10/12 次达标，另外两次发生原生渲染崩溃。`eeaa9fb` 的错题本 6 次首开最慢 1.305 秒，4 次再次进入最慢 0.627 秒，均点开预期首题。`a25c5d3` 的普通任务完成反馈为 191–232 毫秒。[启动与列表逐次记录](APP_PERFORMANCE.md) · [任务反馈](../build/ocr-local-20261127/release/completion-feedback.json) | Android 10 渲染崩溃定位、Android 与 iPhone 真机、重装后首次启动、各主要列表的目标设备耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
