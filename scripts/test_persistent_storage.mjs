@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {basename, join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {createStorageBackend, waitForStorage} from './fixtures/storage_backend.mjs';
 import {freePort, isolatedEnv, localProcess} from './fixtures/http_test_tools.mjs';
 import {realApiClient} from './fixtures/real_api_client.mjs';
 import {stopLocalSession} from './local_backend.mjs';
+import {verifyTrialCopy} from './verify_trial_copy.mjs';
 
 test('a slow Storage launch gets one progress notice and can become ready without restarting', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
@@ -191,6 +192,22 @@ test('a stopped family trial reopens at a different path with its session, priva
     t.diagnostic(`External trial at ${external}: private image (${bytes.length} bytes) downloaded identically after stop and restart. Original project default was absent.`);
     await mkdir(target);
     await cp(external, join(target, trial), {recursive: true, verbatimSymlinks: true});
+    const copied = join(target, trial);
+    const objectDir = join(copied, 'storage/objects/learning-planet-integration');
+    const objectName = (await readdir(objectDir, {recursive: true})).find(name => basename(name) === 'xl.meta');
+    assert.ok(objectName, 'The restored copy must contain a physical MinIO object');
+    const file = join(objectDir, objectName), contents = await readFile(file);
+    assert.ok(contents.length > 0);
+    const damaged = Buffer.from(contents);
+    damaged[damaged.length - 1] ^= 1;
+    await writeFile(file, damaged);
+    await assert.rejects(verifyTrialCopy(external, copied), /副本文件内容不同/);
+    await rename(file, join(temporary, 'missing-object'));
+    await assert.rejects(verifyTrialCopy(external, copied), /副本缺少条目/);
+    await writeFile(file, contents);
+    const checkedFiles = await verifyTrialCopy(external, copied);
+    assert.ok(checkedFiles > 0);
+    t.diagnostic(`Verified ${checkedFiles} files in the stopped family copy, including hidden entries; rejected one missing object file and same-length corruption before reopening.`);
     // A working copy must not depend on the old data or generated credentials.
     await rename(source, join(temporary, 'disconnected original'));
     await rename(external,join(temporary,'disconnected volume'));
