@@ -50,6 +50,19 @@ class TaskItem {
     TaskStatus.abandoned,
   }.contains(status);
 
+  bool canCompleteWithoutTimer(DateTime? familyDay) {
+    if (familyDay == null ||
+        sourceType == 'automatic_wrong_review' ||
+        minimumSeconds != 0 ||
+        (status != TaskStatus.scheduled && status != TaskStatus.ready)) {
+      return false;
+    }
+    final due = DateTime.utc(dueDate.year, dueDate.month, dueDate.day);
+    return !due.isAfter(
+      DateTime.utc(familyDay.year, familyDay.month, familyDay.day),
+    );
+  }
+
   static List<TaskItem> ordered(Iterable<TaskItem> tasks) =>
       tasks.toList()..sort((a, b) {
         if (a.isTerminal != b.isTerminal) return a.isTerminal ? 1 : -1;

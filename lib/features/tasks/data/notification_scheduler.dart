@@ -49,7 +49,24 @@ abstract interface class TaskReminderCancellation {
   Future<void> retainTaskReminders(String childId, ReminderTaskFilter keep);
 }
 
+Future<void> cancelDeletedChildReminders(
+  NotificationScheduler scheduler,
+  String childId, {
+  required String? familyId,
+  required String? homeChildId,
+}) {
+  if (scheduler is FamilyReminderCancellation) {
+    return (scheduler as FamilyReminderCancellation).cancelDeletedChild(
+      childId,
+      familyId,
+    );
+  }
+  if (homeChildId != null && homeChildId != childId) return Future.value();
+  return scheduler.setScope(null);
+}
+
 abstract interface class FamilyReminderCancellation {
+  Future<void> cancelDeletedChild(String childId, String? familyId);
   Future<void> cancelFamilyAccess(
     String owner,
     String family,
@@ -222,6 +239,19 @@ class LocalNotificationScheduler
       if (_version == version) _scopeInitialized = false;
       throw error;
     });
+  }
+
+  @override
+  Future<void> cancelDeletedChild(String childId, String? familyId) {
+    final scope = _scope;
+    if (scope != null && scope.startsWith('parent:')) {
+      // A tombstone may arrive after the family directory has dropped the child.
+      // Revalidate an unknown family before allowing any queued parent push.
+      if (familyId == null || scope.endsWith(':$familyId'))
+        return setScope(null);
+      return Future.value();
+    }
+    return cancelTaskReminders(childId);
   }
 
   @override

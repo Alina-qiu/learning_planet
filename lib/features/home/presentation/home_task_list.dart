@@ -79,6 +79,7 @@ class _HomeTaskListState extends ConsumerState<HomeTaskList>
             final task = ordered[index];
             final review = task.sourceType == 'automatic_wrong_review';
             final record = review && task.isTerminal;
+            final direct = task.canCompleteWithoutTimer(today);
             final counting =
                 task.status == TaskStatus.inProgress ||
                 task.status == TaskStatus.paused;
@@ -121,13 +122,13 @@ class _HomeTaskListState extends ConsumerState<HomeTaskList>
                               : () => advanceTask(task),
                           child: Text(taskActionLabel(task, origin)),
                         ),
-                        if (!review && counting)
+                        if (direct || !review && counting)
                           FilledButton(
                             style: const ButtonStyle(enableFeedback: false),
                             onPressed: taskActionBusy
                                 ? null
                                 : () => completeTask(task),
-                            child: const Text('完成'),
+                            child: Text(direct ? '直接完成' : '完成'),
                           ),
                         if (!review)
                           TextButton(

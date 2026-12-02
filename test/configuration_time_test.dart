@@ -219,6 +219,57 @@ void main() {
     },
   );
   test(
+    'deleting one child preserves other offline configuration intervals for each account and rejects a stale queue write',
+    () async {
+      final r = recorder()..setForeground(false);
+      addTearDown(r.dispose);
+      const key = ConfigurationTimeRecorder.cacheKey;
+      for (final account in ['parent', 'other', 'only-deleted']) {
+        actor = account;
+        await edit(r);
+        if (account == 'parent') await edit(r, child: 'sibling');
+        if (account == 'other') {
+          await r.record(
+            r.capture(
+              'another-child',
+              'another-family',
+              ConfigurationKind.rules,
+            ),
+            now.subtract(const Duration(seconds: 12)),
+            now,
+          );
+        }
+      }
+      final parentQueue = (await store.read('parent', key))!;
+      final otherQueue = (await store.read('other', key))!;
+      final expectedParent = (parentQueue['events'] as List).last;
+      final expectedOther = (otherQueue['events'] as List).last;
+      await store.removeChildData('child');
+      expect(await store.read('only-deleted', key), isNull);
+      expect(await store.read('parent', key), {
+        'events': [expectedParent],
+      });
+      expect(await store.read('other', key), {
+        'events': [expectedOther],
+      });
+      await store.write('other', key, otherQueue);
+      expect(await store.read('other', key), {
+        'events': [expectedOther],
+      });
+      actor = 'parent';
+      r.setForeground(true);
+      await r.flush();
+      actor = 'other';
+      await r.flush();
+      expect(requests, [
+        [expectedParent],
+        [expectedOther],
+      ]);
+      expect(await store.read('parent', key), isNull);
+      expect(await store.read('other', key), isNull);
+    },
+  );
+  test(
     'privacy barriers and account changes discard old recording scopes and cannot resurrect in-flight cache',
     () async {
       final r = recorder(), old = rScope(recorder());

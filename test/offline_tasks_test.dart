@@ -1039,12 +1039,51 @@ void main() {
   });
 
   test(
+    'untimed direct completion uses the family date and queues exactly one claim',
+    () async {
+      remote.tasks['task-child']!.addAll({
+        'status': 'scheduled',
+        'due_date': '2026-09-17',
+      });
+      now = DateTime.utc(2026, 9, 16, 15, 59);
+      await repository.synchronize('child');
+      await offline();
+      await expectLater(repository.complete('task-child'), throwsStateError);
+      expect(await store.commands('user-a'), isEmpty);
+      now = DateTime.utc(2026, 9, 16, 16);
+      await Future.wait([
+        repository.complete('task-child'),
+        repository.complete('task-child'),
+      ]);
+      final command = (await store.commands('user-a')).single['command'] as Map;
+      expect(command['kind'], 'complete');
+      expect(command.containsKey('start_origin'), isFalse);
+      expect(command['predecessor_id'], isNull);
+      final saved = (await repository.loadTasks('child')).single;
+      expect(
+        (saved.status, saved.accumulatedSeconds, saved.activeStartedAt),
+        (TaskStatus.completed, 0, null),
+      );
+      expect((await repository.loadWallet('child')).coins, 100);
+      remote.online = true;
+      remote.failAfterCommit = true;
+      await repository.synchronize('child');
+      await repository.synchronize('child');
+      expect(await store.commands('user-a'), isEmpty);
+      expect(remote.receipts.length, 1);
+      final wallet = await repository.loadWallet('child');
+      expect((wallet.coins, wallet.xp), (110, 220));
+    },
+  );
+
+  test(
     'minimum duration, invalid transitions and clock reversal enqueue nothing',
     () async {
       remote.tasks['task-child']!['minimum_seconds'] = 60;
       await repository.synchronize('child');
       await offline();
       await expectLater(repository.pause('task-child'), throwsStateError);
+      await expectLater(repository.complete('task-child'), throwsStateError);
       await repository.start('task-child');
       await expectLater(repository.complete('task-child'), throwsStateError);
       now = now.subtract(const Duration(hours: 1));

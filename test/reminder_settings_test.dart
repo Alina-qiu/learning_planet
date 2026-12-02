@@ -370,13 +370,21 @@ void main() {
           reminder(task_push.sibling, 60),
         ]);
         await scheduler.cancelTaskReminders(task_push.child);
+        await scheduler.cancelDeletedChild(task_push.child, 'family');
         expect(tasks.native.slots, hasLength(1));
         await scheduler.setScope('parent:owner:family');
         await scheduler.showParentMessages('parent:owner:family', {'weekly'});
         final oldScopes = [...scopes];
         await scheduler.cancelTaskReminders(task_push.child);
+        await scheduler.cancelDeletedChild(task_push.child, 'other-family');
         expect(plugin.pending, hasLength(1));
         expect(scopes, oldScopes);
+        await scheduler.cancelDeletedChild(task_push.child, 'family');
+        expect(plugin.pending, isEmpty);
+        expect(scopes.last, isNull);
+        await scheduler.setScope('parent:owner:family');
+        await scheduler.cancelDeletedChild(task_push.child, null);
+        expect(scopes.last, isNull);
         await scheduler.setScope(task_push.child);
         final stale = scheduler.synchronize(task_push.child, [
           reminder('old', 60),

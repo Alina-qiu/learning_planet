@@ -137,6 +137,7 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
         widget.familyId != null &&
         ref.watch(activeParentFamilyProvider) == widget.familyId;
     final now = ref.watch(taskDisplayTimeProvider(widget.childId));
+    final today = ref.watch(familyTodayProvider(widget.childId)).asData?.value;
     final zone = ref
         .watch(familiesProvider)
         .valueOrNull
@@ -292,7 +293,17 @@ class _TaskManagementScreenState extends ConsumerState<TaskManagementScreen>
                                                 : () => _correctTime(task),
                                             icon: const Icon(Icons.more_time),
                                           ),
-                                        if (task.sourceType !=
+                                        if (task.canCompleteWithoutTimer(today))
+                                          TextButton(
+                                            style: const ButtonStyle(
+                                              enableFeedback: false,
+                                            ),
+                                            onPressed: taskActionBusy
+                                                ? null
+                                                : () => completeTask(task),
+                                            child: const Text('直接完成'),
+                                          )
+                                        else if (task.sourceType !=
                                                 'automatic_wrong_review' &&
                                             (task.status ==
                                                     TaskStatus.inProgress ||

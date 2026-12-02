@@ -9,17 +9,40 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/data/offline_family_repository.dart';
+import 'package:learning_planet/features/auth_family/domain/auth_session.dart';
+import 'package:learning_planet/features/auth_family/presentation/family_gate.dart';
 import 'package:learning_planet/features/data_management/data/child_deletion_repository.dart';
 import 'package:learning_planet/features/data_management/presentation/child_deletion_screen.dart';
+import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/notification_scheduler.dart';
+import 'widget_test.dart' as fixture;
+
+class DeletionNotifications extends Fake
+    implements NotificationScheduler, FamilyReminderCancellation {
+  DeletionNotifications(this.scope);
+  String? scope;
+  final targets = <String>[];
+  @override
+  Future<void> setScope(String? childId) async => scope = childId;
+  @override
+  Future<void> cancelDeletedChild(String childId, String? familyId) async {
+    targets.add(childId);
+    if (scope == childId ||
+        scope == 'parent:owner:$familyId' ||
+        (familyId == null && scope?.startsWith('parent:') == true))
+      scope = null;
+  }
+}
 
 class FakeDeletion implements ChildDeletionRepository {
   int previews = 0, histories = 0;
   final requests = <String>[];
   Object? failure;
   Completer<void>? gate;
+  Completer<void>? response;
   String? retried;
   String status = 'queued';
   @override
@@ -40,6 +63,7 @@ class FakeDeletion implements ChildDeletionRepository {
     Map<String, dynamic> counts,
   ) async {
     requests.add(requestId);
+    if (response != null) await response!.future;
     if (failure != null) throw failure!;
   }
 
@@ -287,6 +311,7 @@ void main() {
     FakeDeletion repo, {
     bool parent = true,
     bool historyOnly = false,
+    NotificationScheduler scheduler = const DisabledNotificationScheduler(),
   }) async {
     final container = ProviderContainer(
       overrides: [
@@ -294,9 +319,7 @@ void main() {
           (ref) => Stream.value(DateTime.now()),
         ),
         childDeletionRepositoryProvider.overrideWithValue(repo),
-        notificationSchedulerProvider.overrideWithValue(
-          const DisabledNotificationScheduler(),
-        ),
+        notificationSchedulerProvider.overrideWithValue(scheduler),
       ],
     );
     container.read(parentModeProvider.notifier).state = parent;
@@ -348,16 +371,115 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets(
+    'remote deletion markers preserve the sibling route and retire only the deleted child notification scope',
+    (tester) async {
+      final family = fixture.FakeFamilyRepository()
+        ..families.addAll(fixture.FakeFamilyRepository.withChild().families);
+      final events = StreamController<String>.broadcast();
+      final notifications = DeletionNotifications('child-1');
+      final container = ProviderContainer(
+        overrides: [
+          familyRepositoryProvider.overrideWithValue(family),
+          authRepositoryProvider.overrideWithValue(
+            fixture.FakeAuthRepository(const AuthSession(userId: 'parent-1')),
+          ),
+          taskRepositoryProvider.overrideWithValue(
+            fixture.FakeTaskRepository(),
+          ),
+          remotelyDeletedChildProvider.overrideWith((ref) => events.stream),
+          notificationSchedulerProvider.overrideWithValue(notifications),
+        ],
+      );
+      addTearDown(events.close);
+      addTearDown(container.dispose);
+      container.read(selectedChildIdProvider.notifier).state = 'child-1';
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: FamilyGate()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(FamilyGate))).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('current child details')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      events.add('sibling');
+      await tester.pumpAndSettle();
+      expect(notifications.targets, ['sibling']);
+      expect(find.text('current child details'), findsOneWidget);
+      expect(container.read(selectedChildIdProvider), 'child-1');
+      expect(notifications.scope, 'child-1');
+      notifications.scope = 'parent:owner:family';
+      family.families.clear();
+      events.add('child-1');
+      await tester.pumpAndSettle();
+      expect(notifications.targets, ['sibling', 'child-1']);
+      expect(container.read(selectedChildIdProvider), isNull);
+      expect(find.text('current child details'), findsNothing);
+      expect(notifications.scope, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'deleting a sibling keeps the selected child and alarms through a failed request and its retry',
+    (tester) async {
+      final notifications = DeletionNotifications('sibling');
+      final repo = FakeDeletion()..failure = TimeoutException('response lost');
+      final container = await mount(tester, repo, scheduler: notifications);
+      container.read(selectedChildIdProvider.notifier).state = 'sibling';
+      await preview(tester);
+      await confirm(tester);
+      expect(notifications.scope, 'sibling');
+      expect(container.read(selectedChildIdProvider), 'sibling');
+      repo.failure = null;
+      await tester.ensureVisible(find.text('重试同一删除请求'));
+      await tester.tap(find.text('重试同一删除请求'));
+      await tester.pumpAndSettle();
+      expect(notifications.scope, 'sibling');
+      expect(container.read(selectedChildIdProvider), 'sibling');
+      expect(repo.requests.toSet().length, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'a late deletion receipt keeps the new home child and the other family parent registration',
+    (tester) async {
+      final notifications = DeletionNotifications('parent:owner:other-family');
+      final repo = FakeDeletion()..response = Completer();
+      final container = await mount(tester, repo, scheduler: notifications);
+      container.read(selectedChildIdProvider.notifier).state = 'child';
+      await preview(tester);
+      await tester.enterText(find.byType(TextField), '永久删除孩子');
+      await tester.tap(find.text('确认永久删除'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(repo.requests, hasLength(1));
+      container.read(selectedChildIdProvider.notifier).state = 'new-home';
+      repo.response!.complete();
+      await tester.pumpAndSettle();
+      expect(container.read(selectedChildIdProvider), 'new-home');
+      expect(notifications.scope, 'parent:owner:other-family');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
     'deletion requires range preview and exact confirmation and never treats acceptance as file completion',
     (tester) async {
       final repo = FakeDeletion();
-      await mount(tester, repo);
+      final notifications = DeletionNotifications('child');
+      final container = await mount(tester, repo, scheduler: notifications);
+      container.read(selectedChildIdProvider.notifier).state = 'child';
       await preview(tester);
       await tester.tap(find.text('确认永久删除'));
       await tester.pumpAndSettle();
       expect(repo.requests, isEmpty);
       await confirm(tester);
       expect(repo.requests.length, 1);
+      expect(notifications.scope, isNull);
+      expect(container.read(selectedChildIdProvider), isNull);
       expect(find.text('文件清理完成'), findsNothing);
       expect(find.text('永久删除孩子'), findsNothing);
       expect(find.textContaining('孩子业务数据已移除'), findsOneWidget);

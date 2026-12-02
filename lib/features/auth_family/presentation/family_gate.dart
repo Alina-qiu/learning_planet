@@ -231,16 +231,22 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
           (children == null || children.isEmpty ? null : children.first.id);
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
+      cancelDeletedChildReminders(
+        ref.read(notificationSchedulerProvider),
+        deleted,
+        familyId: children
+            ?.where((child) => child.id == deleted)
+            .firstOrNull
+            ?.familyId,
+        homeChildId: current,
+      ).catchError((Object error) {
+        if (context.mounted) {
+          ref.read(notificationErrorProvider.notifier).state =
+              '清除已删除孩子的提醒失败：$error';
+        }
+      });
       if (current == deleted || current == null) {
         ref.read(selectedChildIdProvider.notifier).state = null;
-        ref.read(notificationSchedulerProvider).setScope(null).catchError((
-          Object error,
-        ) {
-          if (context.mounted) {
-            ref.read(notificationErrorProvider.notifier).state =
-                '清除已删除孩子的提醒失败：$error';
-          }
-        });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (context.mounted) {
             Navigator.of(context).popUntil((route) => route.isFirst);

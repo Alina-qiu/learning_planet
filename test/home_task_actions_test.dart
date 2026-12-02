@@ -15,6 +15,7 @@ import 'package:learning_planet/features/tasks/data/task_repository.dart';
 import 'package:learning_planet/features/tasks/domain/task.dart';
 import 'package:learning_planet/features/tasks/domain/task_item.dart';
 import 'package:learning_planet/features/tasks/domain/task_sync_state.dart';
+import 'package:learning_planet/features/tasks/presentation/task_management_screen.dart';
 import 'support/task_workload.dart';
 import 'offline_tasks_test.dart' show FakeTaskRemote;
 import 'task_feedback_test.dart' show MemoryFeedbackPreferences;
@@ -50,6 +51,7 @@ void main() {
     Stream<DateTime>? ticks,
     String child = workloadChild,
     String owner = workloadOwner,
+    bool taskCenter = false,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -57,6 +59,10 @@ void main() {
           taskRepositoryProvider.overrideWithValue(repository),
           authAccountIdProvider.overrideWithValue(owner),
           familyTodayProvider.overrideWith((_, _) async => start),
+          if (taskCenter)
+            familiesProvider.overrideWith(
+              (_) => WorkloadFamily().loadFamilies(),
+            ),
           taskSyncStateProvider.overrideWith(
             (_) => Stream.value(const TaskSyncState()),
           ),
@@ -69,17 +75,25 @@ void main() {
           ),
         ],
         child: MaterialApp(
-          home: Scaffold(
-            body: CustomScrollView(
-              slivers: [
-                HomeTaskList(
+          home: taskCenter
+              ? TaskManagementScreen(
                   childId: child,
+                  childNickname: '测试',
                   familyId: workloadFamily,
-                  onManageTasks: () => fail('Unexpected task list navigation'),
+                  isParentMode: false,
+                )
+              : Scaffold(
+                  body: CustomScrollView(
+                    slivers: [
+                      HomeTaskList(
+                        childId: child,
+                        familyId: workloadFamily,
+                        onManageTasks: () =>
+                            fail('Unexpected task list navigation'),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
         ),
       ),
     );
@@ -161,6 +175,50 @@ void main() {
       expect(find.text('快开始啦'), findsNothing);
     },
   );
+
+  for (final center in [false, true]) {
+    testWidgets(
+      'only due untimed ordinary tasks offer direct completion on ${center ? 'task center' : 'home'}',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(480, 1800);
+        addTearDown(tester.view.reset);
+        final eligible = TaskItem.fromJson({
+          ...ready(1).toJson(),
+          'minimum_seconds': 0,
+        });
+        final review = TaskItem.fromJson({
+          ...ready(3, review: true).toJson(),
+          'minimum_seconds': 0,
+        });
+        final future = TaskItem.fromJson({
+          ...ready(4).toJson(),
+          'minimum_seconds': 0,
+          'due_date': '2026-11-07',
+        });
+        final repository = WorkloadTasks([eligible, ready(2), review, future]);
+        await mount(tester, repository, taskCenter: center);
+        await tester.pumpAndSettle();
+        final row = find.byKey(
+          ValueKey(
+            '${center ? 'task' : 'home-task'}:$workloadChild:${eligible.id}',
+          ),
+        );
+        final direct = find.descendant(of: row, matching: find.text('直接完成'));
+        expect(
+          find.descendant(of: row, matching: find.text('开始')),
+          findsOneWidget,
+        );
+        expect(find.text('直接完成'), findsOneWidget);
+        if (center) expect(find.text(future.title), findsOneWidget);
+        await tester.tap(direct);
+        await tester.pumpAndSettle();
+        expect(repository.completions, 1);
+        expect(repository.tasks.first.status, TaskStatus.completed);
+        expect(find.text('直接完成'), findsNothing);
+      },
+    );
+  }
 
   testWidgets(
     'task feedback follows its account, child and latest task on the same screen',

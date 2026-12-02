@@ -595,15 +595,19 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
     return cache?['timezone'] as String?;
   });
 
+  DateTime _familyDay(Map<String, dynamic> cache, DateTime at) {
+    final local = tz.TZDateTime.from(
+      at,
+      tz.getLocation(cache['timezone'] as String),
+    );
+    return DateTime(local.year, local.month, local.day);
+  }
+
   Future<DateTime> today(String childId) async {
     final read = await _prepare(childId);
     _checkRead(read.owner, read.privacy);
     final cache = read.snapshot;
-    final local = tz.TZDateTime.from(
-      _anchoredNow(cache),
-      tz.getLocation(cache['timezone'] as String),
-    );
-    final day = DateTime(local.year, local.month, local.day);
+    final day = _familyDay(cache, _anchoredNow(cache));
     _homeReads[day] = _homeScope(read.owner, childId, read.privacy, cache);
     return day;
   }
@@ -800,6 +804,7 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         });
         if (saved.isNotEmpty) return null;
       }
+      final at = _anchoredNow(cache);
       final allowed = switch (operation) {
         'start' =>
           task.status == TaskStatus.ready ||
@@ -810,7 +815,9 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         'abandon' => !task.isTerminal,
         'complete' =>
           task.status == TaskStatus.inProgress ||
-              task.status == TaskStatus.paused,
+              task.status == TaskStatus.paused ||
+              (kind == 'complete' &&
+                  task.canCompleteWithoutTimer(_familyDay(cache, at))),
         _ => false,
       };
       if (!allowed) throw StateError('任务当前状态不允许此操作');
@@ -871,7 +878,6 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
           throw StateError('请先提交全部题目的答案');
         }
       }
-      final at = _anchoredNow(cache);
       if (at.isAfter(DateTime.parse(cache['lease_expires_at'] as String))) {
         throw StateError('离线缓存授权已超过七天，请联网刷新');
       }

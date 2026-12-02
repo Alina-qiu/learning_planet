@@ -474,7 +474,6 @@ class OfflineStore extends GeneratedDatabase {
       // Family-level delivery suppression can contain IDs for multiple children.
       // Clear it on child deletion; server receipts still suppress normal replay.
       if (_cacheChild(key, data) == childId ||
-          key == 'configuration-time-v1' ||
           key.startsWith('family-activity:') ||
           key.startsWith('parent-notification-seen:')) {
         await remove(owner, key);
@@ -484,7 +483,7 @@ class OfflineStore extends GeneratedDatabase {
         if (children is! List || children.contains(childId)) {
           await remove(owner, key);
         }
-      } else if (key == 'families') {
+      } else if (key == 'families' || key == 'configuration-time-v1') {
         await write(owner, key, data);
       }
     }
@@ -569,71 +568,90 @@ class OfflineStore extends GeneratedDatabase {
     );
   });
 
-  Future<void> write(String owner, String key, Map<String, dynamic> data) =>
-      transaction(() async {
-        if (await accountDeletionJob(owner) != null) {
-          throw StateError('账号已申请注销，不能恢复本地缓存');
-        }
-        final child = _cacheChild(key, data);
-        if (await familyAccessRevoked(
-          owner,
-          familyId: _cacheFamily(key, data),
-          childId: child,
-        )) {
-          throw StateError('家庭访问权限已撤销，不能恢复本机缓存');
-        }
-        if (child != null && await isChildDeleted(child)) {
-          throw StateError('孩子已删除，不能恢复本地缓存');
-        }
-        if (key == 'families') {
-          final revoked = (await customSelect(
-            """
+  Future<void> write(
+    String owner,
+    String key,
+    Map<String, dynamic> data,
+  ) => transaction(() async {
+    if (await accountDeletionJob(owner) != null) {
+      throw StateError('账号已申请注销，不能恢复本地缓存');
+    }
+    final child = _cacheChild(key, data);
+    if (await familyAccessRevoked(
+      owner,
+      familyId: _cacheFamily(key, data),
+      childId: child,
+    )) {
+      throw StateError('家庭访问权限已撤销，不能恢复本机缓存');
+    }
+    if (child != null && await isChildDeleted(child)) {
+      throw StateError('孩子已删除，不能恢复本地缓存');
+    }
+    if (key == 'families') {
+      final revoked = (await customSelect(
+        """
             SELECT family_id FROM family_access WHERE owner=?1 AND active=0
             UNION ALL SELECT substr(cache_key,length('directory-hidden:family:')+1)
               FROM offline_cache WHERE owner=?1 AND cache_key GLOB 'directory-hidden:family:*'
             """,
-            variables: [Variable(owner)],
-          ).get()).map((row) => row.read<String>('family_id')).toSet();
-          final deleted = (await customSelect(
-            """
+        variables: [Variable(owner)],
+      ).get()).map((row) => row.read<String>('family_id')).toSet();
+      final deleted = (await customSelect(
+        """
             SELECT child_id FROM deleted_children UNION ALL
             SELECT substr(cache_key,length('directory-hidden:child:')+1)
               FROM offline_cache WHERE owner=? AND cache_key GLOB 'directory-hidden:child:*'
             """,
-            variables: [Variable(owner)],
-          ).get()).map((row) => row.read<String>('child_id')).toSet();
-          data = {
-            ...data,
-            'items': [
-              for (final family in data['items'] as List)
-                if (!revoked.contains(family['id']))
-                  {
-                    ...family as Map<String, dynamic>,
-                    'children': [
-                      for (final child in family['children'] as List)
-                        if (!deleted.contains(child['id'])) child,
-                    ],
-                  },
-            ],
-          };
+        variables: [Variable(owner)],
+      ).get()).map((row) => row.read<String>('child_id')).toSet();
+      data = {
+        ...data,
+        'items': [
+          for (final family in data['items'] as List)
+            if (!revoked.contains(family['id']))
+              {
+                ...family as Map<String, dynamic>,
+                'children': [
+                  for (final child in family['children'] as List)
+                    if (!deleted.contains(child['id'])) child,
+                ],
+              },
+        ],
+      };
+    }
+    if (key == 'configuration-time-v1') {
+      final deleted = (await customSelect(
+        'SELECT child_id FROM deleted_children',
+      ).get()).map((row) => row.read<String>('child_id')).toSet();
+      final events = <dynamic>[];
+      for (final event in data['events'] as List? ?? []) {
+        if (event is! Map) continue;
+            final child = event['child_id'], family = event['family_id'];
+            if (family is! String || family.isEmpty) continue;
+        // Older or incomplete intervals without an identifiable child cannot survive a deletion.
+        if (deleted.isNotEmpty &&
+            (child is! String || child.isEmpty || deleted.contains(child))) {
+          continue;
         }
-        if (key == 'configuration-time-v1') {
-          final events = <dynamic>[];
-          for (final event in data['events'] as List? ?? []) {
-            if (!await familyAccessRevoked(
-              owner,
-              familyId: event['family_id'] as String?,
-            )) {
-              events.add(event);
-            }
-          }
-          data = {...data, 'events': events};
+        if (!await familyAccessRevoked(
+          owner,
+              familyId: family,
+          childId: child is String ? child : null,
+        )) {
+          events.add(event);
         }
-        await customStatement(
-          'INSERT OR REPLACE INTO offline_cache VALUES(?,?,?)',
-          [owner, key, jsonEncode(data)],
-        );
-      });
+      }
+      if (events.isEmpty) {
+        await remove(owner, key);
+        return;
+      }
+      data = {...data, 'events': events};
+    }
+    await customStatement(
+      'INSERT OR REPLACE INTO offline_cache VALUES(?,?,?)',
+      [owner, key, jsonEncode(data)],
+    );
+  });
 
   Future<void> remove(String owner, String key) => customStatement(
     'DELETE FROM offline_cache WHERE owner=? AND cache_key=?',

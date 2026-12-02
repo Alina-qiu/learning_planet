@@ -82,41 +82,59 @@ class _ChildDeletionScreenState extends ConsumerState<ChildDeletionScreen> {
     }
     setState(() => _preview = result);
   });
-  void _invalidateChild() {
+  void _invalidateChild(String childId) {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
-    ref.invalidate(selectedChildIdProvider);
+    if (ref.read(selectedChildIdProvider) == childId) {
+      ref.read(selectedChildIdProvider.notifier).state = null;
+    }
     ref.invalidate(familiesProvider);
-    ref.invalidate(tasksProvider);
-    ref.invalidate(walletProvider);
-    ref.invalidate(familyTodayProvider);
-    ref.invalidate(schedulesProvider);
-    ref.invalidate(remindersProvider);
-    ref.invalidate(reviewQuestionsProvider);
+    ref.invalidate(tasksProvider(childId));
+    ref.invalidate(walletProvider(childId));
+    ref.invalidate(familyTodayProvider(childId));
+    ref.invalidate(schedulesProvider(childId));
+    ref.invalidate(remindersProvider(childId));
+    ref.invalidate(reviewQuestionsProvider(childId));
     ref.invalidate(questionCatalogRepositoryProvider);
-    ref.invalidate(reviewOverviewProvider);
+    ref.invalidate(reviewOverviewProvider(childId));
     ref.invalidate(reviewTaskProvider);
     ref.invalidate(questionProvenanceProvider);
     ref.invalidate(questionImageUrlProvider);
-    ref.invalidate(worksheetHistoryProvider);
+    ref.invalidate(worksheetHistoryProvider(childId));
     ref.invalidate(worksheetBytesProvider);
     ref.invalidate(economyDataProvider);
-    ref.invalidate(growthProvider);
-    ref.invalidate(learningEventsProvider);
+    ref.invalidate(growthProvider(childId));
+    ref.invalidate(learningEventsProvider(childId));
     ref.invalidate(learningReportProvider);
-    ref.invalidate(childExportPreviewProvider);
+    ref.invalidate(
+      childExportPreviewProvider((familyId: widget.familyId, childId: childId)),
+    );
     ref.invalidate(childDeletionHistoryProvider(widget.familyId));
   }
 
   Future<void> _submit() => _run(() async {
     // A stable UUID is retained after a timeout, including when the server already
     // committed and this device still needs to purge its offline copy.
-    await ref.read(notificationSchedulerProvider).setScope(null);
+    final childId = widget.childId!;
+    final homeChild =
+        ref.read(selectedChildIdProvider) ??
+        ref
+            .read(familiesProvider)
+            .valueOrNull
+            ?.expand((family) => family.children)
+            .firstOrNull
+            ?.id;
+    await cancelDeletedChildReminders(
+      ref.read(notificationSchedulerProvider),
+      childId,
+      familyId: widget.familyId,
+      homeChildId: homeChild,
+    );
     _check();
     try {
       await ref
           .read(childDeletionRepositoryProvider)
-          .request(widget.childId!, _requestId!, _confirmedCounts!);
+          .request(childId, _requestId!, _confirmedCounts!);
     } on PostgrestException catch (error) {
       if (error.code == '40001') {
         _requestId = null;
@@ -131,7 +149,7 @@ class _ChildDeletionScreenState extends ConsumerState<ChildDeletionScreen> {
       _preview = null;
       _message = '孩子业务数据已移除，文件正在等待后台清理。请在下方查看最终状态。';
     });
-    _invalidateChild();
+    _invalidateChild(childId);
   });
   Future<void> _confirm() async {
     var phrase = '';
