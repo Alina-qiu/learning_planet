@@ -23,7 +23,10 @@ class BusinessMetricsDetails extends StatelessWidget {
       const SizedBox(height: 16),
       Text('OCR 校正率：${reportPercent(metrics.correctionRate)}'),
       Text('首次确认时修改 ${metrics.correctedFields} / ${metrics.ocrFields} 个识别字段。'),
-      const Text('按本期首次确认时间统计。目前识别字段为题干全文；仅去除首尾普通空格，后续题目编辑不改变校正结果。'),
+      const Text(
+        '按本期首次确认时间统计。题干、选项、图片中的作答和批注分别计数，只计识别出文字的字段。'
+        '旧版未分栏的识别全文计为一个字段。比对时忽略首尾普通空格，后续编辑不改变统计。',
+      ),
       Text('手工录入 ${metrics.manualRecords} 条，不计入识别字段。'),
       if (metrics.unmeasuredRecords > 0)
         Text('另有 ${metrics.unmeasuredRecords} 条已保存记录缺少首次确认统计，未计入校正率。'),

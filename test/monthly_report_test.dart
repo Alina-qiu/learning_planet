@@ -99,13 +99,19 @@ LearningReport monthSample({
 class MonthReports extends FakeReports {
   String today = '2026-11-04';
   bool empty = false;
+  Map<String, dynamic> extra = {};
   @override
   Future<LearningReport> load(ReportScope scope) async {
     if (scope.period != 'month') return super.load(scope);
     calls.add(scope);
     if (this.fail) throw StateError('network');
     if (pending != null) return pending!.future;
-    return monthSample(today: today, anchor: scope.endDate, empty: empty);
+    final month = monthSample(
+      today: today,
+      anchor: scope.endDate,
+      empty: empty,
+    );
+    return LearningReport({...month.data, ...extra});
   }
 }
 
@@ -179,6 +185,145 @@ void main() {
       );
       expect(adjacentReportAnchor(sample(), 'week', -1), '2026-10-28');
       expect(adjacentReportAnchor(sample(), 'day', -1), '2026-11-03');
+    },
+  );
+  const allMastered = {
+    'total': 1,
+    'unmastered': 0,
+    'practicing': 0,
+    'review_due': 0,
+    'mastered': 1,
+  };
+  const point = {'subject': 'math', 'knowledge_point': '乘法', ...allMastered};
+  const whole = {
+    'version': 'mastery-v1',
+    'as_of_date': '2026-11-04',
+    'current': allMastered,
+    'period': {'mastered_questions': 0},
+  };
+  const breakdown = {
+    'version': 'knowledge-mastery-v1',
+    'as_of_date': '2026-11-04',
+    'points': [point],
+  };
+  test(
+    'monthly point counts must match the current date and all four catalog states',
+    () {
+      final report = {...monthSample().data, 'mastery': whole};
+      for (final invalid in [
+        {...breakdown, 'as_of_date': '2026-10-31'},
+        {...breakdown, 'version': 'other'},
+        {...breakdown, 'points': []},
+        {
+          ...breakdown,
+          'points': [point, point],
+        },
+        {
+          ...breakdown,
+          'points': [
+            {...point, 'mastered': 0, 'review_due': 1},
+          ],
+        },
+        {
+          ...breakdown,
+          'points': [
+            {...point, 'knowledge_point': null},
+          ],
+        },
+        {
+          ...breakdown,
+          'points': [
+            {...point, 'total': 2},
+          ],
+        },
+      ]) {
+        expect(
+          () => LearningReport({...report, 'knowledge_mastery': invalid}),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => LearningReport({
+          ...report,
+          'mastery': null,
+          'knowledge_mastery': breakdown,
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => LearningReport({
+          ...report,
+          'period': 'week',
+          'knowledge_mastery': breakdown,
+        }),
+        throwsFormatException,
+      );
+      expect(() => LearningReport(report), returnsNormally);
+    },
+  );
+  testWidgets(
+    'monthly report shows current mastery for a point with no activity in the selected month',
+    (tester) async {
+      final repo = MonthReports()
+        ..empty = true
+        ..extra = {'mastery': whole, 'knowledge_mastery': breakdown};
+      await mount(tester, repo, scale: 2);
+      await tester.tap(find.text('月报'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('上个月'));
+      await tester.pumpAndSettle();
+      await reveal(tester, find.text('按知识点查看掌握情况'));
+      await tester.tap(find.text('按知识点查看掌握情况'));
+      await tester.pumpAndSettle();
+      await reveal(tester, find.text('数学 · 乘法'));
+      expect(find.textContaining('共 1 道 · 已掌握 1 道'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'all knowledge points remain available across subjects and pages',
+    (tester) async {
+      final points = [
+        {...point, 'knowledge_point': '', 'subject': 'chinese'},
+        {...point, 'subject': 'chinese'},
+        for (var i = 1; i <= 18; i++)
+          {...point, 'subject': 'english', 'knowledge_point': '单词 $i'},
+        point,
+      ];
+      final report = LearningReport({
+        ...monthSample().data,
+        'mastery': {
+          ...whole,
+          'current': {...allMastered, 'total': 21, 'mastered': 21},
+        },
+        'knowledge_mastery': {...breakdown, 'points': points},
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                MonthlyKnowledgeMastery(points: report.mastery!.points),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('按知识点查看掌握情况'));
+      await tester.pumpAndSettle();
+      expect(find.text('语文 · 未标注知识点'), findsOneWidget);
+      expect(find.text('语文 · 乘法'), findsOneWidget);
+      expect(find.text('数学 · 乘法'), findsNothing);
+      final more = find.text('显示更多知识点（还有 1 组）');
+      await tester.dragUntilVisible(
+        more.hitTestable(),
+        find.byType(ListView),
+        const Offset(0, -350),
+      );
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.text('数学 · 乘法'), findsOneWidget);
+      expect(find.textContaining('显示更多知识点'), findsNothing);
     },
   );
   testWidgets(

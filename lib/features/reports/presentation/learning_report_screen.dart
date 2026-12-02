@@ -225,13 +225,15 @@ class _LearningReportScreenState extends ConsumerState<LearningReportScreen> {
               Text('本期记录到 ${mastery.masteredDuringPeriod} 道错题通过第 30 天复测'),
               const Text('同一道题在本期只计一次，后来归档的错题也保留这条记录。'),
               const SizedBox(height: 8),
-              Text('截至 ${report.today}，题库中有 ${mastery.total} 道错题'),
-              if (mastery.total > 0)
+              Text('截至 ${report.today}，题库中有 ${mastery.current.total} 道错题'),
+              if (mastery.current.total > 0)
                 Text(
-                  '已掌握 ${mastery.mastered} 道 · 待复习 ${mastery.due} 道\n'
-                  '练习中 ${mastery.practicing} 道 · 未掌握 ${mastery.unmastered} 道',
+                  '已掌握 ${mastery.current.mastered} 道 · 待复习 ${mastery.current.due} 道\n'
+                  '练习中 ${mastery.current.practicing} 道 · 未掌握 ${mastery.current.unmastered} 道',
                 ),
               const Text('当前题库只统计未归档的原错题。孩子录入的错题在家长确认后计入。'),
+              if (mastery.points.isNotEmpty)
+                MonthlyKnowledgeMastery(points: mastery.points),
             ]),
           if (report.configurationTime case final configuration?)
             _section('家长配置用时', [

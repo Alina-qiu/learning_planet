@@ -259,6 +259,11 @@ void main() {
       await reveal(tester, '申请到履约中位时长：23 小时 0 分');
       await reveal(tester, '金币产消比：5.00 : 1');
       await reveal(tester, 'OCR 校正率：67%');
+      expect(
+        find.textContaining('题干、选项、图片中的作答和批注分别计数，只计识别出文字的字段'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('旧版未分栏的识别全文计为一个字段'), findsOneWidget);
       await reveal(tester, '缺少首次确认统计');
       expect(find.textContaining('修改 2 / 3 个识别字段'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import '../domain/learning_report.dart';
+import '../domain/question_mastery.dart';
+import '../../wrong_questions/presentation/question_presentation.dart'
+    show questionSubjectLabel;
 
 const growthMeasures = [
   (key: 'learning', name: '学习', unit: '项', basis: '完成的学习类任务数'),
@@ -158,6 +161,46 @@ class MonthlyKnowledgeDistribution extends StatelessWidget {
                 ),
               ),
           ],
+        ),
+    ],
+  );
+}
+
+class MonthlyKnowledgeMastery extends StatefulWidget {
+  const MonthlyKnowledgeMastery({required this.points, super.key});
+
+  final List<KnowledgePointMastery> points;
+
+  @override
+  State<MonthlyKnowledgeMastery> createState() =>
+      _MonthlyKnowledgeMasteryState();
+}
+
+class _MonthlyKnowledgeMasteryState extends State<MonthlyKnowledgeMastery> {
+  static const _pageSize = 20;
+  int _visible = _pageSize;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: const Text('按知识点查看掌握情况'),
+    subtitle: Text('当前题库共 ${widget.points.length} 组'),
+    children: [
+      for (final item in widget.points.take(_visible))
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            '${questionSubjectLabel(item.subject)} · ${item.point.isEmpty ? '未标注知识点' : item.point}',
+          ),
+          subtitle: Text(
+            '共 ${item.counts.total} 道 · 已掌握 ${item.counts.mastered} 道\n'
+            '待复习 ${item.counts.due} 道 · 练习中 ${item.counts.practicing} 道 · 未掌握 ${item.counts.unmastered} 道',
+          ),
+        ),
+      if (_visible < widget.points.length)
+        TextButton(
+          onPressed: () => setState(() => _visible += _pageSize),
+          child: Text('显示更多知识点（还有 ${widget.points.length - _visible} 组）'),
         ),
     ],
   );

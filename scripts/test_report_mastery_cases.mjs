@@ -31,13 +31,23 @@ export async function reportMasteryCases({client, scalar, login, check}) {
     const initial = await report();
     assert.deepEqual(initial.mastery, {version: 'mastery-v1', as_of_date: initial.today,
       current: empty, period: {mastered_questions: 0}});
-    question = await save(child);
+    question = await save(child, {...config, knowledge_point:'加法'});
     for (const period of ['day','week','month']) {
       const r = await report(child, period);
       assert.deepEqual(r.mastery.current, {...empty, total: 1, review_due: 1});
       assert.equal(r.mastery.as_of_date, r.today);
       assert.equal(r.mastery.period.mastered_questions, 0);
     }
+  });
+  await check('only monthly reports include current knowledge point mastery even in a month without activity', async () => {
+    const r = await report(child,'month','2020-02-01');
+    assert.deepEqual(r.knowledge.subjects, []);
+    assert.deepEqual(r.knowledge_mastery, {
+      version:'knowledge-mastery-v1', as_of_date:r.today,
+      points:[{subject:'math',knowledge_point:'加法', ...empty, total:1, review_due:1}],
+    });
+    assert.deepEqual((await report(sibling,'month')).knowledge_mastery.points, []);
+    for (const period of ['day','week']) assert.equal(Object.hasOwn(await report(child,period),'knowledge_mastery'),false);
   });
   await check('five actual graded stages count one mastered question only at the correct 30-day retest', async () => {
     for (let stage = 0; stage <= 4; stage++) {
@@ -68,6 +78,8 @@ export async function reportMasteryCases({client, scalar, login, check}) {
     const old = await report(child,'day','2026-03-08');
     assert.equal(old.mastery.current.mastered, 1);
     assert.equal(old.mastery.period.mastered_questions, 0);
+    const pastMonth = await report(child,'month','2020-02-01');
+    assert.deepEqual(pastMonth.knowledge_mastery.points, [{subject:'math',knowledge_point:'加法', ...empty,total:1,mastered:1}]);
   });
   await check('current mastery excludes other children, drafts, pinyin, AI exercises, archived and deleting records', async () => {
     await save(sibling);
@@ -89,6 +101,9 @@ export async function reportMasteryCases({client, scalar, login, check}) {
     assert.deepEqual(r.mastery.current, {...empty, total:2, unmastered:1, practicing:1});
     assert.equal(r.mastery.period.mastered_questions, 1);
     assert.equal((await report(sibling)).mastery.current.review_due, 1);
+    const month = await report(child,'month');
+    assert.deepEqual(month.knowledge_mastery.points,[{subject:'math',knowledge_point:'', ...month.mastery.current}]);
+    assert.equal(month.mastery.period.mastered_questions,1);
     await admin();
     await client.query('begin');
     await client.query('update public.wrong_questions set deleting=true where id=$1', [question]);
@@ -134,18 +149,44 @@ export async function reportMasteryCases({client, scalar, login, check}) {
   });
   await check('ordinary PIN-authorized parent sees the same mastery, other households and lost PIN cannot read it', async () => {
     const expected = (await report()).mastery;
+    const expectedPoints = (await report(child,'month')).knowledge_mastery;
     await auth(parent);
     await assert.rejects(report(), {code:'42501'});
     await scalar("select public.verify_parent_pin($1,'2468')", [family]);
     assert.deepEqual((await report()).mastery, expected);
+    assert.deepEqual((await report(child,'month')).knowledge_mastery, expectedPoints);
     await auth(neighbor);
     assert.deepEqual((await report(second.child)).mastery.current, empty);
     await assert.rejects(report(), {code:'42501'});
+    await assert.rejects(report(child,'month'), {code:'42501'});
     await auth(owner,'unverified-session');
     await assert.rejects(report(), {code:'42501'});
+    await assert.rejects(report(child,'month'), {code:'42501'});
     for (const role of ['authenticated','anon','service_role']) {
       assert.equal(await scalar("select has_function_privilege($1,'public.learning_report_before_mastery(uuid,text,date)','EXECUTE')", [role]),false);
     }
     await auth();
+  });
+  await check('monthly point totals match every bank state across subjects, normalized labels and more than 200 groups', async () => {
+    const id = await scalar("select public.create_child($1,'Many points',2::smallint)", [family]);
+    await admin();
+    await client.query(`insert into public.wrong_questions(child_id,subject,knowledge_point,final_text,created_at,mastery_status)
+      select $1,'math','Point '||n,'private question',now()-interval '1 year','mastered' from generate_series(1,205) n`, [id]);
+    await client.query(`insert into public.wrong_questions(child_id,subject,knowledge_point,final_text,mastery_status)
+      values ($1,'math',' Point 1 ','private question','practicing'),
+             ($1,'english','Point 1','private question','unmastered'),
+             ($1,'english','  ','private question','unmastered')`, [id]);
+    await auth();
+    const r = await report(id,'month','2020-02-01');
+    const points = r.knowledge_mastery.points;
+    assert.equal(points.length,207);
+    const find = (subject,label) => points.find(p=>p.subject === subject && p.knowledge_point === label);
+    assert.deepEqual(find('math','Point 1'), {subject:'math',knowledge_point:'Point 1', ...empty,total:2,mastered:1,practicing:1});
+    assert.deepEqual(find('english','Point 1'), {subject:'english',knowledge_point:'Point 1', ...empty,total:1,unmastered:1});
+    assert.equal(find('english','').unmastered,1);
+    for (const key of Object.keys(empty)) {
+      assert.equal(points.reduce((n,p)=>n+p[key],0), r.mastery.current[key]);
+    }
+    assert.deepEqual((await report(id,'month')).knowledge_mastery, r.knowledge_mastery);
   });
 }

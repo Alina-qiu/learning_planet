@@ -6,9 +6,7 @@ import 'question_mastery.dart';
 
 class LearningReport {
   LearningReport(this.data)
-    : mastery = data['mastery'] == null
-          ? null
-          : QuestionMastery.fromJson(data['mastery'], data['today']),
+    : mastery = _readMastery(data),
       configurationTime = data['configuration_time'] == null
           ? null
           : ConfigurationTime.fromJson(
@@ -29,6 +27,19 @@ class LearningReport {
           : BusinessMetrics.fromJson(
               Map<String, dynamic>.from(data['business_metrics'] as Map),
             );
+  static QuestionMastery? _readMastery(Map<String, dynamic> data) {
+    final points = data['knowledge_mastery'];
+    if (points != null && data['period'] != 'month') {
+      throw const FormatException('知识点掌握分布只适用于月报');
+    }
+    if (data['mastery'] == null && points == null) return null;
+    return QuestionMastery.fromJson(
+      data['mastery'],
+      data['today'],
+      byPoint: points,
+    );
+  }
+
   final Map<String, dynamic> data;
   final QuestionMastery? mastery;
   final BusinessMetrics? businessMetrics;
