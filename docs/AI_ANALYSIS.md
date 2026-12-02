@@ -70,7 +70,7 @@ where singleton;
 
 ## 本机使用 DeepSeek
 
-**零费用验证。** 在这台电脑的项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`，无需提供真实模型密钥。两户虚构家庭通过本机邮箱验证码登录，错题分类、相似题和周报各由本机模拟服务回答一次。测试也检查重复请求、家庭授权和月次数上限。Deno 只可连接回环地址。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。日常用 `./scripts/local_backend.ps1 -KeepData` 启动时，AI 网关默认关闭。[本轮验证](../build/offline-identity-review-20261202/model-local.log) · [本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
+**零费用验证。** 在这台电脑的项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`，无需提供真实模型密钥。两户虚构家庭通过本机邮箱验证码登录，错题分类、相似题和周报各由本机模拟服务回答一次。测试也检查重复请求、家庭授权和月次数上限。Deno 只可连接回环地址。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。日常用 `./scripts/local_backend.ps1 -KeepData` 启动时，AI 网关默认关闭。[103 份迁移上的本机验证](../build/classroom-review-20261202/model-local.log) · [本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
 
 **将来启用付费调用。** 在启动服务的 PowerShell 7 窗口设置以下参数。示例预留每次 10 分，试用者可按模型价格和实际用量调整。通过隐藏输入读取密钥，只供本次服务使用。
 
