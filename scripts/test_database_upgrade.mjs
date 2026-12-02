@@ -282,6 +282,22 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020103_review_reward_statement.sql', ['103: a parent preview and an accepted cleanup job predate confirmation binding', async () => {
+    const {user, family, child} = data.reviewStatement;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    async function addQuestion(prompt) {
+      return scalar('select public.save_review_question($1,$2)', [child, {kind:'question', subject:'math', prompt, answers:['4']}]);
+    }
+    const queuedQuestion = await addQuestion('Pending at upgrade');
+    const queuedJob = randomUUID();
+    await scalar("select public.request_question_cleanup($1,'questions',$2,$3,'永久删除')", [child,[queuedQuestion],queuedJob]);
+    const selected = await addQuestion('Previewed before upgrade');
+    const preview = await scalar("select public.preview_question_cleanup($1,'questions',$2)", [child,[selected]]);
+    assert.deepEqual(preview.question_ids,[selected]);
+    assert.ok(!Object.hasOwn(preview,'preview_digest'));
+    data.cleanupConfirmation = {user,family,child,queuedJob,queuedQuestion,selected};
+  }]],
   ['202612020102_redemption_ledger_details.sql', ['102: completed review with earned and capped coins predates wallet statements', async () => {
     await clearIdentity();
     const user = randomUUID();
@@ -445,6 +461,25 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('an unconfirmed old preview can be refreshed and a previously accepted deletion keeps its original job', async () => {
+    const {user,family,child,queuedJob,queuedQuestion,selected} = data.cleanupConfirmation;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    const oldJob = await scalar('select to_jsonb(j) from public.cleanup_jobs j where id=$1', [queuedJob]);
+    assert.deepEqual(oldJob.question_ids,[queuedQuestion]);
+    assert.equal(oldJob.status,'queued');
+    const preview = await scalar("select public.preview_question_cleanup($1,'questions',$2)", [child,[selected]]);
+    assert.match(preview.preview_digest,/^[0-9a-f]{64}$/);
+    const job = randomUUID();
+    const args = [child,[selected],job,preview.preview_digest];
+    assert.equal(await scalar("select public.request_question_cleanup_confirmed($1,'questions',$2,$3,'永久删除',$4)",args),job);
+    assert.equal(await scalar("select public.request_question_cleanup_confirmed($1,'questions',$2,$3,'永久删除',$4)",args),job);
+    assert.equal(await scalar('select count(*)::int from public.cleanup_jobs where id in ($1,$2)',[job,queuedJob]),2);
+    const stillQueued = await scalar('select to_jsonb(j) from public.cleanup_jobs j where id=$1', [queuedJob]);
+    assert.equal(stillQueued.status,'queued');
+    assert.deepEqual(stillQueued.question_ids,[queuedQuestion]);
+    await authorize();
+  });
   await check('pre-upgrade review ledger keeps its identity, original question order, coins and pending amount', async () => {
     const {user, family, child, task, entry, prompts} = data.reviewStatement;
     await login(user);

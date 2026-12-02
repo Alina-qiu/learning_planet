@@ -157,18 +157,46 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
     assert.equal((await fetch(mixedUrl)).status,200);
     passed('expired PDF access is denied and trusted retention drain deletes only that file from S3');
 
+    const target = {target_child_id:scope.child, operation:'questions', ids:[mathId]};
+    const cleanupJobs = async () => (await sql.query('select id from public.cleanup_jobs where child_id=$1 order by id',[scope.child])).rows;
+    const jobsBeforePreview = await cleanupJobs();
+    const preview = await rpc('preview_question_cleanup', owner.token, target);
+    assert.equal(preview.worksheets,1);
+    const extraId = randomUUID();
+    await enqueue(extraId, [mathId, bank], {...mixedConfig, title:'家庭新练习卷'});
+    assert.equal((await renderer.post(owner.token, {worksheet_id:extraId})).status,202);
+    const extra = await waitState(extraId,'ready'), extraUrl = await signed(extra.pdf_path);
+    const submitCleanup = (id, digest) => api('/rest/v1/rpc/request_question_cleanup_confirmed', owner.token, {
+      method:'POST', body:{...target, request_id:id, confirmation:'永久删除', expected_preview_digest:digest},
+    });
+    const obsolete = await submitCleanup(randomUUID(),preview.preview_digest);
+    assert.equal(obsolete.status, 409, 'A new family PDF must invalidate the old confirmation');
+    assert.equal((await row(mixedId)).status,'ready');
+    assert.equal((await row(extraId)).status,'ready');
+    assert.deepEqual(await cleanupJobs(), jobsBeforePreview);
+    for (const url of [mixedUrl,extraUrl]) assert.equal((await fetch(url)).status,200);
+    passed('a newly generated mixed PDF invalidates the deletion preview and both signed downloads remain available');
+
+    const confirmed = await rpc('preview_question_cleanup',owner.token,target);
+    assert.equal(confirmed.worksheets,2);
+    assert.notEqual(confirmed.preview_digest,preview.preview_digest);
     const deleteJob=randomUUID();
-    assert.equal(await rpc('request_question_cleanup',owner.token,{target_child_id:scope.child,operation:'questions',ids:[mathId],
-      request_id:deleteJob,confirmation:'永久删除'}),deleteJob);
+    const accepted = await submitCleanup(deleteJob,confirmed.preview_digest);
+    assert.equal(accepted.status,200);
+    assert.equal(accepted.data,deleteJob);
     assert.equal((await row(mixedId)).status,'deleting');
     assert.equal((await renderer.post(owner.token,{worksheet_id:mixedId})).status,403);
     assert.equal((await cleanup.post(owner.token,{job_id:deleteJob})).status,202);
     await waitState(mixedId,'deleted');
-    assert.ok([400,404].includes((await fetch(mixedUrl)).status));
+    await waitState(extraId,'deleted');
+    for (const url of [mixedUrl,extraUrl]) assert.ok([400,404].includes((await fetch(url)).status));
+    const replay = await submitCleanup(deleteJob,confirmed.preview_digest);
+    assert.equal(replay.status,200);
+    assert.equal(replay.data,deleteJob);
     assert.deepEqual(await storage.inspectObjects(),[]);
     assert.equal((await sql.query('select count(*)::int n from public.worksheet_items')).rows[0].n,0);
     assert.equal((await sql.query('select count(*)::int n from storage.objects')).rows[0].n,0);
-    passed('source-question deletion revokes and physically removes the associated PDF and answer snapshots');
+    passed('fresh confirmation removes exactly the associated PDFs and answer snapshots; replay after deletion returns its original job');
 
     const longId = await question({...math, prompt:'计算 11 + 7。', answers:['18'], explanation:longExplanation});
     const detailedSamples = [];
