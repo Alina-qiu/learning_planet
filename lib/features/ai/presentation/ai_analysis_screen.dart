@@ -312,7 +312,7 @@ class _AiAnalysisScreenState extends ConsumerState<AiAnalysisScreen> {
                   Text('学科：${textbookSubjects[_input['subject']]}'),
                 const Text('第三方模型可能保留安全审查记录。AI 会出错；错因仅是候选，需要结合作答判断。'),
                 if (aiAvailabilityMessage(_settings) case final message?)
-                  Text('${message}可继续手工录题。'),
+                  Text('$message可继续手工录题。'),
                 OutlinedButton(
                   onPressed: _busy
                       ? null

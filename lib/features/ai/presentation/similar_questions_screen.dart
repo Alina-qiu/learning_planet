@@ -590,7 +590,7 @@ class _SimilarQuestionsScreenState extends ConsumerState<_SimilarQuestions> {
                     child: const Text('生成本次练习'),
                   ),
                   if (aiAvailabilityMessage(_settings) case final message?)
-                    Text('${message}仍可使用题库检索。'),
+                    Text('$message仍可使用题库检索。'),
                 ],
                 if (_draft != null) ...[
                   if (_submissionDenial case final message?)

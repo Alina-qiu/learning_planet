@@ -373,7 +373,7 @@ class _WeeklyReportState extends ConsumerState<_WeeklyReport> {
                   child: const Text('AI 与隐私设置'),
                 ),
                 if (aiAvailabilityMessage(_settings) case final message?)
-                  Text('${message}原有统计报告仍可查看。'),
+                  Text('$message原有统计报告仍可查看。'),
                 if (!_same)
                   const Text('当前孩子有另一项 AI 请求或其他日期的周报。请返回对应入口核对，或结束原请求后继续。'),
                 if (_input != null)
