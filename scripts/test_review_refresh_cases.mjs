@@ -405,9 +405,14 @@ export async function reviewRefreshCases({client, scalar, login, denied, check, 
     await denied('select public.load_review_task_snapshot($1)',[tid]);
     await client.query('reset role');
     assert.equal(Number(await scalar('select sync_version from public.task_instances where id=$1',[tid])),cache.tasks[0].sync_version);
-    await client.query("update public.task_instances set due_date=due_date-1 where id=$1",[tid]);
+    // Historical automatic reviews bind their idempotency key to their own day.
+    await client.query(`update public.task_instances set due_date=due_date-1,
+      idempotency_key='auto-review:'||child_id||':'||(due_date-1) where id=$1`,[tid]);
     await auth();
     assert.equal((await detail(tid)).items[0].prompt,'原题');
+    const today = await generate(cid);
+    assert.notEqual(today,tid);
+    assert.equal((await detail(today)).items[0].prompt,'仍未发布的新版本');
     for (const change of ["review_auto_complete=false","review_auto_complete=false,review_reward_policy=1","status='abandoned'"]) {
       const nextChild = await child(), q = await save(nextChild,'已发题'), taskId = await generate(nextChild);
       await client.query('reset role');
