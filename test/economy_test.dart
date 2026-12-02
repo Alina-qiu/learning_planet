@@ -16,7 +16,7 @@ class FakeEconomy implements EconomyRepository {
   final calls = <String>[];
   String status = 'requested';
   int requests = 0;
-  List<Map<String, dynamic>> pending = [], ledger = [];
+  List<Map<String, dynamic>> _pendingAwards = [], _ledgerRows = [];
   @override
   Future<Map<String, dynamic>> load(String childId, String familyId) async => {
     'overview': {
@@ -53,8 +53,8 @@ class FakeEconomy implements EconomyRepository {
         'expires_at': '2026-10-10',
       },
     ],
-    'ledger': ledger,
-    'pending': pending,
+    'ledger': _ledgerRows,
+    'pending': _pendingAwards,
   };
   @override
   Future<void> request(
@@ -234,11 +234,11 @@ void main() {
         'created_at': '2026-09-18T18:50:00Z',
       };
       final live = FakeEconomy()
-        ..pending = [
+        .._pendingAwards = [
           {...base, 'id': 'first', 'task_title': '阅读二十分钟'},
           {...base, 'id': 'second', 'task_title': '整理书包'},
         ]
-        ..ledger = [
+        .._ledgerRows = [
           {
             ...base,
             'id': 'xp',
