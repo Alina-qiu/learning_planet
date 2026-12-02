@@ -244,3 +244,95 @@ class RunnerTests: XCTestCase {
 
 }
 #endif
+
+#if targetEnvironment(simulator)
+import Flutter
+import UIKit
+import XCTest
+
+final class WorksheetShareTests: XCTestCase {
+  // Let UIKit advance scene activation and presentation transitions on the main run loop.
+  @MainActor
+  private func waitFor<T>(_ message: String, timeout: TimeInterval = 10, _ value: () -> T?) async throws -> T {
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    while ProcessInfo.processInfo.systemUptime < deadline {
+      if let result = value() { return result }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    return try XCTUnwrap(value(), message)
+  }
+
+  @MainActor
+  func testSystemShareCancellationAndRequestIsolation() async throws {
+    let host: FlutterViewController = try await waitFor("Expected a visible foreground Flutter host", timeout: 45) {
+      for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
+        where scene.activationState == .foregroundActive {
+        if let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController as? FlutterViewController,
+           root.viewIfLoaded?.window != nil, root.presentedViewController == nil, root.transitionCoordinator == nil {
+          return root
+        }
+      }
+      return nil
+    }
+    let control = FlutterMethodChannel(name: "learning_planet/test/worksheet_share", binaryMessenger: host.binaryMessenger)
+    var ready = false, pingInFlight = false
+    _ = try await waitFor("Dart worksheet share fixture did not start", timeout: 45) {
+      if !ready && !pingInFlight {
+        pingInFlight = true
+        control.invokeMethod("ready", arguments: nil) { result in
+          ready = (result as? Bool) == true
+          pingInFlight = false
+        }
+      }
+      return ready ? true : nil
+    }
+    let job = UUID(), first = UUID(), second = UUID()
+    let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+    let pdf = renderer.pdfData { page in
+      page.beginPage()
+      ("1 + 2 = ____" as NSString).draw(at: CGPoint(x: 48, y: 48), withAttributes: nil)
+    }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("learning-planet-worksheet-share")
+    func cancel(_ id: UUID) async throws {
+      var acknowledged: Bool?
+      control.invokeMethod("cancel", arguments: id.uuidString) { acknowledged = ($0 as? Bool) == true }
+      let success = try await waitFor("Dart did not acknowledge cancellation") { acknowledged }
+      XCTAssertTrue(success)
+    }
+
+    for request in [first, second] {
+      let folder = directory.appendingPathComponent(request.uuidString)
+      let file = folder.appendingPathComponent("worksheet-" + job.uuidString.lowercased() + ".pdf")
+      var replies = [Any?]()
+      control.invokeMethod("share", arguments: [
+        "filename": file.lastPathComponent, "request": request.uuidString, "bytes": FlutterStandardTypedData(bytes: pdf),
+      ]) { replies.append($0) }
+      defer {
+        if replies.isEmpty { control.invokeMethod("cancel", arguments: request.uuidString) }
+      }
+      let sheet: UIActivityViewController = try await waitFor("Expected the system share sheet to be visible") {
+        guard let sheet = host.presentedViewController as? UIActivityViewController,
+              sheet.viewIfLoaded?.window != nil, !sheet.isBeingPresented, sheet.transitionCoordinator == nil
+          else { return nil }
+        return sheet
+      }
+      XCTAssertEqual(try Data(contentsOf: file), pdf)
+      XCTAssertTrue(replies.isEmpty, "Opening the sheet must not complete the Flutter request")
+
+      if request == second {
+        try await cancel(first)
+        XCTAssertTrue(host.presentedViewController === sheet && !sheet.isBeingDismissed)
+        XCTAssertEqual(try Data(contentsOf: file), pdf)
+        XCTAssertTrue(replies.isEmpty)
+      }
+      try await cancel(request)
+      _ = try await waitFor("Cancellation must dismiss the sheet and return the pending result") {
+        !replies.isEmpty && host.presentedViewController == nil && host.transitionCoordinator == nil ? true : nil
+      }
+      XCTAssertEqual(replies.count, 1)
+      XCTAssertEqual(replies[0] as? Bool, false)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+  }
+}
+#endif

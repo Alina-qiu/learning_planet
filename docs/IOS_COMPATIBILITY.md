@@ -8,6 +8,8 @@ Android 与 iPhone 的配对作业使用同一个临时家庭。iOS 18.5 的 iPh
 
 ## 持续运行矩阵
 
+练习卷分享有一项专门的系统面板检查，编排在 iOS 18.5 iPhone 和 iOS 26.2 iPad 的任务流程之后。XCTest 使用虚构 A4 练习卷，经 Flutter 的实际分享接口打开 UIKit 系统面板，逐字节核对临时 PDF，再撤回本次分享。第二次打开面板时还会发送前一次的取消请求，核对新面板和文件仍在。CI 要求这项测试实际执行并通过一次，将结果写入相应模拟器产物的 `worksheet-share-summary.json`。[XCTest 源码](../ios/RunnerTests/RunnerTests.swift) · [Flutter 验证入口](../scripts/fixtures/worksheet_share_host.dart) · [模拟器工作流](../.github/workflows/flutter_ci.yml)
+
 CI在同一份源码上执行以下独立任务，每项均使用真实Keychain、加密SQLite和同一个千任务离线流程：
 
 | 目标 | Xcode | Runner | 产物名称后缀 |

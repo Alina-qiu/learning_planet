@@ -4,6 +4,10 @@
 
 **Android 本地联调版已可试用。** iOS 较早版本已完成未签名编译及指定模拟器测试。当前版的 iPhone 系统分享、APNs 推送、两端真机性能，以及跨家庭部署和连续家庭试用仍待验收。
 
+已补上 iPhone 和 iPad 的练习卷系统分享面板测试，检查面板、文件内容、取消结果和二次分享隔离。Windows 上已核对编排并通过相关 Flutter 回归，本版的 Apple 模拟器结果仍待取得。[测试范围](IOS_COMPATIBILITY.md#持续运行矩阵)
+
+远端提交 `2200fc6` 的提醒验收有两种结果。直接调用原生接收入口时，四种情形都符合预期。经模拟器系统发送时，系统接受了第一条安静时段消息，35 秒内未观察到 App 接收回调，后续三条尚未发送。真实 iPhone 的后台到达率及 APNs 仍待验证。[原生入口作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475054/job/140456448072) · [系统投递作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475054/job/140456448361)
+
 当前 Android 客户端为 `c0c6d0c`，服务端沿用迁移 104。本机调试版在登录和邀请家长时提示使用测试邮箱，并在发码后显示当前地址的电脑取码命令。已在 Android 16 模拟器从新安装的 App 完成一次实际登录，进入创建家庭页。练习卷删除回执丢失后也可以离开再回到生成历史，继续原清理任务。真实 PDF 服务 7 项集成检查通过，覆盖跨家长查询和批量清理归属。[本版试用与验证](../build/family-first-login-20261202/DELIVERY.md)
 
 本版 Flutter 1,135 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.539 秒。[测试结果](../build/family-first-login-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/family-first-login-20261202/performance/verified-results.json)

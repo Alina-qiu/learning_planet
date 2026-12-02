@@ -393,6 +393,28 @@ jobs:
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: python3 scripts/run_ios_simulator_flow.py --driver "test_driver/${FIXTURE}_driver.dart"
+      - name: Verify the worksheet share sheet and cancellation
+        if: matrix.flow != 'ocr_native' && (matrix.ios == '18.5' || matrix.family == 'iPad')
+        timeout-minutes: 15
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
+        run: |
+          set -euo pipefail
+          report=build/ios-simulator
+          bundle="$RUNNER_TEMP/worksheet-share.xcresult"
+          xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
+            -only-testing:RunnerTests/WorksheetShareTests/testSystemShareCancellationAndRequestIsolation \
+            -resultBundlePath "$bundle" FLUTTER_TARGET=scripts/fixtures/worksheet_share_host.dart \
+            2>&1 | tee "$report/worksheet-share.log"
+          xcrun xcresulttool get test-results summary --path "$bundle" > "$report/worksheet-share-summary.json"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path('build/ios-simulator/worksheet-share-summary.json').read_text())
+          if result.get('passedTests') != 1 or result.get('totalTestCount') != 1:
+              raise SystemExit('Expected exactly one passing worksheet share XCTest')
+          PY
       - name: Collect simulator launch diagnostics
         if: always() && steps.simulator.outputs.id != ''
         timeout-minutes: 2
