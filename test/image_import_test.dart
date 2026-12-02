@@ -200,6 +200,7 @@ void main() {
     late OfflineStore store;
     late OfflineQuestionMediaRepository repo;
     late FakeMedia remote;
+    Directory? databaseDirectory;
     String? owner, family;
     void connect() {
       repo = OfflineQuestionMediaRepository(
@@ -222,6 +223,8 @@ void main() {
     tearDown(() async {
       await repo.dispose();
       await store.close();
+      await databaseDirectory?.delete(recursive: true);
+      databaseDirectory = null;
     });
 
     group('Android interrupted native picker', () {
@@ -753,11 +756,26 @@ void main() {
     );
 
     testWidgets(
-      'child can correct two unconsented photos and submit just one for parent review',
+      'child submits two corrected photos for parent review across a database restart',
       (tester) async {
         await tester.runAsync(() async {
           family = null;
-          final images = BatchImages();
+          final directory = await Directory.systemTemp.createTemp(
+            'planet-photo-review-',
+          );
+          databaseDirectory = directory;
+          final file = File('${directory.path}/drafts.sqlite');
+          Future<void> openDatabase() async {
+            await repo.dispose();
+            await store.close();
+            store = OfflineStore(NativeDatabase(file));
+            connect();
+          }
+
+          await openDatabase();
+          const prompts = ['2 + 2 = ?', '7 - 4 = ?'];
+          final images = BatchImages()..files = prompts.map(fixture).toList();
+          expect(images.files.first, isNot(orderedEquals(images.files.last)));
           Future<void> waitFor(Finder target) async {
             for (var i = 0; i < 150 && target.evaluate().isEmpty; i++) {
               await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -804,6 +822,7 @@ void main() {
           );
           expect(rows, hasLength(2));
           final ids = [for (final row in rows) row['draft_id'] as String];
+          expect(ids.toSet(), hasLength(2));
           final field = find.widgetWithText(TextFormField, '题目');
           for (final index in [1, 2]) {
             await openImage(index);
@@ -812,7 +831,7 @@ void main() {
             await tap(find.text('校对本机草稿'));
             await waitFor(find.byType(ReviewQuestionEditor));
             await seeOcr(tester, field);
-            await tester.enterText(field, '第$index张校对后的题干');
+            await tester.enterText(field, prompts[index - 1]);
             tester.testTextInput.hide();
             await tester.pump();
             if (index == 1) await tap(find.text('已核对题干的文字与字段归属'));
@@ -836,7 +855,7 @@ void main() {
             expect(row['metadata']['config'], isNull);
             expect(
               row['metadata']['editor']['ocr_corrections']['prompt'],
-              '第$index张校对后的题干',
+              prompts[index - 1],
             );
             expect(
               row['metadata']['editor']['ocr_field_confirmations'],
@@ -846,50 +865,158 @@ void main() {
 
           await tester.pumpWidget(const SizedBox());
           await mount(tester, images);
-          await openImage(1);
-          await tap(find.textContaining('同意将原图、处理图'));
-          await tap(find.text('校对、配置答案并保存'));
-          await waitFor(find.byType(ReviewQuestionEditor));
-          await seeOcr(tester, field);
-          expect(
-            tester.widget<TextFormField>(field).controller!.text,
-            '第1张校对后的题干',
-          );
-          await tap(find.text('保存给家长确认'));
-          expect(find.byType(ReviewQuestionEditor), findsOneWidget);
-          expect(
-            (await repo.draft(ids.first, 'family', childInput: true))['stage'],
-            'editing',
-          );
-          final confirm = find.textContaining('我已核对原图和所有题目文字');
-          await seeOcr(tester, confirm, delta: -240);
-          await tester.tap(confirm);
-          await tester.pumpAndSettle();
-          await tap(find.text('保存给家长确认'));
-          await waitFor(find.byType(ImageDraftsScreen));
-          expect(
-            (await repo.draft(ids.first, 'family', childInput: true))['stage'],
-            'queued',
-          );
-          await repo.synchronize();
-          expect(remote.ids, [ids.first]);
-          expect(remote.config!['requires_parent_review'], isTrue);
-          expect(remote.config!['prompt'], '第1张校对后的题干');
-          final sibling = await repo.draft(
-            ids.last,
-            'family',
-            childInput: true,
-          );
-          expect(sibling['stage'], 'editing');
-          expect(sibling['metadata']['consent'], false);
-          expect(
-            sibling['metadata']['editor']['ocr_corrections']['prompt'],
-            '第2张校对后的题干',
-          );
+          for (final index in [1, 2]) {
+            final id = ids[index - 1];
+            await openImage(index);
+            await tap(find.textContaining('同意将原图、处理图'));
+            await tap(find.text('校对、配置答案并保存'));
+            await waitFor(find.byType(ReviewQuestionEditor));
+            await seeOcr(tester, field);
+            expect(
+              tester.widget<TextFormField>(field).controller!.text,
+              prompts[index - 1],
+            );
+            if (index == 2) await tap(find.text('已核对题干的文字与字段归属'));
+            await tap(find.text('保存给家长确认'));
+            expect(find.byType(ReviewQuestionEditor), findsOneWidget);
+            expect(
+              (await repo.draft(id, 'family', childInput: true))['stage'],
+              'editing',
+            );
+            final confirm = find.textContaining('我已核对原图和所有题目文字');
+            await seeOcr(tester, confirm, delta: -240);
+            await tester.tap(confirm);
+            await tester.pumpAndSettle();
+            await tap(find.text('保存给家长确认'));
+            await waitFor(find.byType(ImageDraftsScreen));
+            expect(
+              (await repo.draft(id, 'family', childInput: true))['stage'],
+              'queued',
+            );
+            await repo.synchronize();
+            expect(remote.ids, ids.take(index).toList());
+            expect(remote.config!['requires_parent_review'], isTrue);
+            expect(remote.config!['prompt'], prompts[index - 1]);
+            expect(remote.lastOriginal, images.files[index - 1]);
+            if (index == 1) {
+              await tester.pumpWidget(const SizedBox());
+              await openDatabase();
+              await repo.synchronize(retryBlocked: true);
+              expect(remote.ids, [ids.first]);
+              final sibling = await repo.draft(
+                ids.last,
+                'family',
+                childInput: true,
+              );
+              expect(sibling['stage'], 'editing');
+              expect(sibling['original'], images.files.last);
+              expect(sibling['metadata']['consent'], false);
+              expect(
+                sibling['metadata']['editor']['ocr_corrections']['prompt'],
+                prompts.last,
+              );
+              expect(
+                sibling['metadata']['editor']['ocr_field_confirmations'],
+                isEmpty,
+              );
+              await mount(tester, images);
+            }
+          }
+          await repo.synchronize(retryBlocked: true);
+          expect(remote.ids, ids);
           await tester.pumpWidget(const SizedBox());
         });
       },
     );
+
+    for (final fromDraftList in [false, true]) {
+      testWidgets(
+        'batch import retires the old photo editor (from draft list: $fromDraftList)',
+        (tester) async {
+          await tester.runAsync(() async {
+            Future<void> tap(Finder finder) async {
+              await seeOcr(tester, finder);
+              await tester.tap(finder);
+              await tester.pumpAndSettle();
+            }
+
+            final images = BatchImages();
+            if (fromDraftList) {
+              await repo.importImages(
+                'child',
+                'family',
+                () async => [fixture()],
+              );
+            }
+            await mount(tester, images);
+            final navigator = Navigator.of(
+              tester.element(find.byType(ImageDraftsScreen)),
+            );
+            var captureClosed = false;
+            if (!fromDraftList) {
+              unawaited(
+                navigator
+                    .push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) => const QuestionOcrScreen(
+                          childId: 'child',
+                          familyId: 'family',
+                        ),
+                      ),
+                    )
+                    .then<void>((_) {
+                      captureClosed = true;
+                    }),
+              );
+              await tester.pumpAndSettle();
+            }
+            await tap(find.text(fromDraftList ? '继续校对' : '相册'));
+            final id =
+                (await repo.drafts('child', 'family')).single['draft_id']
+                    as String;
+            await tap(find.text('多图导入（每次最多10张）'));
+            expect(await repo.drafts('child', 'family'), hasLength(3));
+            await tap(find.text('继续校对').first);
+            await tap(find.text('设备端识别 / 重试'));
+            await seeOcr(tester, find.textContaining('识别完成，以下'));
+            expect(
+              (await repo.draft(
+                id,
+                'family',
+              ))['metadata']['recognition']?['text'],
+              '2+2=?',
+            );
+            await tester.pageBack();
+            await tester.pumpAndSettle();
+            expect(find.byType(ImageDraftsScreen), findsOneWidget);
+            expect(
+              captureClosed,
+              false,
+              reason: 'The caller still awaits the photo workflow',
+            );
+            if (navigator.canPop()) {
+              await tester.pageBack();
+              await tester.pumpAndSettle();
+              // If the old editor is still reachable, its next autosave can
+              // silently replace the OCR result saved by the second editor.
+              if (find.byType(QuestionOcrScreen).evaluate().isNotEmpty) {
+                await tap(find.textContaining('同意将原图、处理图'));
+              }
+            }
+            final draft = await repo.draft(id, 'family');
+            expect(draft['metadata']['recognition']?['text'], '2+2=?');
+            if (!fromDraftList) expect(captureClosed, true);
+            expect(draft['metadata']['consent'], false);
+            expect(remote.saves, 0);
+            expect(
+              find.byType(QuestionOcrScreen, skipOffstage: false),
+              findsNothing,
+            );
+            await tester.pumpWidget(const SizedBox());
+          });
+        },
+      );
+    }
 
     testWidgets(
       'recovery imports every file and large text keeps batch controls usable',

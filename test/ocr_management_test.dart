@@ -14,8 +14,13 @@ import 'package:learning_planet/features/wrong_questions/domain/question_filter.
 import 'package:learning_planet/features/wrong_questions/presentation/question_ocr_screen.dart';
 import 'package:learning_planet/features/wrong_questions/presentation/review_question_editor.dart';
 
-Uint8List fixture() =>
-    Uint8List.fromList(image.encodeJpg(image.Image(width: 60, height: 40)));
+Uint8List fixture([String? text]) {
+  final page = image.Image(width: 60, height: 40);
+  if (text != null) {
+    image.drawString(page, text, font: image.arial14);
+  }
+  return image.encodeJpg(page);
+}
 
 class FakeImages implements QuestionImageService {
   @override
@@ -59,6 +64,7 @@ class FakeMedia implements QuestionMediaRepository {
   int saves = 0;
   bool fail = false;
   final ids = <String>[];
+  Uint8List? lastOriginal;
   Map<String, dynamic>? config, recognition;
   @override
   Future<void> save(
@@ -71,6 +77,7 @@ class FakeMedia implements QuestionMediaRepository {
   ) async {
     saves++;
     ids.add(draftId);
+    lastOriginal = original;
     this.config = config;
     this.recognition = recognition;
     if (fail) throw StateError('连接失败');

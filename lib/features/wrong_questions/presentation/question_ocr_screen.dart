@@ -41,6 +41,7 @@ class _QuestionOcrScreenState extends ConsumerState<QuestionOcrScreen> {
   bool _enhance = false;
   String? _error;
   bool _restoring = false;
+  bool _showDraftList = false;
   OfflineQuestionMediaRepository? _entryRepository;
   String? _entryOwner;
   int? _entryPrivacy;
@@ -266,10 +267,23 @@ class _QuestionOcrScreenState extends ConsumerState<QuestionOcrScreen> {
       return;
     }
     if (!mounted) return;
+    _checkParent();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('已导入${ids.length}张本机草稿，请逐张校对；尚未上传。')),
     );
-    await Navigator.of(context).push<void>(
+    final navigator = Navigator.of(context);
+    // This draft can now be reopened from the list. Retire its editor so a
+    // later back navigation cannot autosave stale text or upload consent.
+    if (widget.draftId != null) {
+      navigator.pop();
+      return;
+    }
+    if (_original != null) {
+      // Keep the caller waiting on this route until the user leaves the list.
+      setState(() => _showDraftList = true);
+      return;
+    }
+    await navigator.push<void>(
       MaterialPageRoute(
         builder: (_) => ImageDraftsScreen(
           childId: widget.childId,
@@ -478,6 +492,12 @@ class _QuestionOcrScreenState extends ConsumerState<QuestionOcrScreen> {
   });
   @override
   Widget build(BuildContext context) {
+    if (_showDraftList) {
+      return ImageDraftsScreen(
+        childId: widget.childId,
+        familyId: widget.familyId,
+      );
+    }
     final repository = ref.watch(questionMediaRepositoryProvider);
     final parentFamily = ref.watch(activeParentFamilyProvider);
     final current = _currentEntry(repository);
