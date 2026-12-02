@@ -282,6 +282,24 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020096_report_knowledge_mastery.sql', ['096: untimed task still requires a start before check-off upgrade', async () => {
+    const user = randomUUID();
+    await clearIdentity();
+    await client.query('insert into auth.users values($1,$2)', [user,'untimed@example.test']);
+    await login(user);
+    const family = await scalar("select public.onboard_family('Check-off trial','UTC','Child',2::smallint)");
+    const child = await scalar('select id from public.children where family_id=$1', [family]);
+    await scalar("select public.set_parent_pin($1,'2468')", [family]);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    const id = await task(child, 'Historical untimed task');
+    const snapshot = await scalar('select public.task_sync_snapshot($1)', [child]);
+    const command = {task_id:id, command_id:randomUUID(), kind:'complete', lease_id:snapshot.lease_id,
+      occurred_at:snapshot.server_at, expected_version:snapshot.tasks.find(t=>t.id===id).sync_version};
+    await assert.rejects(client.query('select public.complete_task($1,$2)', [id, randomUUID()]));
+    assert.equal((await scalar('select public.apply_task_command($1)', [command])).outcome, 'conflict');
+    assert.deepEqual(await wallet(child), {coins:0, frozen:0, xp:0});
+    data.untimed = {user,child,id,command};
+  }]],
   ['202609160008_task_maintenance.sql', ['008: old family, children, completed/pending tasks and ledger', seedCore]],
   ['202609160011_wrong_question_pinyin_review.sql', ['011: partially answered frozen review with private answer keys', seedReview]],
   ['202609170013_wallet_redemptions.sql', ['013: approved redemption, frozen balance and adjustment audit', seedEconomy]],
@@ -504,6 +522,17 @@ try {
     for (const command of [data.start, data.finish]) await scalar('select public.apply_task_command($1)', [command]);
     assert.deepEqual(await wallet(data.child), confirmed);
     assert.equal(await scalar('select count(*)::int from public.ledger_entries where source_id=$1', [data.pending]), 2);
+  });
+  await check('a previously unstarted zero-minimum task accepts its original check-off after upgrade', async () => {
+    const {user,child,id,command} = data.untimed;
+    await login(user,'checkoff-child-mode');
+    const result = await scalar('select public.apply_task_command($1)', [command]);
+    assert.equal(result.outcome,'applied'); assert.equal(result.task.started_at,null);
+    assert.equal(result.task.accumulated_seconds,0); assert.equal(result.task.start_origin,'unknown');
+    await scalar('select public.complete_task($1,$2)', [id,randomUUID()]);
+    await scalar('select public.apply_task_command($1)', [command]);
+    assert.deepEqual(await wallet(child), {coins:25,frozen:0,xp:20});
+    await authorize();
   });
   await check('legacy review preserves answers, receipts and its original reward/completion rules', async () => {
     const task = await scalar('select to_jsonb(t) from public.task_instances t where id=$1', [data.review]);
