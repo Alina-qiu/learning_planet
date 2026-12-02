@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth_family/application/family_providers.dart';
+import '../../auth_family/application/parent_child_access.dart';
 import '../data/report_repository.dart';
 import '../domain/learning_report.dart';
 import 'monthly_report_details.dart';
@@ -36,12 +38,70 @@ class _LearningReportScreenState extends ConsumerState<LearningReportScreen> {
     endDate: _endDate,
   );
 
+  @override
+  void didUpdateWidget(LearningReportScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.childId != oldWidget.childId ||
+        widget.familyId != oldWidget.familyId ||
+        widget.initialPeriod != oldWidget.initialPeriod ||
+        widget.initialEndDate != oldWidget.initialEndDate) {
+      _period = widget.initialPeriod;
+      _endDate = widget.initialEndDate;
+    }
+  }
+
   void _move(LearningReport report, int direction) {
     final day = adjacentReportAnchor(report, _period, direction);
     final current = _period == 'month'
         ? day.substring(0, 7) == report.today.substring(0, 7)
         : day.compareTo(report.today) >= 0;
     setState(() => _endDate = current ? null : day);
+  }
+
+  Future<void> _pickWeekEnd(LearningReport report) async {
+    final scope = _scope;
+    final target = (family: scope.familyId, child: scope.childId);
+    final access = ref.read(parentChildAccessProvider(target));
+    if (!hasParentChildAccess(ref, target, access)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请重新打开孩子的周报并核对家长授权。')));
+      return;
+    }
+    final today = DateTime.parse(report.today);
+    final picked = await showDatePicker(
+      context: context,
+      helpText: '选择周报截止日',
+      confirmText: '查看周报',
+      cancelText: '取消',
+      barrierLabel: '关闭日期选择',
+      currentDate: today,
+      initialDate: DateTime.parse(report.endDate),
+      firstDate: DateTime(2000),
+      lastDate: today,
+      builder: (dialogContext, child) => Localizations.override(
+        context: dialogContext,
+        locale: const Locale.fromSubtags(
+          languageCode: 'zh',
+          scriptCode: 'Hans',
+          countryCode: 'CN',
+        ),
+        delegates: GlobalMaterialLocalizations.delegates,
+        child: child!,
+      ),
+    );
+    if (picked == null ||
+        !mounted ||
+        _scope != scope ||
+        !hasParentChildAccess(ref, target, access)) {
+      return;
+    }
+    final latest = ref.read(learningReportProvider(scope)).asData?.value;
+    if (latest?.today != report.today || latest?.timezone != report.timezone) {
+      return;
+    }
+    // An explicitly selected day stays fixed, even if the next request crosses midnight.
+    setState(() => _endDate = picked.toIso8601String().substring(0, 10));
   }
 
   @override
@@ -140,6 +200,12 @@ class _LearningReportScreenState extends ConsumerState<LearningReportScreen> {
           Wrap(
             alignment: WrapAlignment.center,
             children: [
+              if (_period == 'week')
+                TextButton.icon(
+                  onPressed: () => _pickWeekEnd(report),
+                  icon: const Icon(Icons.calendar_today_outlined),
+                  label: const Text('选择周报截止日'),
+                ),
               TextButton(
                 onPressed:
                     adjacentReportAnchor(

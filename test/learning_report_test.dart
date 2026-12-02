@@ -2,7 +2,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/domain/family.dart'
+    as domain;
 import 'package:learning_planet/features/reports/data/report_repository.dart';
 import 'package:learning_planet/features/reports/domain/learning_report.dart';
 import 'package:learning_planet/features/reports/presentation/learning_report_screen.dart';
@@ -30,6 +33,8 @@ LearningReport sample({String end = '2026-11-04', bool empty = false}) =>
     });
 
 class FakeReports implements ReportRepository {
+  FakeReports({this.familyToday = '2026-11-04'});
+  final String familyToday;
   final calls = <ReportScope>[];
   bool fail = false;
   Completer<LearningReport>? pending;
@@ -39,15 +44,23 @@ class FakeReports implements ReportRepository {
     calls.add(scope);
     if (fail) throw StateError('network');
     if (pending != null) return pending!.future;
-    final report = sample(end: scope.endDate ?? '2026-11-04');
+    final end = scope.endDate ?? familyToday;
+    final report = sample(end: end);
     return LearningReport({
       ...report.data,
+      'today': familyToday,
+      'period': scope.period,
+      if (scope.period == 'week')
+        'start_date': DateTime.parse(
+          '${end}T00:00:00Z',
+        ).subtract(const Duration(days: 6)).toIso8601String().substring(0, 10),
       if (mastery != null) 'mastery': mastery,
     });
   }
 }
 
 void main() {
+  final owner = StateProvider((ref) => 'parent');
   test(
     'legacy reports remain readable and invalid mastery counts are rejected',
     () {
@@ -105,11 +118,40 @@ void main() {
     FakeReports repository, {
     bool parent = true,
     double scale = 1,
+    Widget home = const LearningReportScreen(
+      childId: 'child',
+      familyId: 'family',
+      childNickname: '小星',
+    ),
   }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           reportRepositoryProvider.overrideWithValue(repository),
+          authAccountIdProvider.overrideWith((ref) => ref.watch(owner)),
+          familiesProvider.overrideWith(
+            (ref) => const [
+              domain.Family(
+                id: 'family',
+                name: '家庭',
+                timezone: 'Asia/Shanghai',
+                children: [
+                  domain.ChildProfile(
+                    id: 'child',
+                    familyId: 'family',
+                    nickname: '小星',
+                    grade: 2,
+                  ),
+                  domain.ChildProfile(
+                    id: 'sibling',
+                    familyId: 'family',
+                    nickname: '小月',
+                    grade: 2,
+                  ),
+                ],
+              ),
+            ],
+          ),
           parentModeProvider.overrideWith((ref) => parent),
           parentFamilyIdProvider.overrideWith((ref) => 'family'),
           parentAuthorizedUntilProvider.overrideWith(
@@ -124,11 +166,7 @@ void main() {
             ).copyWith(textScaler: TextScaler.linear(scale)),
             child: child!,
           ),
-          home: const LearningReportScreen(
-            childId: 'child',
-            familyId: 'family',
-            childNickname: '小星',
-          ),
+          home: home,
         ),
       ),
     );
@@ -239,6 +277,105 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets(
+    'late weekly check-in uses the chosen family date and keeps history navigation',
+    (tester) async {
+      final repo = FakeReports(familyToday: '2026-12-09');
+      await mount(tester, repo);
+      expect(find.text('选择周报截止日'), findsNothing);
+      await tester.tap(find.text('周报 · 近7天'));
+      await tester.pumpAndSettle();
+      Future<DatePickerDialog> open() async {
+        await tester.tap(find.text('选择周报截止日'));
+        await tester.pumpAndSettle();
+        return tester.widget<DatePickerDialog>(find.byType(DatePickerDialog));
+      }
+
+      final picker = await open();
+      final dialog = tester.element(find.byType(DatePickerDialog));
+      final localizations = MaterialLocalizations.of(dialog);
+      expect(Localizations.localeOf(dialog).languageCode, 'zh');
+      expect(Localizations.localeOf(dialog).scriptCode, 'Hans');
+      expect(
+        localizations.formatMonthYear(DateTime(2026, 12)),
+        contains('12月'),
+      );
+      expect(localizations.narrowWeekdays, contains('一'));
+      expect(
+        localizations.parseCompactDate('2026/12/8'),
+        DateTime(2026, 12, 8),
+      );
+      expect(picker.currentDate, DateTime(2026, 12, 9));
+      expect(picker.initialDate, picker.currentDate);
+      expect(picker.lastDate, picker.currentDate);
+      expect(picker.firstDate, DateTime(2000));
+      await tester.tap(find.text('8'));
+      await tester.tap(find.text('查看周报'));
+      await tester.pumpAndSettle();
+      expect(repo.calls.last.endDate, '2026-12-08');
+      expect(find.text('2026-12-02 至 2026-12-08'), findsOneWidget);
+      final calls = repo.calls.length;
+      expect((await open()).initialDate, DateTime(2026, 12, 8));
+      await tester.tap(find.text('7'));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(repo.calls.length, calls);
+      expect(find.text('2026-12-02 至 2026-12-08'), findsOneWidget);
+      await tester.tap(find.text('前7天'));
+      await tester.pumpAndSettle();
+      expect(repo.calls.last.endDate, '2026-12-01');
+      await tester.tap(find.text('回到今天'));
+      await tester.pumpAndSettle();
+      expect(repo.calls.last.endDate, isNull);
+      expect(find.text('2026-12-03 至 2026-12-09'), findsOneWidget);
+      await tester.tap(find.text('月报'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择周报截止日'), findsNothing);
+    },
+  );
+
+  for (final change in ['PIN', 'owner', 'child', 'scope']) {
+    testWidgets('weekly calendar discards selection after $change changes', (
+      tester,
+    ) async {
+      final repo = FakeReports(familyToday: '2026-12-09');
+      final period = ValueNotifier('week');
+      addTearDown(period.dispose);
+      final container = await mount(
+        tester,
+        repo,
+        home: ValueListenableBuilder<String>(
+          valueListenable: period,
+          builder: (_, p, _) => LearningReportScreen(
+            childId: 'child',
+            familyId: 'family',
+            childNickname: '小星',
+            initialPeriod: p,
+          ),
+        ),
+      );
+      await tester.tap(find.text('选择周报截止日'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('8'));
+      switch (change) {
+        case 'PIN':
+          container.read(parentAuthorizedUntilProvider.notifier).state =
+              DateTime(2000);
+        case 'owner':
+          container.read(owner.notifier).state = 'other';
+        case 'child':
+          container.read(selectedChildIdProvider.notifier).state = 'sibling';
+        case 'scope':
+          period.value = 'day';
+      }
+      await tester.pump();
+      await tester.tap(find.text('查看周报'));
+      await tester.pumpAndSettle();
+      expect(repo.calls.where((s) => s.endDate == '2026-12-08'), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('network error can retry without showing fabricated totals', (
     tester,
