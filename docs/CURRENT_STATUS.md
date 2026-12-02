@@ -4,9 +4,11 @@
 
 **Android 本地联调版已可试用。** iOS 较早版本已完成未签名编译及指定模拟器测试。当前版的 iPhone 系统分享、APNs 推送、两端真机性能，以及跨家庭部署和连续家庭试用仍待验收。
 
-当前客户端为 `6404679`，配套清理迁移为 `309139b`。家长核对删除范围后，如果另一人用所选题目生成了新卷，App 会要求重新预览。同一份确认重复提交仍然只有一个任务。本机数据库 482 项检查通过，22 个带历史数据的升级节点通过 46 项检查，私有 PDF 服务 6 项验证通过。[本版试用包与验证](../build/cleanup-confirmation-20261202/DELIVERY.md)
+当前 Android 客户端为 `c0c6d0c`，服务端沿用迁移 104。本机调试版在登录和邀请家长时提示使用测试邮箱，并在发码后显示当前地址的电脑取码命令。已在 Android 16 模拟器从新安装的 App 完成一次实际登录，进入创建家庭页。练习卷删除回执丢失后也可以离开再回到生成历史，继续原清理任务。真实 PDF 服务 7 项集成检查通过，覆盖跨家长查询和批量清理归属。[本版试用与验证](../build/family-first-login-20261202/DELIVERY.md)
 
-本版 Flutter 1,129 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.458 秒。[测试结果](../build/cleanup-confirmation-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/cleanup-confirmation-20261202/performance/verified-results.json)
+本版 Flutter 1,135 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.539 秒。[测试结果](../build/family-first-login-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/family-first-login-20261202/performance/verified-results.json)
+
+迁移 104 的错题删除会校验家长预览的范围。如果另一人用所选题目生成了新卷，App 会要求重新预览。该服务端版本的本机数据库 482 项检查通过，22 个带历史数据的升级节点通过 46 项检查。[错题清理与数据库验证](../build/cleanup-confirmation-20261202/DELIVERY.md)
 
 DeepSeek 的错题分类、相似题和学习周报均由服务端调用，家庭默认关闭 AI。两个虚构家庭验证了三项成功、一次输入被拒后的脱敏处理、额度及重复提交。外部模型调用 0 次，模型费用 0 元。[本机验证日志](../build/cleanup-confirmation-20261202/model-local.log) · [个人与家庭使用](AI_ANALYSIS.md#本机使用-deepseek)
 

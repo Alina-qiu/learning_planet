@@ -6,7 +6,7 @@
 
 ## 1. 启动电脑上的服务
 
-已有试用家庭可用 `-KeepData` 启动当前工作区的电脑服务，再安装本版联调包。客户端 `6404679` 需要迁移 104 才能确认新的永久清理请求。首次试用可以先录入“银行”，由家长确认读音，再让孩子复习并查看钱包中的逐题奖励。整个流程可以保持 AI 关闭。[本版验证记录](../build/cleanup-confirmation-20261202/DELIVERY.md)
+已有试用家庭可用 `-KeepData` 启动当前工作区的电脑服务，再安装本版联调包。客户端 `c0c6d0c` 使用迁移 104 的服务。首次试用可以先录入“银行”，由家长确认读音，再让孩子复习并查看钱包中的逐题奖励。整个流程可以保持 AI 关闭。[本版验证记录](../build/family-first-login-20261202/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
@@ -44,7 +44,7 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 
 ## 3. 登录并创建测试家庭
 
-在 App 输入 `parent@example.test`，点“发送验证码”。在项目目录的 PowerShell 中读取测试邮件。
+在「学习星球·本机」输入 `parent@example.test`，点「发送验证码」。App 会显示含有当前测试地址的取码命令。在电脑打开第二个 PowerShell 窗口，进入本项目目录后运行它。使用其他地址时，命令中的邮箱也会随之改变。
 
 ```powershell
 & ./scripts/local_backend.ps1 -Command mail -Email parent@example.test
