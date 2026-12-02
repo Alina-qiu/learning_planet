@@ -12,7 +12,7 @@
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 113。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。首次试用可以录入一张试卷照片，由家长确认答案，再切回孩子生成无答案卷。家长查看学习报告时，首次订正和后续复测分别统计。整个流程可以保持 AI 关闭。[本版安装包与家庭试用](../build/family-retest-report-20261203/DELIVERY.md) · [照片样题](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请](../build/family-invitations-20261203/DELIVERY.md)
+当前电脑服务使用迁移 115。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。升级后打开「金币与 XP 账本」，原有任务的待确认金币也会显示任务名称和日期。首次试用可以录入一张试卷照片，由家长确认标准答案，再切回孩子生成无答案卷。整个流程可以保持 AI 关闭。[本版安装包与家庭试用](../build/family-task-rewards-20261203/DELIVERY.md) · [照片样题](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请](../build/family-invitations-20261203/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 

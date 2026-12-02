@@ -8,7 +8,7 @@
 
 ## 从错题本或拼音词库按筛选组卷
 
-在服务端迁移 112 的本机环境中，用同一验证码会话复核了家长确认前后的权限。孩子直接导出的一页卷只包含题面和拼音语境；请求附答案的卷时，服务器返回 403，生成记录为零。验证家长 PIN 后可以导出带独立答案页的两页卷。结束授权后，该会话无法从家长历史或孩子下载入口取回家长卷。[孩子无答案卷](../build/family-invitations-20261203/worksheet-policy/child-answerless.pdf) · [家长含答案卷](../build/family-invitations-20261203/worksheet-policy/parent-confirmed-answers.pdf) · [权限和文件核验](../build/family-invitations-20261203/worksheet-policy-results.json)
+在迁移 115 的本机环境中，同一个家庭选了两道题，先给“银行”写拼音，再做 12 + 8。孩子自行下载的一页练习卷只包含题面、语境和作答空间。申请带答案的卷时，服务端要求家长 PIN，未验证前生成记录为零。家长验证后下载的 PDF 保留了相同题序，第二页列出拼音、数学答案和解析。结束授权后，孩子下载入口也无法取回家长卷。[孩子无答案卷](../build/family-task-rewards-20261203/worksheets/孩子练习卷.pdf) · [同题家长答案卷](../build/family-task-rewards-20261203/worksheets/家长答案卷.pdf) · [权限和逐页核验](../build/family-task-rewards-20261203/worksheets/pair-verified.json)
 
 试卷按勾选内容生成。一道含 3,596 字解析的错题，单选题目可得到一页作答卷，单选解析会另排三页。两种文本提取工具均从成品中逐字还原了 80 段解析。生成器受每份 1,000 页和 20 MiB 的发布上限约束。[题目样张](../build/classroom-review-20261202/pdf/local-service-short-question.pdf) · [解析样张](../build/classroom-review-20261202/pdf/local-service-long-explanation.pdf) · [验证记录](../build/classroom-review-20261202/pdf/verified.json)
 

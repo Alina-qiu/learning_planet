@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-本机联调包 `65cb891` 在离线打卡后切换账号时会核对请求身份。已有家庭使用原数据目录升级到服务端迁移 113 后，可查看按复测阶段计算的报告。相册支持逐字段校对，孩子可自行生成无答案 PDF，附答案或解析需验证家长 PIN。[本版安装包与家庭试用](../build/family-retest-report-20261203/DELIVERY.md) · [录题与无答案卷](../build/ocr-worksheet-fields-20261203/DELIVERY.md)
+本机联调包 `97f3f95` 将今天待办排在往日未完成任务之前，标明任务日期。配合服务端迁移 115，长期计划到期后仍可暂停进行中的计时，家长能逐项核对超额金币。已有家庭可沿用原试用目录升级。[本版安装包与家庭试用](../build/family-task-rewards-20261203/DELIVERY.md) · [录题与无答案卷](../build/ocr-worksheet-fields-20261203/DELIVERY.md)
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 
