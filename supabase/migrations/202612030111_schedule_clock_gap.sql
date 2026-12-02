@@ -94,19 +94,24 @@ end $$;
 -- Preserve history if its original configuration or time zone cannot be
 -- established. The instance stores two absolute instants, not the original
 -- template clocks. Repair only live, untouched rows that reproduce both.
-update public.task_instances i
-set due_at=w.due_at
-from public.task_templates t
-join public.children c on c.id=t.child_id
-join public.families f on f.id=c.family_id
-left join public.long_plans p on p.template_id=t.id
-join public.task_instances original on original.template_id=t.id and original.child_id=t.child_id
-cross join lateral public.schedule_task_window(original.due_date,t.start_time,t.due_time,f.timezone) w
-where original.id=i.id
-  and i.source_type in ('parent_template','long_plan') and i.status in ('ready','scheduled')
+-- FOR SHARE conflicts with ordinary UPDATE (including non-key edits). Skip
+-- busy sources/instances so an old snapshot cannot be repaired after a
+-- concurrent edit, start or settlement has already committed.
+with repairable as materialized (
+  select i.id,w.due_at
+  from public.task_instances i
+  join public.task_templates t on t.id=i.template_id and t.child_id=i.child_id
+  join public.children c on c.id=t.child_id
+  join public.families f on f.id=c.family_id
+  cross join lateral public.schedule_task_window(i.due_date,t.start_time,t.due_time,f.timezone) w
+  where i.status in ('ready','scheduled')
   and i.idempotency_key='template:'||t.id::text||':'||i.due_date::text
-  and (i.source_type='long_plan')=(p.id is not null)
-  and t.updated_at<=i.created_at and p.settled_at is null
+  and t.updated_at<=i.created_at
+  and ((i.source_type='parent_template' and not exists (
+          select 1 from public.long_plans p where p.template_id=t.id))
+    or (i.source_type='long_plan' and exists (
+          select 1 from public.long_plans p where p.template_id=t.id and p.settled_at is null
+          for share of p skip locked)))
   and (f.timezone_version=0 or exists (
     select 1 from public.audit_logs a
     where a.family_id=f.id and a.action='family.timezone_changed' and a.target_type='family'
@@ -120,4 +125,9 @@ where original.id=i.id
   and i.started_at is null and i.active_started_at is null and i.start_observed_at is null
   and i.accumulated_seconds=0 and i.completed_at is null and i.abandoned_at is null
   and not exists(select 1 from public.task_command_receipts r where r.task_id=i.id)
-  and not exists(select 1 from public.ledger_entries l where l.child_id=i.child_id and l.source_id=i.id);
+  and not exists(select 1 from public.ledger_entries l where l.child_id=i.child_id and l.source_id=i.id)
+  for update of i skip locked
+  for share of t,f skip locked
+)
+update public.task_instances i set due_at=r.due_at
+from repairable r where i.id=r.id;
