@@ -16,6 +16,7 @@ import 'child_profile_fields.dart';
 import '../../data_management/presentation/child_export_screen.dart';
 import '../../data_management/presentation/child_deletion_screen.dart';
 import '../../data_management/presentation/account_deletion_screen.dart';
+import '../../data_management/presentation/original_image_retention_screen.dart';
 
 final _canExportProvider = FutureProvider.autoDispose.family<bool, String>((
   ref,
@@ -330,6 +331,18 @@ class _FamilyManagementScreenState
                             MaterialPageRoute<void>(
                               builder: (_) =>
                                   AiSettingsScreen(familyId: family.id),
+                            ),
+                          ),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.photo_outlined),
+                          title: const Text('错题原图保留期限'),
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => OriginalImageRetentionScreen(
+                                familyId: family.id,
+                                key: ValueKey(family.id),
+                              ),
                             ),
                           ),
                         ),
