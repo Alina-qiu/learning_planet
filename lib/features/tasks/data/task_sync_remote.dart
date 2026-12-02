@@ -33,13 +33,31 @@ class SupabaseTaskSyncRemote implements TaskSyncRemote, ReviewTaskSyncRemote {
       );
 
   @override
-  Future<Map<String, dynamic>> apply(Map<String, dynamic> command) async =>
-      Map<String, dynamic>.from(
-        await client
-            .rpc<Map<String, dynamic>>(
-              'apply_task_command',
-              params: {'command': command},
-            )
-            .timeout(const Duration(seconds: 10)),
+  Future<Map<String, dynamic>> apply(Map<String, dynamic> command) async {
+    var request = client.rpc<Map<String, dynamic>>(
+      'apply_task_command',
+      params: {'command': command},
+    );
+    final original = client.accessToken == null
+        ? client.auth.currentSession
+        : null;
+    if (original != null) {
+      // GoTrue may return the next login's token when a refresh overlaps logout.
+      final session = original.isExpired
+          ? await client.auth.getSession().timeout(const Duration(seconds: 10))
+          : original;
+      if (session == null ||
+          session.user.id != original.user.id ||
+          client.auth.currentUser?.id != original.user.id) {
+        throw StateError('登录账号已变化，请重新打开任务');
+      }
+      request = request.setHeader(
+        'Authorization',
+        'Bearer ${session.accessToken}',
       );
+    }
+    return Map<String, dynamic>.from(
+      await request.timeout(const Duration(seconds: 10)),
+    );
+  }
 }

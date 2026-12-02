@@ -7,6 +7,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:learning_planet/core/offline/offline_store.dart';
+import 'package:learning_planet/core/security/encrypted_database.dart';
 import 'package:learning_planet/features/auth_family/data/auth_repository.dart';
 import 'package:learning_planet/features/auth_family/data/email_otp.dart';
 import 'package:learning_planet/features/auth_family/data/family_repository.dart';
@@ -14,8 +15,40 @@ import 'package:learning_planet/features/tasks/data/offline_task_repository.dart
 import 'package:learning_planet/features/tasks/data/task_repository.dart';
 import 'package:learning_planet/features/tasks/data/task_sync_remote.dart';
 import 'package:learning_planet/features/tasks/domain/task.dart';
+import 'package:learning_planet/features/tasks/domain/task_sync_state.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+
+import '../../test/support/task_push.dart' show Secrets;
+
+class _DeviceNetwork extends http.BaseClient {
+  final _http = http.Client();
+  bool online = true;
+  int denied = 0;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (!online) {
+      denied++;
+      throw const SocketException('Fixture device offline');
+    }
+    return _http.send(request);
+  }
+
+  @override
+  void close() => _http.close();
+}
+
+typedef _Household = ({
+  String email,
+  String owner,
+  String family,
+  String child,
+  String task,
+  String session,
+  List<String> commandIds,
+  int reward,
+});
 
 class _HeldWalletRead extends OfflineStore {
   _HeldWalletRead() : super(NativeDatabase.memory());
@@ -89,11 +122,13 @@ void main() {
   );
   ({SupabaseClient client, SupabaseAuthRepository repository}) account({
     http.Client? network,
+    http.Client? sdkNetwork,
     Duration wait = const Duration(seconds: 20),
   }) {
     final client = SupabaseClient(
       url,
       key,
+      httpClient: sdkNetwork,
       authOptions: const AuthClientOptions(autoRefreshToken: false),
     );
     final repository = SupabaseAuthRepository(
@@ -452,6 +487,182 @@ void main() {
         await store.close();
       }
     },
+  );
+
+  test(
+    'offline logout keeps each family’s encrypted outbox until its own fresh OTP login automatically settles it once',
+    () async {
+      final network = _DeviceNetwork();
+      final device = account(sdkNetwork: network, network: network);
+      final client = device.client;
+      final live = SupabaseTaskRepository(client);
+      final directory = await Directory.systemTemp.createTemp('lp-auth-queue-');
+      final keys = Secrets();
+      Future<OfflineStore> open() async =>
+          OfflineStore(await EncryptedDatabase.open(directory, keys));
+      var store = await open();
+      OfflineTaskRepository repository() => OfflineTaskRepository(
+        store: store,
+        remote: SupabaseTaskSyncRemote(client),
+        live: live,
+        accountId: () => client.auth.currentUser?.id,
+      );
+      var tasks = repository();
+      final changes = device.repository.watchSession().listen(
+        (_) => tasks.scopeChanged(),
+      );
+
+      Future<List<String>> queued(String owner) async => [
+        for (final row in await store.commands(owner))
+          row['command_id'] as String,
+      ];
+      Future<_Household> queueAndLeave(String title, int reward) async {
+        final address = email();
+        await login(device.repository, address);
+        final owner = client.auth.currentUser!.id;
+        final session =
+            claims(client.auth.currentSession!)['session_id'] as String;
+        final familyId = await family(client);
+        final families = SupabaseFamilyRepository(client);
+        final child = (await families.loadFamilies()).single.children.single.id;
+        await families.setParentPin(familyId: familyId, pin: '2468');
+        expect(
+          (await families.verifyParentPin(
+            familyId: familyId,
+            pin: '2468',
+          )).verified,
+          isTrue,
+        );
+        final today = await client.rpc<String>(
+          'family_today',
+          params: {'target_child_id': child},
+        );
+        await live.createOneTimeTask(
+          childId: child,
+          title: title,
+          dueDate: DateTime.parse(today),
+          coinReward: reward,
+          xpReward: reward + 1,
+        );
+        final item = (await tasks.loadTasks(child)).single;
+        final before = network.denied;
+        network.online = false;
+        await tasks.start(item.id);
+        await tasks.complete(item.id);
+        expect(
+          (await tasks.loadTasks(child)).single.status,
+          TaskStatus.completed,
+        );
+        final wallet = await tasks.loadWallet(child);
+        expect([wallet.coins, wallet.xp], [0, 0]);
+        final commands = await queued(owner);
+        expect(commands.toSet(), hasLength(2));
+        await device.repository.signOut();
+        expect(device.repository.currentSession, isNull);
+        expect(network.denied, greaterThan(before));
+        expect(await queued(owner), commands);
+        network.online = true;
+        return (
+          email: address,
+          owner: owner,
+          family: familyId,
+          child: child,
+          task: item.id,
+          session: session,
+          commandIds: commands,
+          reward: reward,
+        );
+      }
+
+      Future<void> resumeAndVerify(_Household own, _Household other) async {
+        await login(device.repository, own.email);
+        expect(client.auth.currentUser!.id, own.owner);
+        expect(
+          claims(client.auth.currentSession!)['session_id'],
+          isNot(own.session),
+        );
+        final directory = await SupabaseFamilyRepository(client).loadFamilies();
+        expect(directory.single.id, own.family);
+        expect(directory.single.children.single.id, own.child);
+        expect(
+          await client.from('task_instances').select('id').eq('id', other.task),
+          isEmpty,
+        );
+        final otherCommands = await queued(other.owner);
+        expect(await queued(own.owner), own.commandIds);
+        expect(
+          (await live.loadTasks(own.child)).single.status,
+          TaskStatus.ready,
+        );
+        Future<List<Map<String, dynamic>>> ledger() => client
+            .from('ledger_entries')
+            .select('id,asset_type,amount')
+            .eq('source_id', own.task);
+        expect(await ledger(), isEmpty);
+        // Opening the cached task list triggers the same foreground refresh as the home screen.
+        await tasks.loadTasks(own.child);
+        Future<void> drained() async {
+          while ((await queued(own.owner)).isNotEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        }
+
+        await drained().timeout(const Duration(seconds: 25));
+        expect(
+          (await live.loadTasks(own.child)).single.status,
+          TaskStatus.completed,
+        );
+        final entries = await ledger();
+        expect(
+          entries.map((r) => (r['asset_type'], r['amount'])),
+          unorderedEquals([('coin', own.reward), ('xp', own.reward + 1)]),
+        );
+        final wallet = await live.loadWallet(own.child);
+        expect([wallet.coins, wallet.xp], [own.reward, own.reward + 1]);
+        // Observe a second automatic refresh before checking ledger identity again.
+        final refreshed = tasks.changes.firstWhere(
+          (s) => s.phase == TaskSyncPhase.synced,
+        );
+        tasks.setForeground(false);
+        tasks.setForeground(true);
+        await refreshed.timeout(const Duration(seconds: 15));
+        expect(
+          (await ledger()).map((r) => r['id']),
+          unorderedEquals(entries.map((r) => r['id'])),
+        );
+        expect(await queued(other.owner), otherCommands);
+        await device.repository.signOut();
+      }
+
+      try {
+        final a = await queueAndLeave('auth-relogin-scope-A', 11);
+        await tasks.dispose();
+        await store.close();
+        final disk = File('${directory.path}/${EncryptedDatabase.fileName}');
+        final content = latin1.decode(await disk.readAsBytes());
+        expect(content.startsWith('SQLite format 3'), isFalse);
+        expect(content, isNot(contains(a.commandIds.first)));
+        store = await open();
+        tasks = repository();
+        expect(await queued(a.owner), a.commandIds);
+        final b = await queueAndLeave('auth-relogin-scope-B', 17);
+        expect(b.family, isNot(a.family));
+        expect(b.owner, isNot(a.owner));
+        expect(await queued(a.owner), a.commandIds);
+        await resumeAndVerify(a, b);
+        expect(await queued(b.owner), b.commandIds);
+        await resumeAndVerify(b, a);
+        expect(await queued(a.owner), isEmpty);
+        expect(await queued(b.owner), isEmpty);
+      } finally {
+        await changes.cancel();
+        await tasks.dispose();
+        await store.close();
+        await directory.delete(recursive: true);
+        network.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   test(

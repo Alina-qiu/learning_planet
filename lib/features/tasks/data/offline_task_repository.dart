@@ -1139,6 +1139,8 @@ class OfflineTaskRepository implements TaskRepository, AttributedTaskStarter {
         )).any((current) => current['command_id'] == row['command_id'])) {
           continue;
         }
+        // The network client uses the current login when the RPC is sent.
+        check();
         Map<String, dynamic> result;
         final reviewWatch = Stopwatch()..start();
         try {

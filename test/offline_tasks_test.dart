@@ -178,6 +178,7 @@ class _MeasuredTaskStore extends OfflineStore {
   final queues = <String?>[];
   Future<void> Function()? afterSummary;
   Future<void> Function()? afterEnqueue;
+  Future<void> Function(String child)? afterDeletionRead;
   void Function()? afterTasks;
 
   void resetCounts() {
@@ -210,6 +211,13 @@ class _MeasuredTaskStore extends OfflineStore {
   Future<List<Map<String, dynamic>>> commands(String owner, {String? childId}) {
     queues.add(childId);
     return super.commands(owner, childId: childId);
+  }
+
+  @override
+  Future<bool> isChildDeleted(String childId) async {
+    final deleted = await super.isChildDeleted(childId);
+    await afterDeletionRead?.call(childId);
+    return deleted;
   }
 
   @override
@@ -748,6 +756,123 @@ void main() {
       expect(await store.commands('user-a'), isEmpty);
     },
   );
+
+  test(
+    'switching accounts while the queued child is checked prevents sending the old command',
+    () async {
+      await offline();
+      await repository.start('task-child');
+      remote.seed('sibling');
+      remote.online = true;
+      final checked = Completer<void>(), release = Completer<void>();
+      measured.afterDeletionRead = (child) async {
+        if (child == 'child' && !checked.isCompleted) {
+          checked.complete();
+          await release.future;
+        }
+      };
+      final interrupted = expectLater(
+        repository.synchronize('sibling'),
+        throwsStateError,
+      );
+      await checked.future.timeout(const Duration(seconds: 3));
+      owner = 'user-b';
+      repository.scopeChanged();
+      release.complete();
+      await interrupted;
+      expect(
+        remote.requests,
+        isEmpty,
+        reason: 'A saved command must never be sent by the next account',
+      );
+      expect(await store.commands('user-b'), isEmpty);
+      expect(await store.commands('user-a'), hasLength(1));
+    },
+  );
+
+  for (final replaceLogin in [false, true]) {
+    test(
+      'the task transport binds a refreshed session to the queued user; switch: $replaceLogin',
+      () async {
+        final refreshing = Completer<void>(), released = Completer<void>();
+        final sentOwners = <String>[];
+        Map<String, dynamic> session(String id, {bool expiring = false}) {
+          final expires =
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 +
+              (expiring ? 1 : 3600);
+          final claims = base64Url.encode(
+            utf8.encode(jsonEncode({'sub': id, 'exp': expires})),
+          );
+          return {
+            'access_token': 'header.$claims.signature',
+            'refresh_token': 'refresh-$id',
+            'token_type': 'bearer',
+            'user': {
+              'id': id,
+              'app_metadata': {},
+              'user_metadata': {},
+              'aud': 'authenticated',
+              'created_at': '2026-01-01T00:00:00Z',
+            },
+          };
+        }
+
+        final client = SupabaseClient(
+          'https://test.invalid',
+          'fixture',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+          httpClient: MockClient((request) async {
+            http.Response json(Object data, {int status = 200}) =>
+                http.Response(
+                  jsonEncode(data),
+                  status,
+                  headers: {'content-type': 'application/json'},
+                  request: request,
+                  reasonPhrase: status == 200 ? 'OK' : 'Bad request',
+                );
+            if (request.url.path.endsWith('/token')) {
+              if (request.url.queryParameters['grant_type'] == 'password') {
+                return json(session('original', expiring: true));
+              }
+              refreshing.complete();
+              await released.future;
+              if (replaceLogin) {
+                return json({
+                  'code': 'refresh_token_already_used',
+                  'message': 'Fixture refresh already used',
+                }, status: 400);
+              }
+              return json(session('original'));
+            }
+            expect(request.url.path, endsWith('/apply_task_command'));
+            final token = request.headers['Authorization']!.split('.')[1];
+            final claims = utf8.decode(
+              base64Url.decode(base64Url.normalize(token)),
+            );
+            sentOwners.add(jsonDecode(claims)['sub'] as String);
+            return json({'outcome': 'applied'});
+          }),
+        );
+        addTearDown(client.dispose);
+        await client.auth.signInWithPassword(
+          email: 'original@example.test',
+          password: 'fixture',
+        );
+        expect(client.auth.currentSession!.isExpired, isTrue);
+        final outcome = SupabaseTaskSyncRemote(client)
+            .apply({'kind': 'review_answer'})
+            .then<Object?>((_) => null, onError: (Object error) => error);
+        await refreshing.future.timeout(const Duration(seconds: 3));
+        if (replaceLogin) {
+          await client.auth.recoverSession(jsonEncode(session('next')));
+        }
+        released.complete();
+        final error = await outcome;
+        expect(sentOwners, replaceLogin ? isEmpty : ['original']);
+        expect(error, replaceLogin ? isA<StateError>() : isNull);
+      },
+    );
+  }
 
   for (final switchBack in [false, true]) {
     test(
