@@ -14,13 +14,13 @@ export async function reportCases({ client, scalar, login, denied, check, family
   const template = await scalar("insert into public.task_templates(child_id,title) values($1,'Excused') returning id", [child]);
   const plan = await scalar('insert into public.long_plans(template_id,minimum_rate,bonus_coins,bonus_xp) values($1,1,0,0) returning id', [template]);
   await client.query("insert into public.plan_leaves values($1,'2026-03-08','approved')", [plan]);
-  async function task(id, title, day, status, seconds, completed, tid = null) {
+  async function task(id, title, day, status, seconds, completed, tid = null, source = 'parent_template') {
     return scalar(`insert into public.task_instances(child_id,title,due_date,source_type,status,
       accumulated_seconds,completed_at,idempotency_key,template_id)
-      values($1,$2,$3,'parent_template',$4,$5,$6,$7,$8) returning id`,
-    [id, title, day, status, seconds, completed, randomUUID(), tid]);
+      values($1,$2,$3,$9,$4,$5,$6,$7,$8) returning id`,
+    [id, title, day, status, seconds, completed, randomUUID(), tid, source]);
   }
-  const completed = await task(child, 'Reading', '2026-03-08', 'completed', 600, '2026-03-08T05:00:00Z');
+  const completed = await task(child, 'Reading', '2026-03-08', 'completed', 600, '2026-03-08T05:00:00Z', null, 'automatic_wrong_review');
   await task(child, 'Paused', '2026-03-08', 'paused', 120, null);
   await task(child, 'Voluntary skip', '2026-03-08', 'skipped', 0, null);
   await task(child, 'Approved leave', '2026-03-08', 'skipped', 0, null, template);
@@ -29,8 +29,8 @@ export async function reportCases({ client, scalar, login, denied, check, family
   await task(sibling, 'Other child private task', '2026-03-08', 'completed', 999, '2026-03-08T12:00:00Z');
   const question = await scalar(`insert into public.wrong_questions(child_id,subject,final_text,review_due_at)
     values($1,'math','Private prompt','2026-03-08T05:00:00Z') returning id`, [child]);
-  await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,result,answered_at)
-    values($1,$2,1,true,'2026-03-09T03:59:59Z')`, [completed, question]);
+  await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,review_step_snapshot,result,answered_at)
+    values($1,$2,1,1,true,'2026-03-09T03:59:59Z')`, [completed, question]);
   await client.query(`insert into public.wrong_questions(child_id,subject,final_text,review_due_at,archived)
     values($1,'math','Archived','2026-03-08',true),($2,'math','Sibling','2026-03-08',false)`, [child, sibling]);
   async function ledger(amount, frozen, source, time, asset = 'coin') {

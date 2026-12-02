@@ -62,6 +62,17 @@ export async function reportMasteryCases({client, scalar, login, check}) {
       const count = stage === 4 ? 1 : 0;
       assert.deepEqual(r.mastery.current, {...empty, total: 1, practicing: 1-count, mastered: count});
       assert.equal(r.mastery.period.mastered_questions, count);
+      for (const period of ['day','week','month']) {
+        const current = period === 'day' ? r : await report(child,period);
+        assert.deepEqual(current.reviews,{answered:stage,correct:stage,accuracy:stage ? 1 : null});
+        if (period === 'month') {
+          assert.equal(current.knowledge.answered,stage);
+          assert.equal(current.knowledge.correct,stage);
+        }
+      }
+      const {input} = await scalar('select public.weekly_report_ai_context($1,null)',[child]);
+      assert.deepEqual(input.snapshot.reviews,{answered:stage,correct:stage});
+      assert.deepEqual((await report(sibling)).reviews,{answered:0,correct:0,accuracy:null});
       if (stage === 4) {
         finalTask = task;
       } else {
@@ -146,6 +157,50 @@ export async function reportMasteryCases({client, scalar, login, check}) {
     assert.equal((await report(child,'day','2026-03-08')).mastery.period.mastered_questions, 1);
     assert.equal((await report(child,'day','2026-03-09')).mastery.period.mastered_questions, 1);
     assert.equal((await report(child,'week','2026-03-09')).mastery.period.mastered_questions, 2);
+  });
+  await check('retest accuracy isolates graded follow-ups by child and local answer date, preserving unknown legacy stages', async () => {
+    // The preceding case sets this family to America/New_York. March starts
+    // at 05:00Z and ends at 04:00Z on April 1 after the spring transition.
+    const learner = await scalar("select public.create_child($1,'Retest',2::smallint)",[family]);
+    await admin();
+    const fixtures = [
+      [learner,'2026-03-01T04:59:59Z',2,true],
+      [learner,'2026-03-01T05:00:00Z',1,false],
+      [learner,'2026-03-01T06:00:00Z',0,true],
+      [learner,'2026-03-01T07:00:00Z',null,true],
+      [learner,'2026-03-01T08:00:00Z',2,null],
+      [learner,null,2,true],
+      [learner,'2026-04-01T03:59:59Z',4,true],
+      [learner,'2026-04-01T04:00:00Z',2,false],
+      [sibling,'2026-03-01T05:00:00Z',2,true],
+    ];
+    for (const [index,[target,instant,step,result]] of fixtures.entries()) {
+      // Even the unclassifiable legacy question has since progressed to step 4.
+      const id = await scalar(`insert into public.wrong_questions(child_id,subject,knowledge_point,final_text,review_step)
+        values($1,'math','加法','3+4',$2) returning id`,[target,step ?? 4]);
+      const task = await scalar(`insert into public.task_instances(child_id,title,due_date,source_type,idempotency_key,review_reward_policy)
+        values($1,'Stored attempt',date '2005-01-01'+$2::int,'automatic_wrong_review',$3,$4) returning id`,
+      [target,index,randomUUID(),step === null ? 1 : 2]);
+      await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,subject,knowledge_point,result,answered_at)
+        values($1,$2,1,'math','加法',$3,$4)`,[task,id,result,instant]);
+    }
+    await auth();
+    const wrong = {answered:1,correct:0,accuracy:0};
+    const right = {answered:1,correct:1,accuracy:1};
+    assert.deepEqual((await report(learner,'day','2026-02-28')).reviews,right);
+    assert.deepEqual((await report(learner,'day','2026-03-01')).reviews,wrong);
+    assert.deepEqual((await report(learner,'week','2026-03-31')).reviews,right);
+    assert.deepEqual((await report(learner,'day','2026-04-01')).reviews,wrong);
+    assert.deepEqual((await report(sibling,'month','2026-03-01')).reviews,right);
+    const month = await report(learner,'month','2026-03-01');
+    const expected = {answered:2,correct:1,accuracy:0.5};
+    assert.deepEqual(month.reviews,expected);
+    assert.deepEqual(month.knowledge.subjects[0].points,[{knowledge_point:'加法',added:0,...expected}]);
+    const {input} = await scalar('select public.weekly_report_ai_context($1,$2)',[learner,'2026-03-31']);
+    assert.deepEqual(input.snapshot.reviews,{answered:1,correct:1});
+    for (const role of ['anon','authenticated','service_role']) {
+      assert.equal(await scalar("select has_table_privilege($1,'public.report_retest_attempts','SELECT')",[role]),false);
+    }
   });
   await check('ordinary PIN-authorized parent sees the same mastery, other households and lost PIN cannot read it', async () => {
     const expected = (await report()).mastery;

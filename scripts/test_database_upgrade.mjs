@@ -283,6 +283,20 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612030112_expired_family_invitation.sql', ['112: old accuracy includes two first corrections and a separate legacy answer without a stage', async () => {
+    const {user,family,child,task} = data.reviewStatement;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')",[family]);
+    const old = await scalar("select public.learning_report($1,'week')",[child]);
+    assert.deepEqual(old.reviews,{answered:2,correct:2,accuracy:1});
+    assert.deepEqual((await client.query('select review_step_snapshot from public.task_review_items where task_instance_id=$1',[task])).rows,
+      [{review_step_snapshot:0},{review_step_snapshot:0}]);
+    await capture('task_review_items','task_instance_id=$1',[task]);
+    await capture('ledger_entries','source_id=$1',[task]);
+    await authorize();
+    const legacy = await scalar("select public.learning_report($1,'week')",[data.reviewChild]);
+    assert.deepEqual(legacy.reviews,{answered:1,correct:1,accuracy:1});
+  }]],
   ['202612020110_idempotent_schedule_creation.sql', ['110: old generation produces inverted New York windows for daily tasks and long plans', async () => {
     data.legacyWindows = await seedLegacyScheduleWindows({client,scalar,login});
   }]],
@@ -507,6 +521,19 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('113: existing first corrections and unknown legacy attempts leave the retest cohort without changing answer or reward history', async () => {
+    const {user,family,child} = data.reviewStatement;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')",[family]);
+    const empty = {answered:0,correct:0,accuracy:null};
+    for (const period of ['day','week','month']) {
+      assert.deepEqual((await scalar('select public.learning_report($1,$2)',[child,period])).reviews,empty);
+    }
+    assert.deepEqual(await wallet(child),{coins:10,frozen:0,xp:30});
+    await authorize();
+    assert.deepEqual((await scalar("select public.learning_report($1,'week')",[data.reviewChild])).reviews,empty);
+    await clearIdentity();
+  });
   await check('111: upgrade repairs three provable windows, preserves eight historical or ambiguous rows and leaves receipts, wallet and replay intact', async () => {
     await verifyLegacyScheduleWindows(client, data.legacyWindows);
     await clearIdentity();

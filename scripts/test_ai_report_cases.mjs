@@ -15,12 +15,12 @@ export async function aiReportCases({client,scalar,login,denied,check,otherUid})
   await scalar('select public.update_ai_settings($1,0,$2)',[family,{enabled:true,monthly_limit:100,budget_cents:20000,retention_days:7}]);
   await admin();await client.query("update public.ai_gateway_config set enabled=true,model='test-model',reserve_cents=100");
   const task=await scalar(`insert into public.task_instances(child_id,title,due_date,source_type,status,accumulated_seconds,completed_at,idempotency_key)
-    values($1,'PRIVATE TITLE','2026-03-08','parent_template','completed',600,'2026-03-08T10:00:00Z',$2) returning id`,[child,randomUUID()]);
+    values($1,'PRIVATE TITLE','2026-03-08','automatic_wrong_review','completed',600,'2026-03-08T10:00:00Z',$2) returning id`,[child,randomUUID()]);
   await client.query(`insert into public.task_instances(child_id,title,due_date,source_type,status,accumulated_seconds,completed_at,idempotency_key) values
     ($1,'PRIVATE PAUSED','2026-03-07','parent_template','paused',120,null,$2),
     ($1,'PRIVATE LATE','2026-03-01','parent_template','completed',60,'2026-03-08T11:00:00Z',$3)`,[child,randomUUID(),randomUUID()]);
   const question=await scalar("insert into public.wrong_questions(child_id,subject,final_text,review_due_at) values($1,'math','PRIVATE QUESTION','2026-03-01') returning id",[child]);
-  await client.query("insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,result,answered_at) values($1,$2,1,true,'2026-03-08T10:00:00Z')",[task,question]);
+  await client.query("insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,review_step_snapshot,result,answered_at) values($1,$2,1,1,true,'2026-03-08T10:00:00Z')",[task,question]);
   await auth();
   const context=()=>scalar('select public.weekly_report_ai_context($1,$2)',[child,'2026-03-08']);
   let input=(await context()).input,generation=0,first;

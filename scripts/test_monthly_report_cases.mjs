@@ -16,8 +16,8 @@ export async function monthlyReportCases({client,scalar,login,denied,check,other
     return scalar(`insert into public.task_instances(child_id,title,due_date,source_type,growth_category,status,accumulated_seconds,completed_at,idempotency_key,template_id)
       values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,[kid,title,day,source,category,status,seconds,completed,randomUUID(),template]);
   }
-  const study=await task('Study','2024-02-01','learning',600,'2024-02-01T05:00:00Z');
-  const explore=await task('Explore','2024-02-29','exploration',300,'2024-03-01T04:59:59Z');
+  const study=await task('Study','2024-02-01','learning',600,'2024-02-01T05:00:00Z','completed',child,'automatic_wrong_review');
+  await task('Explore','2024-02-29','exploration',300,'2024-03-01T04:59:59Z');
   await task('Late responsibility','2024-01-31','responsibility',0,'2024-03-01T04:59:59Z');
   await task('Unclassified','2024-02-20','general',120,'2024-02-20T12:00:00Z');
   const automatic=await task('Automatic review','2024-02-29','responsibility',180,'2024-02-29T12:00:00Z','completed',child,'automatic_wrong_review');
@@ -41,12 +41,12 @@ export async function monthlyReportCases({client,scalar,login,denied,check,other
   const redacted=await question('math','已清理标签','2024-01-01T12:00:00Z');
   await question('english','Not this month','2024-03-01T05:00:00Z');
   await question('english','OTHER CHILD LABEL','2024-02-01T12:00:00Z',false,sibling);
-  await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,subject,knowledge_point,result,answered_at,source_deleted)
-    values($1,$4,1,'math','加法',true,'2024-02-01T05:00:00Z',false),
-      ($1,$5,2,'chinese','拼音',false,'2024-02-10T05:00:00Z',false),
-      ($2,$5,1,'chinese','拼音',true,'2024-03-01T04:59:59Z',false),
-      ($2,$4,2,null,null,false,'2024-02-29T12:00:00Z',false),
-      ($3,$6,1,'math','已清理标签',true,'2024-02-15T12:00:00Z',true)`,[study,explore,automatic,math,chinese,redacted]);
+  await client.query(`insert into public.task_review_items(task_instance_id,wrong_question_id,sequence,review_step_snapshot,subject,knowledge_point,result,answered_at,source_deleted)
+    values($1,$3,1,1,'math','加法',true,'2024-02-01T05:00:00Z',false),
+      ($1,$4,2,1,'chinese','拼音',false,'2024-02-10T05:00:00Z',false),
+      ($2,$4,1,2,'chinese','拼音',true,'2024-03-01T04:59:59Z',false),
+      ($2,$3,2,2,null,null,false,'2024-02-29T12:00:00Z',false),
+      ($2,$5,3,3,'math','已清理标签',true,'2024-02-15T12:00:00Z',true)`,[study,automatic,math,chinese,redacted]);
   await client.query("update public.wrong_questions set subject='english',knowledge_point='词汇' where id=$1",[math]);
   await auth();
 
