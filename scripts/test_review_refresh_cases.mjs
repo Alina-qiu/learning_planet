@@ -120,6 +120,81 @@ export async function reviewRefreshCases({client, scalar, login, denied, check, 
     }
   });
 
+  await check('a review due at the first midnight stays on its family date after a time zone change', async () => {
+    await client.query('begin');
+    try {
+      const cid = await child(), sibling = await child();
+      const setZone = async zone => {
+        const {version} = await scalar('select public.family_time_settings($1)', [family]);
+        await scalar('select public.set_family_timezone($1,$2,$3)', [family, zone, version]);
+      };
+      const setClock = at => scalar("select set_config('fixture.now',$1,true)", [at]);
+      await setZone('America/New_York');
+      await client.query('reset role');
+      await client.query(`alter function pg_catalog.now() rename to fixture_original_now;
+        create function pg_catalog.now() returns timestamptz language sql stable as
+          $$select current_setting('fixture.now')::timestamptz$$; discard plans`);
+      await setClock('2024-11-01T22:00Z');
+      await auth();
+      const qid = await save(cid,'Clock change'), siblingQ = await save(sibling,'Frozen repeat');
+      const tid = await generate(cid), siblingT = await generate(sibling);
+      for (const task of [tid, siblingT]) await scalar('select public.start_task($1)', [task]);
+      // Finish the started review the following afternoon in New York. Its
+      // next review is due at 04:00 UTC on November 3, the first Havana midnight.
+      await setClock('2024-11-02T18:00Z');
+      await scalar('select public.submit_review_answer($1,$2,$3,$4)', [tid,qid,'4',randomUUID()]);
+      await scalar('select public.submit_review_answer($1,$2,$3,$4)', [siblingT,siblingQ,'4',randomUUID()]);
+      assert.equal(new Date(await scalar('select review_due_at from public.wrong_questions where id=$1',[qid])).toISOString(),
+        '2024-11-03T04:00:00.000Z');
+      // In Shanghai it is already November 3. The sibling can start this
+      // second review there before the family switches to Havana on November 2.
+      await setZone('Asia/Shanghai');
+      const frozen = await generate(sibling);
+      await scalar('select public.start_task($1)', [frozen]);
+      await setZone('America/Havana');
+      const observe = async () => {
+        const overview = await scalar('select public.review_overview($1)', [cid]);
+        const report = await scalar("select public.learning_report($1,'day')", [cid]);
+        const catalog = await scalar('select public.question_catalog_page($1,$2)', [cid,
+          {kind:'question',subject:'all',mastery:'review_due',archive:'active',keyword:''}]);
+        return {day:overview.family_day, assigned:Boolean(overview.task_id), count:overview.due,
+          catalog:catalog.items.length, report:report.mastery.current.review_due, dueNow:report.due_now};
+      };
+      await setClock('2024-11-03T03:59Z');
+      assert.deepEqual(await observe(), {day:'2024-11-02',assigned:false,count:0,catalog:0,report:0,dueNow:0});
+      const answerId = randomUUID();
+      const grade = () => scalar('select public.submit_review_answer($1,$2,$3,$4)', [frozen,siblingQ,'4',answerId]);
+      const result = await grade();
+      assert.equal(result.task.status,'completed');
+      assert.equal(result.items[0].prompt,'Frozen repeat');
+      assert.equal(result.items[0].result,true);
+      assert.equal(result.items[0].reward_status,'stale');
+      await setClock('2024-11-03T04:05Z');
+      assert.deepEqual(await observe(), {day:'2024-11-03',assigned:true,count:1,catalog:1,report:1,dueNow:1});
+      assert.equal((await grade()).items[0].reward_status,'stale');
+      assert.deepEqual((await client.query('select review_step,review_attempts from public.wrong_questions where id=$1',
+        [siblingQ])).rows[0], {review_step:1,review_attempts:1});
+    } finally {
+      await client.query('rollback');
+      await auth();
+    }
+  });
+
+  await check('a repeated family date can include two UTC ranges on either side of a different date', async () => {
+    await client.query('reset role');
+    try {
+      // Newfoundland moved its clocks back two hours just after midnight.
+      // 23:59 -> 00:00 -> 22:01 -> 00:00 is not one contiguous UTC range.
+      const instants = ['1988-10-30T01:29Z','1988-10-30T01:30Z','1988-10-30T01:31Z','1988-10-30T03:30Z'];
+      assert.deepEqual(await scalar(`select array_agg(public.review_due_on(instant,'1988-10-29','America/St_Johns') order by instant)
+        from unnest($1::timestamptz[]) instant`, [instants]), [true,false,true,false]);
+      assert.equal(await scalar("select has_function_privilege('authenticated','public.review_due_on(timestamptz,date,text)','EXECUTE')"),
+        false);
+    } finally {
+      await auth();
+    }
+  });
+
   await check('unstarted review preserves its ID and cap while refreshing order, private keys and estimates once per change', async () => {
     const cid = await child(), a = await save(cid,'A'), b = await save(cid,'B');
     const tid = await generate(cid, 2), first = await detail(tid);
