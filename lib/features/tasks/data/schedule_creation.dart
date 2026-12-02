@@ -28,8 +28,9 @@ class ScheduleCreationStore {
     checkOwner(owner);
     final row = await store.read(owner, _key(child));
     checkOwner(owner);
-    if (row == null || (familyId != null && row['family_id'] != familyId))
+    if (row == null || (familyId != null && row['family_id'] != familyId)) {
       return null;
+    }
     return ScheduleCreation(
       owner,
       child,

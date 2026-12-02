@@ -202,7 +202,7 @@ class _ScheduleManagementScreenState
       await ref
           .read(scheduleRepositoryProvider)
           .retryCreation(request, isCurrent: current);
-      if (current()) {
+      if (mounted && current()) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('已确认创建结果')));
