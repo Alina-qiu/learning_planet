@@ -28,6 +28,8 @@ await withAuthBackend(async (config, {database, secret}) => {
   await sql.query("update public.ai_gateway_config set enabled=true, provider='deepseek', model='deepseek-flash', reserve_cents=3");
 
   const hits = [];
+  const filteredInput = {subject:'math', text:'Compute 2 + 4.'};
+  const providerRequestId = randomUUID();
   const modelProxy = createServer(async (req, res) => {
     if (req.url !== '/deepseek-provider') {
       forwardHttp(req, res, Number(new URL(config.url).port), '');
@@ -37,7 +39,14 @@ await withAuthBackend(async (config, {database, secret}) => {
     for await (const chunk of req) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks).toString());
     const name = request.text.format.name;
-    hits.push({name, input: JSON.parse(request.input), model: request.model, auth: req.headers.authorization});
+    const input = JSON.parse(request.input);
+    hits.push({name, input, model: request.model, auth: req.headers.authorization});
+    if (name === 'question_analysis' && input.text === filteredInput.text) {
+      res.writeHead(400, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({error: {type:'invalid_request_error',
+        message:`Content Exists Risk (request_id: ${providerRequestId})`}}));
+      return;
+    }
     res.writeHead(200, {'Content-Type': 'application/json'});
     res.end(JSON.stringify({status: 'completed', output: [{type: 'message', content: [
       {type: 'output_text', text: JSON.stringify(responses[name])},
@@ -71,6 +80,17 @@ await withAuthBackend(async (config, {database, secret}) => {
     const text = '2 + 3 = ?';
     const analysis = {subject: 'math', text:'Write the plural of mouse.'};
     const body = input => ({request_id: randomUUID(), child_id: home.child, consent: true, generation, input});
+    async function receiptFor(request) {
+      const inspect = () => rpc('resolve_ai_analysis', parent.token, {target_child_id:home.child,
+        request_id:request.request_id, input:request.input, expected_generation:generation, operation:'inspect'});
+      let receipt = await inspect();
+      const deadline = Date.now() + 15000;
+      while (receipt.status === 'running' && Date.now() < deadline) {
+        await delay(50);
+        receipt = await inspect();
+      }
+      return receipt;
+    }
     assert.equal(initial.enabled, false);
     assert.equal((await submit(body(analysis))).status, 403);
     await rpc('update_ai_settings', parent.token, {...settingsArgs, expected_version: initial.version,
@@ -94,14 +114,7 @@ await withAuthBackend(async (config, {database, secret}) => {
     for (const [name,input] of [['question_analysis',analysis], ['similar_question',similar], ['weekly_report',weekly]]) {
       const request = body(input);
       assert.equal((await submit(request)).status, 202, name);
-      const inspect = () => rpc('resolve_ai_analysis', parent.token, {target_child_id: home.child, request_id: request.request_id,
-        input, expected_generation: generation, operation: 'inspect'});
-      let receipt = await inspect();
-      const deadline = Date.now() + 15000;
-      while (receipt.status === 'running' && Date.now() < deadline) {
-        await delay(50);
-        receipt = await inspect();
-      }
+      const receipt = await receiptFor(request);
       assert.equal(receipt.status, 'completed', name);
       assert.equal(receipt.result.model_version, 'deepseek-flash');
       assert.deepEqual(receipt.result.safety_flags, []);
@@ -134,11 +147,39 @@ await withAuthBackend(async (config, {database, secret}) => {
     assert.equal(used.requests, 3);
     assert.equal(used.reserved_cents, 9);
     assert.equal(hits.length, 3);
+    await rpc('update_ai_settings', parent.token, {...settingsArgs, expected_version:used.version,
+      settings:{enabled:true, monthly_limit:4, budget_cents:100, retention_days:1}});
+    const filteredRequest = body(filteredInput);
+    assert.equal((await submit(filteredRequest)).status, 202);
+    const filteredReceipt = await receiptFor(filteredRequest);
+    assert.equal(filteredReceipt.status, 'completed');
+    assert.deepEqual(filteredReceipt.result, {model_version:'deepseek-flash', prompt_version:'question-structure-v2',
+      safety_flags:['refused'], raw_output:'', confidence:0,
+      structured_output:{subject:null, knowledge_points:[], difficulty:'unknown', error_reasons:[]}});
+    assert.ok(!JSON.stringify(filteredReceipt).includes(providerRequestId));
+    assert.ok(!JSON.stringify(filteredReceipt).includes(filteredInput.text));
+    assert.deepEqual(hits[3], {name:'question_analysis', input:{grade:2, ...filteredInput},
+      model:'deepseek-flash', auth:'Bearer local-test-only'});
+    const replay = await submit(filteredRequest);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.data, filteredReceipt);
+    assert.equal((await submit(filteredRequest, outsider.token)).status, 403);
+    const exhausted = await submit(body(analysis));
+    assert.equal(exhausted.status, 403);
+    assert.equal(exhausted.data.error, 'AI_LIMIT_REACHED');
+    assert.equal(hits.length, 4);
+    assert.equal(hits.length, 4);
+    assert.deepEqual(hits[3], {name:'question_analysis', input:{grade:2, ...filteredInput},
+      model:'deepseek-flash', auth:'Bearer local-test-only'});
+    const afterRefusal = await settings();
+    assert.equal(afterRefusal.requests, 4);
+    assert.equal(afterRefusal.reserved_cents, 12);
     const otherSettings = await rpc('read_ai_settings', outsider.token, {target_family_id:otherHome.id});
     assert.equal(otherSettings.enabled, false);
     assert.equal(otherSettings.requests, 0);
+    assert.equal(otherSettings.reserved_cents, 0);
     console.log('PASS classification subject: English grammar, math hint, independent confidence, no write on inspection, explicit parent save and subject filters.');
-    console.log('PASS DeepSeek gateway: two OTP families, three local model responses, replay, scope, consent and monthly limit. External provider calls: 0.');
+    console.log('PASS DeepSeek gateway: two OTP families, three successful local model responses and one simulated HTTP 400 input refusal. Refusal redacted, replay reused receipt, monthly limit enforced, household usage 4/0. External provider calls: 0.');
   } finally {
     await edge?.stop();
     await closeServer(modelProxy);

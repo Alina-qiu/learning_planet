@@ -49,6 +49,8 @@ assert.equal(analyzed,2,'a lost finish acknowledgement must not call the provide
 assert.equal(calls,1);
 const deepClaim={...claim,model:'deepseek-flash',input};
 const message=text=>({type:'message',content:[{type:'output_text',text}]});
+const usage={input_tokens:64,input_tokens_details:{cached_tokens:8},output_tokens:32,
+  output_tokens_details:{reasoning_tokens:0,safety_tokens:3},total_tokens:96};
 const deep=classificationAnalyzer('deepseek','fixture-deep-key',async(url,options)=>{
   assert.equal(url,'https://api.deepseek.com/responses');assert.equal(options.headers.Authorization,'Bearer fixture-deep-key');
   assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
@@ -57,9 +59,27 @@ const deep=classificationAnalyzer('deepseek','fixture-deep-key',async(url,option
   assert.deepEqual(request.reasoning,{effort:'none'});assert.deepEqual(request.safety_check,{level:'high'});
   assert.equal(request.model,deepClaim.model);assert.equal(request.store,false);assert.equal(request.max_output_tokens,1500);
   assert.deepEqual(JSON.parse(request.input),{grade:2,...input});
-  return Response.json({status:'completed',output:[{type:'reasoning',summary:'PRIVATE'},message(JSON.stringify(value))]});
+  return Response.json({object:'response',status:'completed',usage,output:[message(JSON.stringify(value))]});
 });
 assert.deepEqual(await deep(deepClaim),{...result,model_version:'deepseek-flash'});
+for (const errorMessage of ['Content Exists Risk','Content Exists Risk (request_id: 4fc33ef9-0abd-4a7b-a6bc-109fad8718fd)']) {
+  const rejected = await classificationAnalyzer('deepseek','fixture-deep-key',async () =>
+    Response.json({error:{message:errorMessage,type:'invalid_request_error'}},{status:400}))(deepClaim);
+  assert.deepEqual(rejected.safety_flags,['refused']);
+  assert.equal(rejected.raw_output,'');
+}
+for (const response of [
+  Response.json({error:{message:'Unsupported input containing Content Exists Risk'}},{status:400}),
+  Response.json({error:{message:'Content Exists Risk'}},{status:503}),
+  new Response('not json',{status:400}),
+  new Response('x'.repeat(4097),{status:400}),
+]) await assert.rejects(classificationAnalyzer('deepseek','fixture-deep-key',async()=>response)(deepClaim),
+  {message:'AI_PROVIDER_FAILED'});
+const reasoning={type:'reasoning',content:[{type:'reasoning_text',text:'PRIVATE'}],summary:[]};
+assert.deepEqual(await classificationAnalyzer('deepseek','fixture-deep-key',async()=>Response.json({
+  status:'completed',usage:{...usage,output_tokens_details:{reasoning_tokens:2,safety_tokens:3}},
+  output:[reasoning,message(JSON.stringify(value))],
+}))(deepClaim),{...result,model_version:'deepseek-flash'});
 for(const payload of [
   {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[message(JSON.stringify(value))]},
   {status:'completed',output:[message(JSON.stringify({...value,confidence:2}))]},

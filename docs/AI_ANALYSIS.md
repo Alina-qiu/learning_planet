@@ -26,7 +26,7 @@ Edge 使用 Auth 验证传入 bearer，再读取该已验证 JWT 的登录会话
 
 自己和同学家庭试用时，可以先在这台电脑上建立两个虚构家庭，保持 AI 关闭，试录题、复习和组卷。两家需要各自在家登录时，再准备双方都能访问的后端，各用自己的家长账号、家庭和 PIN。本机服务默认只监听本机。若以后启用模型，由服务端持有一个 DeepSeek API 密钥，各家长在自己的家庭内决定是否开放。手机直接使用 App，这条调用路径无需安装 DeepSeek Harness。[本机试用步骤](LOCAL_DEBUG.md) · [两个家庭、三种 AI 功能的零费用验收](../build/classroom-worksheet-20261202/model-final.log)
 
-想在这台 Windows 电脑复验时，在项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`。该检查会启动临时数据库、身份服务和应用的 AI 函数，用虚构数据模拟供应商的三个回答，仅允许该函数连接本机。当前已核对默认关闭、家长同意、两户隔离、请求重放和月限额。真实教材上的答案质量及供应商账单需在另行启用真实服务后确认。
+想在这台 Windows 电脑复验时，在项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`。该检查会启动临时数据库、身份服务和应用的 AI 函数，仅允许该函数连接本机。测试用虚构数据模拟分类、相似题和周报的成功回答，以及输入审核拒绝的回执。真实教材上的答案质量及供应商账单需在另行启用真实服务后确认。
 
 取消在服务端建立屏障，阻止未开始的同编号请求；已发往供应商的请求无法撤回。已领取请求在关闭设置、永久清理、取消或账号注销后，迟到输出会被丢弃。新设置采用版本比较，避免两台设备静默覆盖。
 
@@ -70,7 +70,7 @@ where singleton;
 
 ## 本机使用 DeepSeek
 
-**零费用验证。** 在这台电脑的项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`，无需提供真实模型密钥。两户虚构家庭通过本机邮箱验证码登录，错题分类、相似题和周报各由本机模拟服务回答一次。测试也检查重复请求、家庭授权和月次数上限。Deno 只可连接回环地址。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。日常用 `./scripts/local_backend.ps1 -KeepData` 启动时，AI 网关默认关闭。[103 份迁移上的本机验证](../build/classroom-review-20261202/model-local.log) · [本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
+**零费用验证。** 在项目目录运行 `./scripts/local_backend.ps1 -Command test-ai`，无需真实模型密钥。两户虚构家庭通过本机邮箱验证码登录。第一户完成三个模拟请求并达到月上限，再将额度调到四次，模拟供应商拒绝第四次输入。家长只收到脱敏回执，重复提交会读回同一结果。第一户占用四次额度，第二户仍为零。Deno 只可连接回环地址。已配置 GoTrue、PostgREST、PostgreSQL 和 Deno 的环境也可运行 `npm run test:ai-integration`。日常用 `./scripts/local_backend.ps1 -KeepData` 启动时，AI 网关默认关闭。[完整联调脚本](../scripts/test_ai_gateway_integration.mjs) · [本机试用](LOCAL_DEBUG.md) · [DeepSeek 官方 Responses API](https://api-docs.deepseek.com/guides/responses_api/)
 
 **将来启用付费调用。** 在启动服务的 PowerShell 7 窗口设置以下参数。示例预留每次 10 分，试用者可按模型价格和实际用量调整。通过隐藏输入读取密钥，只供本次服务使用。
 

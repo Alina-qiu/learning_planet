@@ -29,7 +29,15 @@ export async function requestStructuredText(provider, apiKey, fetcher, {model, i
     }),
   });
   if (!response.ok) {
-    await response.body?.cancel();
+    if (deepSeek && response.status === 400) {
+      try {
+        const body = JSON.parse(await boundedText(response.body, 4096));
+        const message = body?.error?.message;
+        if (typeof message === 'string' && /^Content Exists Risk(?: \(request_id: [\w-]{1,128}\))?$/.test(message)) return null;
+      } catch { /* A malformed or oversized error is a provider failure. */ }
+    } else {
+      await response.body?.cancel();
+    }
     throw new Error('AI_PROVIDER_FAILED');
   }
   const body = JSON.parse(await boundedText(response.body, 64000));

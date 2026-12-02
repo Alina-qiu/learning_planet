@@ -46,6 +46,7 @@ const mock=createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,deep?'Bearer local-deepseek-key':'Bearer local-openai-key');
     sent.push({provider:deep?'deepseek':'openai',body});
     if(outcome==='failure')return reply(503,{error:'private provider error'});
+    if(outcome==='input_filtered')return reply(400,{error:{message:'Content Exists Risk',type:'invalid_request_error'}});
     if(outcome==='filtered')return reply(200,{status:'incomplete',incomplete_details:{reason:'content_filter'},output:[]});
     const i=['question_analysis','similar_question','weekly_report'].indexOf(body.text.format.name);assert.ok(i>=0);
     return reply(200,{status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(values[i])}]}]});
@@ -122,9 +123,11 @@ try {
         assert.equal((await submit(replay)).status,200);assert.equal(sent.length,before+1);
       }
     }
-    outcome='filtered';const filtered=await completed(submit,submission(classification));
-    assert.deepEqual(filtered.safety_flags,['refused']);assert.equal(filtered.raw_output,'');assert.equal(filtered.confidence,0);
-    assert.equal(filtered.structured_output.subject,null);
+    for(const phase of ['filtered','input_filtered']){
+      outcome=phase;const filtered=await completed(submit,submission(classification));
+      assert.deepEqual(filtered.safety_flags,['refused']);assert.equal(filtered.raw_output,'');assert.equal(filtered.confidence,0);
+      assert.equal(filtered.structured_output.subject,null);
+    }
     outcome='failure';const failed=submission(classification), before=sent.length;
     assert.equal(await completed(submit,failed),null);assert.equal((await (await submit(failed)).json()).status,'failed');
     assert.equal(sent.length,before+1);outcome='ok';
