@@ -8,6 +8,7 @@ import '../../auth_family/presentation/app_sign_out.dart';
 import '../../auth_family/domain/family.dart' show ParentPinVerification;
 import 'package:flutter/foundation.dart' show listEquals;
 import '../data/child_worksheet_access.dart';
+import '../data/child_worksheet_receipts.dart';
 import 'child_worksheet_job_screen.dart';
 import 'worksheet_screen.dart';
 
@@ -20,7 +21,9 @@ class ChildWorksheetDraft {
   ChildWorksheetRequest request() {
     final ids = [for (final item in questions) item.id];
     final existing = _request;
-    if (existing != null && listEquals(ids, existing.questionIds)) {
+    if (existing != null &&
+        !existing.unavailable &&
+        listEquals(ids, existing.questionIds)) {
       return existing;
     }
     return _request = ChildWorksheetRequest(ids);
@@ -138,7 +141,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
   }
 
   void _move(ChildWorksheetQuestion question, int offset) {
-    if (!_current || _busy) return;
+    if (!_current || _busy || offset == 0) return;
     final items = widget.draft.questions;
     final from = items.indexOf(question), to = from + offset;
     if (from < 0 || to < 0 || to >= items.length) return;
@@ -161,6 +164,17 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
             Wrap(
               alignment: WrapAlignment.end,
               children: [
+                ReorderableDragStartListener(
+                  index: index,
+                  enabled: !_busy && widget.draft.questions.length > 1,
+                  child: Tooltip(
+                    message: '拖动第${index + 1}题排序',
+                    child: const SizedBox.square(
+                      dimension: 48,
+                      child: Icon(Icons.drag_handle),
+                    ),
+                  ),
+                ),
                 IconButton(
                   tooltip: '上移第${index + 1}题',
                   onPressed: _busy || index == 0
@@ -235,8 +249,15 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
               bottom: false,
               child: items.isEmpty
                   ? const Center(child: Text('练习卷还没有题目，请返回选题。'))
-                  : ListView.builder(
+                  : ReorderableListView.builder(
+                      buildDefaultDragHandles: false,
                       itemCount: items.length,
+                      // Flutter 3.38 passes the destination before removal.
+                      // ignore: deprecated_member_use
+                      onReorder: (from, to) {
+                        if (to > from) to--;
+                        _move(items[from], to - from);
+                      },
                       itemBuilder: (_, index) => _questionTile(index),
                     ),
             ),

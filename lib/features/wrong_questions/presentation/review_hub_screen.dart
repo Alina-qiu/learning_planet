@@ -22,7 +22,9 @@ import 'image_drafts_screen.dart';
 import 'child_question_submissions_screen.dart';
 import '../../worksheets/presentation/worksheet_screen.dart';
 import '../../worksheets/presentation/child_worksheet_screen.dart';
+import '../../worksheets/presentation/child_worksheet_job_screen.dart';
 import '../../worksheets/data/child_worksheet_access.dart';
+import '../../worksheets/data/child_worksheet_receipts.dart';
 
 class ReviewHubScreen extends ConsumerStatefulWidget {
   const ReviewHubScreen({
@@ -408,6 +410,30 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
     }
   });
 
+  Future<void> _resumePractice(String owner, ChildWorksheetRequest request) =>
+      _run(() async {
+        final target = _practiceTarget;
+        if (ref.read(childWorksheetOwnerProvider(target)) != owner) return;
+        final scope = (
+          owner: owner,
+          family: target.family,
+          child: target.child,
+        );
+        final route = _practiceRoute = MaterialPageRoute<void>(
+          builder: (_) => ChildWorksheetJobScreen(
+            target: target,
+            owner: owner,
+            request: request,
+          ),
+        );
+        try {
+          await Navigator.of(context).push(route);
+        } finally {
+          _practiceRoute = null;
+          if (mounted) ref.invalidate(latestChildWorksheetProvider(scope));
+        }
+      });
+
   void _afterCatalogFrame(QuestionCatalogScope scope) {
     // The summary can refresh and write its own cache. Give the visible catalog its first frame.
     if (_catalogPainted) return;
@@ -710,6 +736,19 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   @override
   Widget build(BuildContext context) {
     final authorized = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    final recentOwner =
+        !authorized &&
+            _practicePicks == null &&
+            ref.watch(childWorksheetReceiptsProvider) != null
+        ? ref.watch(childWorksheetOwnerProvider(_practiceTarget))
+        : null;
+    final recentScope = recentOwner == null
+        ? null
+        : (owner: recentOwner, family: widget.familyId, child: widget.childId);
+    final recentState = recentScope == null
+        ? null
+        : ref.watch(latestChildWorksheetProvider(recentScope));
+    final recent = recentState?.asData?.value;
     if (_practiceOwner != null) {
       final owner = ref.watch(childWorksheetOwnerProvider(_practiceTarget));
       if (owner != _practiceOwner) _leavePracticeSelection();
@@ -804,12 +843,38 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
                           icon: const Icon(Icons.picture_as_pdf),
                           label: const Text('A4组卷与PDF'),
                         )
-                      else if (_practicePicks == null)
+                      else if (_practicePicks == null) ...[
+                        if (recentState?.hasError == true &&
+                            recentScope != null)
+                          TextButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => ref.invalidate(
+                                    latestChildWorksheetProvider(recentScope),
+                                  ),
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('重试读取上次的无答案卷'),
+                          ),
+                        if (recent != null && recentOwner != null)
+                          TextButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => _resumePractice(recentOwner, recent),
+                            icon: const Icon(Icons.history),
+                            label: const Text('继续上次的无答案卷'),
+                          ),
                         TextButton.icon(
-                          onPressed: _busy ? null : _startPracticeSelection,
+                          onPressed: _busy || recentState?.isLoading == true
+                              ? null
+                              : _startPracticeSelection,
                           icon: const Icon(Icons.playlist_add),
-                          label: const Text('选题组练习卷'),
+                          label: Text(
+                            recent == null && recentState?.hasError != true
+                                ? '选题组练习卷'
+                                : '新建无答案练习卷',
+                          ),
                         ),
+                      ],
                     ],
                   ),
                   if (authorized)

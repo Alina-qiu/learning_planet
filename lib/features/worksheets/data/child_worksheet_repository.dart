@@ -12,6 +12,18 @@ abstract interface class ChildWorksheetRepository {
   Future<Uint8List> download(String child, String id);
 }
 
+bool isChildWorksheetRequestUnavailable(Object error) =>
+    error is WorksheetFileUnavailable ||
+    error is PostgrestException &&
+        (const {'42501', 'PT410'}.contains(error.code) ||
+            error.code == 'P0001' &&
+                const {
+                  '题目不属于当前孩子或已经移除',
+                  // Cleanup scrubs the stored question list even if create's
+                  // original acknowledgement never reached the device.
+                  '组卷标识已用于其他内容',
+                }.contains(error.message));
+
 final childWorksheetRepositoryProvider = Provider<ChildWorksheetRepository>((
   ref,
 ) {

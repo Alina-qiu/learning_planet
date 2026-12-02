@@ -1,18 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:uuid/uuid.dart';
 import '../data/child_worksheet_access.dart';
+import '../data/child_worksheet_receipts.dart';
 import '../data/child_worksheet_repository.dart';
 import 'worksheet_pdf_screen.dart';
-
-class ChildWorksheetRequest {
-  ChildWorksheetRequest(List<String> ids)
-    : questionIds = List.unmodifiable(ids);
-  final List<String> questionIds;
-  final String key = const Uuid().v4();
-  String? jobId;
-}
 
 class ChildWorksheetJobScreen extends ConsumerStatefulWidget {
   const ChildWorksheetJobScreen({
@@ -69,20 +61,44 @@ class _ChildWorksheetJobScreenState
   }
 
   Future<void> _refresh({bool start = false, bool retry = false}) async {
-    if (!_allowed || _reading) return;
+    if (!_allowed || _reading || widget.request.unavailable) return;
     _poll?.cancel();
     setState(() {
       _reading = true;
       _error = null;
     });
+    final request = widget.request, child = widget.target.child;
+    final scope = (
+      owner: widget.owner,
+      family: widget.target.family,
+      child: child,
+    );
+    final receipts = ref.read(childWorksheetReceiptsProvider);
     try {
+      if (receipts == null) {
+        setState(() => _error = '本机记录暂不可用，请稍后再试。选题尚未提交。');
+        return;
+      }
+      if (!request.saved) {
+        try {
+          await receipts.start(scope, request);
+        } catch (_) {
+          if (_allowed) setState(() => _error = '未能保存本机记录，请重试。选题尚未提交。');
+          return;
+        }
+        if (!_allowed) return;
+        ref.invalidate(latestChildWorksheetProvider(scope));
+      }
       final repository = ref.read(childWorksheetRepositoryProvider);
-      final request = widget.request, child = widget.target.child;
       var id = request.jobId;
       if (id == null) {
         id = await repository.create(child, request.questionIds, request.key);
         if (!_allowed) return;
+        if (id != request.key) throw StateError('练习卷回执不匹配');
+        await receipts.acknowledge(scope, request);
+        if (!_allowed) return;
         request.jobId = id;
+        ref.invalidate(latestChildWorksheetProvider(scope));
       }
       final row = await repository.status(child, id);
       if (!_allowed) return;
@@ -102,8 +118,21 @@ class _ChildWorksheetJobScreenState
       if (_status == 'running' || _status == 'queued') {
         _poll = Timer(const Duration(seconds: 2), () => _refresh());
       }
-    } catch (_) {
-      if (_allowed) setState(() => _error = '未能读取这份练习卷，请联网后再试。');
+    } catch (error) {
+      if (!_allowed) return;
+      if (isChildWorksheetRequestUnavailable(error)) {
+        request.unavailable = true;
+        setState(() => _error = '这份练习卷已过期、已移除或无法访问，请返回重新选题。');
+        try {
+          await receipts?.forget(scope, request);
+        } catch (_) {
+          // The next restore rechecks availability on the server before use.
+        } finally {
+          if (_allowed) ref.invalidate(latestChildWorksheetProvider(scope));
+        }
+      } else {
+        setState(() => _error = '未能读取这份练习卷，请联网后再试。');
+      }
     } finally {
       if (mounted) setState(() => _reading = false);
     }
@@ -145,7 +174,12 @@ class _ChildWorksheetJobScreenState
                           _ => '正在提交选题…',
                         },
                   ),
-                  if (failed)
+                  if (widget.request.unavailable)
+                    OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('返回重新选题'),
+                    )
+                  else if (failed)
                     OutlinedButton(
                       onPressed: _reading ? null : () => _refresh(retry: true),
                       child: const Text('重试同一份练习卷'),

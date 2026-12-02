@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:learning_planet/features/worksheets/data/child_worksheet_repository.dart';
+import 'package:learning_planet/features/worksheets/data/child_worksheet_receipts.dart';
 import 'package:learning_planet/features/worksheets/presentation/worksheet_pdf_screen.dart';
 import 'worksheet_test.dart' show FakeOutput, CancellableOutput;
 import 'package:drift/native.dart';
@@ -111,7 +112,7 @@ class ScriptedCatalog implements QuestionCatalogRepository {
 }
 
 class ScriptedChildWorksheets implements ChildWorksheetRepository {
-  static const id = '20a12f3a-bd54-4af2-bc44-0a543547eae1';
+  String get id => createKeys.last;
   final bytes = Uint8List.fromList('%PDF-child-worksheet'.codeUnits);
   final createKeys = <String>[], questionLists = <List<String>>[];
   final generated = <String>[];
@@ -1153,6 +1154,8 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(800, 1500);
       addTearDown(tester.view.reset);
+      final store = OfflineStore(NativeDatabase.memory());
+      addTearDown(store.close);
       final repo = ScriptedCatalog((scope, _) async {
         final pinyin = scope.kind == 'pinyin';
         return QuestionCatalogPage(
@@ -1176,6 +1179,9 @@ void main() {
         families: () async => [family],
         overrides: [
           authAccountIdProvider.overrideWith((ref) => ref.watch(account)),
+          childWorksheetReceiptsProvider.overrideWithValue(
+            ChildWorksheetReceipts(store),
+          ),
           familyRepositoryProvider.overrideWithValue(
             pins ?? WorksheetPinRepository(),
           ),
@@ -1234,7 +1240,15 @@ void main() {
         expect(find.text('2. 写出“银行”的拼音。\n语境：我去银行存钱。'), findsOneWidget);
         expect(find.textContaining('不应展示'), findsNothing);
         expect(find.text('生成历史'), findsNothing);
-        await tap(tester, find.byTooltip('上移第2题'));
+        final start = tester.getCenter(find.byTooltip('拖动第1题排序'));
+        final end = tester.getCenter(find.byTooltip('拖动第2题排序'));
+        await tester.timedDragFrom(
+          start,
+          end - start + const Offset(0, 24),
+          const Duration(milliseconds: 600),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('2. 【AI生成·家长已审核】7 + 2 = ?'), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
         await tap(tester, find.text('查看练习卷（2）'));
@@ -1316,7 +1330,7 @@ void main() {
           works.questionLists,
           List.filled(2, ['question-2', 'question-1']),
         );
-        expect(works.generated, List.filled(2, ScriptedChildWorksheets.id));
+        expect(works.generated, List.filled(2, works.id));
         for (final button in ['下载保存', '打印', '分享文件']) {
           await tap(tester, find.text(button));
         }

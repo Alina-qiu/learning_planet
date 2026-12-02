@@ -430,6 +430,7 @@ class OfflineStore extends GeneratedDatabase {
     if (key == 'native-image-picker' ||
         key.startsWith('creation:') ||
         key.startsWith('ai-request:') ||
+        key.startsWith('child-worksheet:') ||
         key.startsWith('economy-command:') ||
         key.startsWith('economy-view:') ||
         key.startsWith('task-note:') ||
