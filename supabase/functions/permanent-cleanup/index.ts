@@ -36,8 +36,10 @@ Deno.serve(async (request) => {
     const body = JSON.parse(text);
     if (body.mode === 'drain') {
       if (!trusted) return new Response('{}', { status: 403, headers });
-      const { error: retentionError } = await admin.rpc('enqueue_expired_worksheets');
-      if (retentionError) throw new Error('RETENTION_DISPATCH_FAILED');
+      const [worksheets, originals] = await Promise.all([
+        admin.rpc('enqueue_expired_worksheets'),
+        admin.rpc('enqueue_expired_original_images'),
+      ]);
       const { data: ids, error } = await admin.rpc('pending_cleanup_jobs');
       if (error) throw new Error('DISPATCH_FAILED');
       EdgeRuntime.waitUntil((async () => {
@@ -49,6 +51,8 @@ Deno.serve(async (request) => {
           await runCleanup(claim, deadline);
         }
       })());
+      // Already authorized jobs still run when one source cannot enqueue new work.
+      if (worksheets.error || originals.error) throw new Error('RETENTION_DISPATCH_FAILED');
       return new Response(JSON.stringify({ status: 'accepted', jobs: (ids ?? []).length }), { status: 202, headers });
     }
     if (typeof body.job_id !== 'string' || !/^[0-9a-f-]{36}$/.test(body.job_id)) {

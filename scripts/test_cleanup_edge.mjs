@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 assert.ok(Number(process.versions.node.split('.')[0])>=22,'Edge HTTP smoke requires Node22+');
 const id='10000000-0000-0000-0000-000000000001',draft='20000000-0000-0000-0000-000000000001';
 const path=`${id}/${draft}/original.jpg`,secret='local-test-only-service-key';
-let exists=true,status='queued',removes=0,checks=0,failRemove=true;
+let exists=true,status='queued',removes=0,checks=0,failRemove=true,originalScans=0,failOriginalScan=true;
 const mock=createServer(async(request,response)=>{
   const buffers=[]; for await(const value of request) buffers.push(value);
   const text=Buffer.concat(buffers).toString();
@@ -35,6 +35,10 @@ const mock=createServer(async(request,response)=>{
     checks++;response.writeHead(exists?200:404,{'Content-Type':'application/json'});return response.end();
   }
   if(route==='/rest/v1/rpc/enqueue_expired_worksheets') return reply(200,0);
+  if(route==='/rest/v1/rpc/enqueue_expired_original_images') {
+    assert.equal(authorization,`Bearer ${secret}`); originalScans++;
+    return failOriginalScan ? reply(409,{code:'55P03',message:'local lock timeout'}) : reply(200,0);
+  }
   if(route==='/rest/v1/rpc/pending_cleanup_jobs') return reply(200,status==='completed'?[]:[id]);
   reply(404,{message:'unexpected route '+route});
 });
@@ -71,8 +75,13 @@ try {
   assert.equal((await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer parent-token'},body:JSON.stringify({job_id:id,manifest:[{path:'untrusted'}]})})).status,202);
   await waitFor('failed');assert.equal(exists,true);assert.equal(checks,0);
   failRemove=false;
-  assert.equal((await fetch(endpoint,{method:'POST',headers:{Authorization:`Bearer ${secret}`},body:JSON.stringify({mode:'drain'})})).status,202);
+  assert.equal(originalScans,0);
+  const drain=()=>fetch(endpoint,{method:'POST',headers:{Authorization:`Bearer ${secret}`},body:JSON.stringify({mode:'drain'})});
+  assert.equal((await drain()).status,503);
   await waitFor('completed');assert.equal(removes,2);assert.equal(checks,1);
+  failOriginalScan=false;
+  assert.equal((await drain()).status,202);
+  assert.equal(originalScans,2);
   const replay=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer parent-token'},body:JSON.stringify({job_id:id})});
   assert.equal(replay.status,200);assert.equal((await replay.json()).status,'completed');assert.equal(removes,2);
   console.log('Cleanup Edge HTTP smoke passed: actual SDK DELETE, expected404 verification, failed retry, trusted drain and replay. Only local mocked Storage/Auth/RPC were accessed.');

@@ -282,6 +282,19 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020097_untimed_task_completion.sql', ['097: saved original and processed image before storage policy support', async () => {
+    await clearIdentity();
+    const id = randomUUID(), question = randomUUID(), folder = data.pendingFamily+'/'+id;
+    data.legacyPhoto = {id, original:folder+'/original.jpg', processed:folder+'/processed.jpg'};
+    await client.query("insert into public.wrong_questions(id,child_id,subject,final_text) values($1,$2,'math','Legacy photo stem')",
+      [question,data.pendingChild]);
+    await client.query(`insert into public.question_ocr_drafts(id,owner_id,child_id,status,question_id,original_path,processed_path,created_at)
+      values($1,$2,$3,'saved',$4,$5,$6,now()-interval '2 years')`,
+      [id,pendingOwner,data.pendingChild,question,data.legacyPhoto.original,data.legacyPhoto.processed]);
+    await client.query("insert into storage.objects(bucket_id,name) values('wrong-question-images',$1),('wrong-question-images',$2)",
+      [data.legacyPhoto.original,data.legacyPhoto.processed]);
+    await capture('question_ocr_drafts','id=$1',[id]);
+  }]],
   ['202612020096_report_knowledge_mastery.sql', ['096: untimed task still requires a start before check-off upgrade', async () => {
     const user = randomUUID();
     await clearIdentity();
@@ -491,6 +504,18 @@ try {
     report.historicalRowComparisons = compared;
     report.historicalTables = [...new Set(saved.map(snapshot => snapshot.table))].sort();
     await authorize();
+  });
+  await check('originals from before configurable retention survive upgrade and a real maintenance scan by default', async () => {
+    await login(pendingOwner);
+    await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
+    assert.deepEqual(await scalar('select public.get_original_image_retention($1)', [data.pendingFamily]),
+      {family_id:data.pendingFamily,can_edit:true,retention_days:null,version:0});
+    await asAiWorker();
+    assert.equal(await scalar('select public.enqueue_expired_original_images()'),0);
+    await clearIdentity();
+    const {id,original,processed} = data.legacyPhoto;
+    assert.equal(await scalar("select count(*)::int from storage.objects where bucket_id='wrong-question-images' and name=any($1)",[[original,processed]]),2);
+    assert.equal(await scalar('select count(*)::int from public.cleanup_jobs where $1=any(draft_ids)',[id]),0);
   });
   await check('an older client can inspect, retry and cancel its original review reminder after upgrade', async () => {
     await login(snoozeOwner);
