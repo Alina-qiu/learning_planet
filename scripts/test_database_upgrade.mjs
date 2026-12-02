@@ -753,8 +753,10 @@ try {
     await scalar("select public.verify_parent_pin($1,'2468')", [family]);
     assert.equal(historicalWorksheets.length, 9);
     for (const prior of historicalWorksheets) {
+      await assert.rejects(client.query('select public.read_child_worksheet($1,$2)',[prior.child_id,prior.id]),{code:'42501'});
       const result = await scalar('select public.claim_worksheet($1)', [prior.id]);
       const current = await scalar('select to_jsonb(j) from public.worksheet_jobs j where id=$1', [prior.id]);
+      assert.equal(current.child_copy,false);
       if (prior.status === 'queued') {
         assert.equal(result.status, 'claimed');
         assert.equal(current.renderer_version, RENDERER_VERSION);
@@ -762,7 +764,7 @@ try {
         assert.deepEqual(current.question_ids, prior.question_ids);
       } else {
         assert.equal(result.status, prior.status);
-        assert.deepEqual(current, prior);
+        assert.deepEqual(current, {...prior,child_copy:false});
       }
     }
     await authorize();
