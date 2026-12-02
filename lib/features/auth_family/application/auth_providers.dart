@@ -1,10 +1,15 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/config/app_config.dart';
 import '../data/auth_repository.dart';
 import '../domain/auth_session.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>(
   (ref) => throw UnimplementedError('AuthRepository must be overridden.'),
+);
+
+final localMailboxProvider = Provider<bool>(
+  (ref) => AppConfig.fromEnvironment().localBackend,
 );
 
 final authSessionProvider = StreamProvider<AuthSession?>((ref) {

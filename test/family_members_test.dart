@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/data/email_otp.dart';
 import 'package:learning_planet/features/auth_family/data/family_members_repository.dart';
 import 'package:learning_planet/features/auth_family/domain/auth_session.dart';
 import 'package:learning_planet/features/auth_family/presentation/family_members_screen.dart';
@@ -384,12 +385,14 @@ void main() {
     WidgetTester tester, {
     _Auth? auth,
     double scale = 1,
+    bool local = false,
   }) async {
     final source = auth ?? _Auth();
     addTearDown(source.changes.close);
     final container = ProviderContainer(
       overrides: [
         authRepositoryProvider.overrideWithValue(source),
+        localMailboxProvider.overrideWithValue(local),
         familyRepositoryProvider.overrideWithValue(
           fixture.FakeFamilyRepository.withChild(),
         ),
@@ -423,6 +426,28 @@ void main() {
     );
     return container;
   }
+
+  testWidgets(
+    'local invitation must target an address that can sign in to this mailbox',
+    (tester) async {
+      await show(tester, local: true);
+      final field = find.byType(TextFormField);
+      await tester.enterText(field, 'parent@school.invalid');
+      await tester.ensureVisible(find.text('创建邀请'));
+      await tester.tap(find.text('创建邀请'));
+      await tester.pumpAndSettle();
+      expect(find.text(localEmailHint), findsOneWidget);
+      expect(remote.calls, isEmpty);
+      await tester.enterText(field, ' NEXT+1@example.test ');
+      await tester.ensureVisible(find.text('创建邀请'));
+      await databaseAction(tester, () => tester.tap(find.text('创建邀请')));
+      final request = (await tester.runAsync(
+        () => repository.pending('family'),
+      ))!;
+      expect(request.command['email'], 'next+1@example.test');
+      expect(remote.applied, 1);
+    },
+  );
 
   testWidgets('ordinary parent can read roster without invitation controls', (
     tester,
@@ -478,7 +503,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('请输入有效邮箱'), findsOneWidget);
       expect(remote.calls, isEmpty);
-      await tester.enterText(find.byType(TextFormField), ' NEW@example.test ');
+      await tester.enterText(
+        find.byType(TextFormField),
+        ' NEW@school.invalid ',
+      );
       remote.loseReply = true;
       await databaseAction(tester, () => tester.tap(find.text('创建邀请')));
       expect(find.text('核对结果'), findsOneWidget);
@@ -486,7 +514,7 @@ void main() {
       final request = (await tester.runAsync(
         () => repository.pending('family'),
       ))!;
-      expect(request.command['email'], 'new@example.test');
+      expect(request.command['email'], 'new@school.invalid');
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       await show(tester);

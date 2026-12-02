@@ -41,7 +41,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String? _validateEmail(String? value) {
     final email = normalizedLoginEmail(value ?? '');
     if (email.isEmpty) return '请输入邮箱地址';
-    return validLoginEmail(email) ? null : '请输入有效的邮箱地址';
+    final local = ref.read(localMailboxProvider);
+    return validLoginEmail(email, localMailbox: local)
+        ? null
+        : local
+        ? localEmailHint
+        : '请输入有效的邮箱地址';
   }
 
   void _startCooldown() {
@@ -83,11 +88,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     try {
       await repository.sendEmailOtp(email);
       if (_current(repository, revision)) {
-        setState(() => _message = '请检查邮箱并输入验证码，也可以查看垃圾邮件文件夹。');
+        setState(
+          () => _message = ref.read(localMailboxProvider)
+              ? '验证码已发送到电脑上的测试信箱。'
+              : '请检查邮箱并输入验证码，也可以查看垃圾邮件文件夹。',
+        );
       }
     } catch (error) {
       if (_current(repository, revision)) {
-        setState(() => _message = emailOtpError(error, verifying: false));
+        setState(
+          () => _message = emailOtpError(
+            error,
+            verifying: false,
+            localMailbox: ref.read(localMailboxProvider),
+          ),
+        );
       }
     } finally {
       if (mounted && revision == _revision) setState(() => _busy = false);
@@ -115,7 +130,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       // AuthGate opens the family only after the repository commits a session.
     } catch (error) {
       if (_current(repository, revision)) {
-        setState(() => _message = emailOtpError(error, verifying: true));
+        setState(
+          () => _message = emailOtpError(
+            error,
+            verifying: true,
+            localMailbox: ref.read(localMailboxProvider),
+          ),
+        );
       }
     } finally {
       if (mounted && revision == _revision) setState(() => _busy = false);
@@ -139,7 +160,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 12),
-                const Text('使用家长邮箱接收一次性验证码。', textAlign: TextAlign.center),
+                Text(
+                  ref.watch(localMailboxProvider)
+                      ? '本机试用请用 @example.test 测试邮箱，例如 parent@example.test。每位家长使用自己的测试地址。'
+                      : '使用家长邮箱接收一次性验证码。',
+                  textAlign: TextAlign.center,
+                ),
                 const SizedBox(height: 28),
                 if (_targetEmail == null)
                   Form(
@@ -191,11 +217,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       enableSuggestions: false,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       maxLength: 10,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: '邮箱验证码',
-                        helperText: '输入邮件中的6至10位数字',
+                        helperText: ref.watch(localMailboxProvider)
+                            ? '输入电脑显示的验证码'
+                            : '输入邮件中的6至10位数字',
                         helperMaxLines: 2,
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
                       ),
                       validator: (value) => validEmailOtp(value?.trim() ?? '')
                           ? null
@@ -203,6 +231,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       onFieldSubmitted: (_) => _verify(),
                     ),
                   ),
+                  if (ref.watch(localMailboxProvider)) ...[
+                    const SizedBox(height: 12),
+                    const Text('在电脑的项目目录另开 PowerShell，运行以下命令读取 8 位验证码。'),
+                    SelectableText(
+                      "./scripts/local_backend.ps1 -Command mail -Email '$_targetEmail'",
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   FilledButton(
                     onPressed: _busy ? null : _verify,

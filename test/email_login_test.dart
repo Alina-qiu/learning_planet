@@ -402,7 +402,11 @@ void main() {
     },
   );
 
-  Future<LoginFake> mount(WidgetTester tester, {bool app = false}) async {
+  Future<LoginFake> mount(
+    WidgetTester tester, {
+    bool app = false,
+    bool local = false,
+  }) async {
     final fake = LoginFake();
     addTearDown(fake.changes.close);
     await tester.pumpWidget(
@@ -413,7 +417,10 @@ void main() {
               taskRepository: fixture.FakeTaskRepository(),
             )
           : ProviderScope(
-              overrides: [authRepositoryProvider.overrideWithValue(fake)],
+              overrides: [
+                authRepositoryProvider.overrideWithValue(fake),
+                localMailboxProvider.overrideWithValue(local),
+              ],
               child: const MaterialApp(home: LoginScreen()),
             ),
     );
@@ -429,6 +436,54 @@ void main() {
     await tester.tap(find.text(existing ? '已有验证码' : '发送验证码'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'local login rejects unreachable mail and names the selected mailbox in the computer command',
+    (tester) async {
+      final fake = await mount(tester, local: true);
+      final field = find.widgetWithText(TextFormField, '家长邮箱');
+      expect(find.textContaining('parent@example.test'), findsOneWidget);
+      await tester.enterText(field, 'parent@school.invalid');
+      for (final label in ['发送验证码', '已有验证码']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(find.text(localEmailHint), findsOneWidget);
+      }
+      expect(fake.sent, isEmpty);
+      await tester.enterText(field, ' 家长@example.test ');
+      await tester.tap(find.text('发送验证码'));
+      await tester.pumpAndSettle();
+      expect(fake.sent, isEmpty);
+      await tester.enterText(field, ' FAMILY.TWO+1@example.test ');
+      await tester.tap(find.text('发送验证码'));
+      await tester.pumpAndSettle();
+      expect(fake.sent, ['family.two+1@example.test']);
+      expect(
+        find.text(
+          "./scripts/local_backend.ps1 -Command mail -Email 'family.two+1@example.test'",
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('垃圾邮件'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('hosted email keeps the inbox flow for ordinary addresses', (
+    tester,
+  ) async {
+    final fake = await mount(tester);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '家长邮箱'),
+      'parent@school.invalid',
+    );
+    await tester.tap(find.text('发送验证码'));
+    await tester.pumpAndSettle();
+    expect(fake.sent, ['parent@school.invalid']);
+    expect(find.textContaining('垃圾邮件'), findsOneWidget);
+    expect(find.textContaining('local_backend.ps1'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'existing code can log in through the app without requesting another email',

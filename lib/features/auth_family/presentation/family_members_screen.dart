@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../application/auth_providers.dart';
 import '../application/family_providers.dart';
+import '../data/email_otp.dart';
 import '../data/family_members_repository.dart';
 import 'parent_mode_prompt.dart';
 
@@ -396,6 +397,8 @@ class _FamilyMembersScreenState extends ConsumerState<FamilyMembersScreen> {
                     Text('邀请家长', style: Theme.of(context).textTheme.titleLarge),
                     const SizedBox(height: 8),
                     const Text('邀请有效期7天，对方使用此邮箱登录后自动加入。本页不会发送邮件，请自行告知对方。'),
+                    if (ref.watch(localMailboxProvider))
+                      const Text('本机试用请邀请对方自己的 @example.test 测试邮箱。'),
                     const SizedBox(height: 12),
                     Form(
                       key: _form,
@@ -408,13 +411,15 @@ class _FamilyMembersScreenState extends ConsumerState<FamilyMembersScreen> {
                           labelText: '家长邮箱',
                           errorMaxLines: 2,
                         ),
-                        validator: (value) =>
-                            (value ?? '').trim().length <= 254 &&
-                                RegExp(
-                                  r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                                ).hasMatch((value ?? '').trim())
-                            ? null
-                            : '请输入有效邮箱',
+                        validator: (value) {
+                          final local = ref.read(localMailboxProvider);
+                          final email = normalizedLoginEmail(value ?? '');
+                          return validLoginEmail(email, localMailbox: local)
+                              ? null
+                              : local
+                              ? localEmailHint
+                              : '请输入有效邮箱';
+                        },
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -428,7 +433,7 @@ class _FamilyMembersScreenState extends ConsumerState<FamilyMembersScreen> {
                                   FocusManager.instance.primaryFocus?.unfocus();
                                   _change({
                                     'kind': 'invite',
-                                    'email': _email.text.trim().toLowerCase(),
+                                    'email': normalizedLoginEmail(_email.text),
                                   });
                                 }
                               },
