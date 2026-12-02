@@ -314,6 +314,23 @@ void main() {
         if (r.url.path.endsWith('/request_worksheet_cleanup')) {
           return MockSupabase.json(r, mismatch ? 'other' : job);
         }
+        if (r.url.path.endsWith('/cleanup_jobs')) {
+          return MockSupabase.json(
+            r,
+            mismatch
+                ? []
+                : [
+                    {
+                      'id': job,
+                      'child_id': child,
+                      'owner_id': MockSupabase.firstUser,
+                      'scope': 'worksheets',
+                      'worksheet_ids': [worksheet],
+                      'status': 'queued',
+                    },
+                  ],
+          );
+        }
         if (r.url.path.endsWith('/worksheet-render')) {
           return MockSupabase.json(r, {
             'id': body['worksheet_id'],
@@ -345,13 +362,123 @@ void main() {
         throwsStateError,
       );
       expect(backend.calls.length, before + 1);
-      await expectLater(repo.delete(worksheet, job), throwsStateError);
+      await expectLater(
+        repo.cleanup(child, worksheet, requestId: job),
+        throwsStateError,
+      );
       mismatch = false;
-      await repo.delete(worksheet, job);
+      await repo.cleanup(child, worksheet, requestId: job);
       expect(MockSupabase.body(backend.calls.last), {'job_id': job});
       backend.handle = (r) =>
           MockSupabase.json(r, {'id': worksheet, 'status': 'failed'});
       await expectLater(repo.generate(worksheet), throwsStateError);
+    },
+  );
+  test(
+    'worksheet cleanup resumes only the actual single-file job for this parent and child',
+    () async {
+      final repo = SupabaseWorksheetRepository(backend.client);
+      var oldJob = <String, dynamic>{
+        'id': job,
+        'child_id': child,
+        'owner_id': MockSupabase.firstUser,
+        'scope': 'worksheets',
+        'worksheet_ids': [worksheet],
+        'status': 'failed',
+      };
+      var edgeStatus = 'queued';
+      var replyId = job;
+      final newRequests = <String>[], dispatches = <String>[];
+      backend.handle = (r) {
+        final body = MockSupabase.body(r);
+        if (r.url.path.endsWith('/request_worksheet_cleanup')) {
+          newRequests.add(body['request_id'] as String);
+          return MockSupabase.json(r, job);
+        }
+        if (r.url.path.endsWith('/cleanup_jobs')) {
+          expect(r.url.queryParameters['child_id'], 'eq.$child');
+          expect(r.url.queryParameters['worksheet_ids'], contains(worksheet));
+          return MockSupabase.json(r, [oldJob]);
+        }
+        dispatches.add(body['job_id'] as String);
+        return MockSupabase.json(r, {'job_id': replyId, 'status': edgeStatus});
+      };
+      // A prior device already obtained a receipt while this one saw "ready".
+      expect(
+        await repo.cleanup(child, worksheet, requestId: 'new-key'),
+        WorksheetCleanupResult.queued,
+      );
+      edgeStatus = 'running';
+      expect(
+        await repo.cleanup(child, worksheet),
+        WorksheetCleanupResult.running,
+      );
+      expect(newRequests, ['new-key']);
+      expect(dispatches, [job, job]);
+      replyId = 'unrelated';
+      await expectLater(repo.cleanup(child, worksheet), throwsStateError);
+      dispatches.clear();
+      oldJob['owner_id'] = MockSupabase.secondUser;
+      expect(
+        await repo.cleanup(child, worksheet),
+        WorksheetCleanupResult.otherParent,
+      );
+      oldJob['owner_id'] = MockSupabase.firstUser;
+      oldJob['scope'] = 'questions';
+      expect(
+        await repo.cleanup(child, worksheet),
+        WorksheetCleanupResult.relatedCleanup,
+      );
+      oldJob['scope'] = 'worksheets';
+      oldJob['worksheet_ids'] = [worksheet, 'second-sheet'];
+      expect(
+        await repo.cleanup(child, worksheet),
+        WorksheetCleanupResult.relatedCleanup,
+      );
+      oldJob['status'] = 'completed';
+      expect(
+        await repo.cleanup(child, worksheet),
+        WorksheetCleanupResult.completed,
+      );
+      oldJob['child_id'] = 'different-child';
+      await expectLater(repo.cleanup(child, worksheet), throwsStateError);
+      expect(dispatches, isEmpty);
+      expect(newRequests, ['new-key']);
+    },
+  );
+  test(
+    'a withdrawn parent grant while looking up a worksheet prevents worker dispatch',
+    () async {
+      final repo = SupabaseWorksheetRepository(backend.client);
+      var allowed = true;
+      backend.handle = (r) {
+        expect(r.url.path, endsWith('/cleanup_jobs'));
+        allowed = false;
+        return MockSupabase.json(r, [
+          {
+            'id': job,
+            'child_id': child,
+            'owner_id': MockSupabase.firstUser,
+            'scope': 'worksheets',
+            'worksheet_ids': [worksheet],
+            'status': 'failed',
+          },
+        ]);
+      };
+      await expectLater(
+        repo.cleanup(
+          child,
+          worksheet,
+          checkAccess: () {
+            if (!allowed) throw StateError('expired');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(
+        backend.calls.where((r) => r.url.path.endsWith('/permanent-cleanup')),
+        isEmpty,
+      );
     },
   );
   test(

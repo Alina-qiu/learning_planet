@@ -124,7 +124,10 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
     super.dispose();
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(
+    Future<void> Function() action, {
+    String? failureMessage,
+  }) async {
     if (_busy || !_canAct) return;
     setState(() => _busy = true);
     try {
@@ -132,7 +135,11 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
     } catch (error) {
       if (mounted && _canAct) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('尚未确认完成：$error。请在历史记录重试同一份组卷，不会重复建卷或扣费。')),
+          SnackBar(
+            content: Text(
+              failureMessage ?? '尚未确认完成：$error。请在历史记录重试同一份组卷，不会重复建卷或扣费。',
+            ),
+          ),
         );
       }
     } finally {
@@ -143,34 +150,46 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
     }
   }
 
-  Future<void> _delete(String id) async {
+  Future<void> _delete(String id, {required bool recovering}) async {
     if (_busy || !_canAct) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('永久删除 PDF？'),
-        content: const Text(
-          '将清除服务端 PDF 和题目、答案快照，无法恢复。已下载或分享的外部副本无法远程删除。正在生成的文件需等待旧进程结束后清理。',
+    if (!recovering) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('永久删除 PDF？'),
+          content: const Text(
+            '将清除服务端 PDF 和题目、答案快照，无法恢复。已下载或分享的外部副本无法远程删除。正在生成的文件需等待旧进程结束后清理。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('确认永久删除'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('确认永久删除'),
-          ),
-        ],
-      ),
-    );
-    if (!_canAct || confirmed != true) return;
+      );
+      if (!_canAct || confirmed != true) return;
+    }
     await _run(() async {
-      final key = _deleteKeys.putIfAbsent(id, () => const Uuid().v4());
-      await ref.read(worksheetRepositoryProvider).delete(id, key);
+      final result = await ref
+          .read(worksheetRepositoryProvider)
+          .cleanup(
+            widget.childId,
+            id,
+            requestId: recovering
+                ? null
+                : _deleteKeys.putIfAbsent(id, () => const Uuid().v4()),
+            checkAccess: () {
+              if (!_canAct) throw StateError('家长授权已变化');
+            },
+          );
       final access = _openedAccess;
-      if (_allowed && access != null) {
+      if (mounted && _canAct && access != null) {
         ref.invalidate(
           worksheetBytesProvider((
             job: id,
@@ -178,8 +197,20 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
             access: access,
           )),
         );
+        final message = switch (result) {
+          WorksheetCleanupResult.queued => '清理任务已排队，生成历史会继续更新。',
+          WorksheetCleanupResult.running => '正在清理这份练习卷，生成历史会继续更新。',
+          WorksheetCleanupResult.completed => '这份练习卷已清理完成。',
+          WorksheetCleanupResult.otherParent =>
+            '这份练习卷已有其他家长的清理记录。可在此查看进度，由发起家长重试。',
+          WorksheetCleanupResult.relatedCleanup =>
+            '这份练习卷已纳入关联清理，请到错题本的清理记录查看原任务。',
+        };
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
-    });
+    }, failureMessage: '暂时无法确认清理进度。请刷新生成历史，再查询这份练习卷。');
   }
 
   Future<void> _create() => _run(() async {
@@ -721,7 +752,9 @@ class _WorksheetScreenState extends ConsumerState<_WorksheetBuilder> {
                   ),
                 if (status != 'deleted')
                   TextButton(
-                    onPressed: _busy ? null : () => _delete(id),
+                    onPressed: _busy
+                        ? null
+                        : () => _delete(id, recovering: status == 'deleting'),
                     child: Text(
                       status == 'deleting' ? '查询 / 重试清理' : '永久删除 PDF',
                     ),

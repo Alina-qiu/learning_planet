@@ -25,10 +25,18 @@ class FakeWorksheet implements WorksheetRepository {
   String expiresAt = '2099-01-01T00:00:00Z';
   String? generated;
   final deletes = <String>[];
+  bool deleting = false;
   @override
-  Future<void> delete(String id, String key) async {
-    deletes.add('$id:$key');
+  Future<WorksheetCleanupResult> cleanup(
+    String child,
+    String id, {
+    String? requestId,
+    void Function()? checkAccess,
+  }) async {
+    checkAccess?.call();
+    deletes.add('$id:$requestId');
     if (fail) throw StateError('delete acknowledgement lost');
+    return WorksheetCleanupResult.queued;
   }
 
   @override
@@ -57,7 +65,7 @@ class FakeWorksheet implements WorksheetRepository {
         {
           'id': 'job',
           'config': {'title': '已生成卷'},
-          'status': 'ready',
+          'status': deleting ? 'deleting' : 'ready',
           'progress': 100,
           'pages': 2,
           'expires_at': expiresAt,
@@ -270,6 +278,23 @@ void main() {
       }
       expect(repo.deletes.length, 2);
       expect(repo.deletes.first, repo.deletes.last);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'reopening the history recovers a deleting worksheet without making a fresh request',
+    (tester) async {
+      final repo = FakeWorksheet()
+        ..ready = true
+        ..deleting = true;
+      await mount(tester, repo);
+      await tester.tap(find.text('生成历史'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查询 / 重试清理'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认永久删除'), findsNothing);
+      expect(repo.deletes, ['job:null']);
+      expect(find.text('清理任务已排队，生成历史会继续更新。'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -15,9 +15,22 @@ abstract interface class WorksheetRepository {
     String key,
   );
   Future<void> generate(String id);
-  Future<void> delete(String id, String key);
+  Future<WorksheetCleanupResult> cleanup(
+    String child,
+    String id, {
+    String? requestId,
+    void Function()? checkAccess,
+  });
   Future<List<Map<String, dynamic>>> history(String child);
   Future<Uint8List> download(String id, String child);
+}
+
+enum WorksheetCleanupResult {
+  queued,
+  running,
+  completed,
+  otherParent,
+  relatedCleanup,
 }
 
 final worksheetRepositoryProvider = Provider<WorksheetRepository>((ref) {
@@ -70,31 +83,83 @@ class SupabaseWorksheetRepository implements WorksheetRepository {
   SupabaseWorksheetRepository(this.client);
   final SupabaseClient client;
   @override
-  Future<void> delete(String id, String key) async {
+  Future<WorksheetCleanupResult> cleanup(
+    String child,
+    String id, {
+    String? requestId,
+    void Function()? checkAccess,
+  }) async {
     final owner = client.auth.currentUser?.id;
     if (owner == null) throw StateError('请先登录');
-    final job = await client
-        .rpc<String>(
-          'request_worksheet_cleanup',
-          params: {
-            'target_worksheet_id': id,
-            'request_id': key,
-            'confirmation': '永久删除',
-          },
-        )
+    void verifyAccess() {
+      if (client.auth.currentUser?.id != owner) throw StateError('登录账号已变化');
+      checkAccess?.call();
+    }
+
+    verifyAccess();
+    String? receipt;
+    if (requestId != null) {
+      receipt = await client
+          .rpc<String>(
+            'request_worksheet_cleanup',
+            params: {
+              'target_worksheet_id': id,
+              'request_id': requestId,
+              'confirmation': '永久删除',
+            },
+          )
+          .timeout(const Duration(seconds: 15));
+      verifyAccess();
+    }
+    // A worksheet can already belong to another parent's or a wider cleanup.
+    // Recover by its persisted scope before deciding whether to run the worker.
+    var query = client
+        .from('cleanup_jobs')
+        .select('id,child_id,scope,owner_id,worksheet_ids,status')
+        .eq('child_id', child)
+        .contains('worksheet_ids', [id]);
+    if (receipt != null) query = query.eq('id', receipt);
+    final rows = await query
+        .order('created_at', ascending: false)
+        .order('id', ascending: false)
+        .limit(1)
         .timeout(const Duration(seconds: 15));
-    if (client.auth.currentUser?.id != owner) throw StateError('登录账号已变化');
-    if (job != key) throw StateError('清理回执不匹配，请查询原申请');
+    verifyAccess();
+    final row = rows.singleOrNull;
+    final job = row?['id'];
+    final sheets = row?['worksheet_ids'];
+    if (row == null ||
+        job is! String ||
+        row['child_id'] != child ||
+        sheets is! List ||
+        !sheets.contains(id) ||
+        (receipt != null && receipt != job)) {
+      throw StateError('未找到这份练习卷的清理记录，请刷新生成历史');
+    }
+    if (row['status'] == 'completed') return WorksheetCleanupResult.completed;
+    if (row['scope'] != 'worksheets' ||
+        sheets.length != 1 ||
+        row['status'] == 'superseded') {
+      return WorksheetCleanupResult.relatedCleanup;
+    }
+    if (row['owner_id'] != owner) return WorksheetCleanupResult.otherParent;
+    if (!const {'queued', 'running', 'failed'}.contains(row['status'])) {
+      throw StateError('清理状态待确认，请刷新生成历史');
+    }
     final response = await client.functions
         .invoke('permanent-cleanup', body: {'job_id': job})
         .timeout(const Duration(seconds: 20));
-    if (client.auth.currentUser?.id != owner) throw StateError('登录账号已变化');
+    verifyAccess();
     final data = response.data as Map?;
-    if (!const {200, 202}.contains(response.status) ||
-        data?['job_id'] != key ||
-        !const {'running', 'completed'}.contains(data?['status'])) {
+    if (!const {200, 202}.contains(response.status) || data?['job_id'] != job) {
       throw StateError('清理尚未确认，请重试同一记录');
     }
+    return switch (data?['status']) {
+      'queued' => WorksheetCleanupResult.queued,
+      'running' => WorksheetCleanupResult.running,
+      'completed' => WorksheetCleanupResult.completed,
+      _ => throw StateError('清理尚未确认，请重试同一记录'),
+    };
   }
 
   @override
