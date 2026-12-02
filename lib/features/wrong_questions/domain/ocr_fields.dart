@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 const ocrFieldLabels = <String, String>{
   'prompt': '题干',
   'options': '选项',
@@ -38,6 +40,27 @@ String _section(String name) => switch (name.toLowerCase()) {
   _ => 'answer',
 };
 
+bool _overlappingRowEnds(Object? first, Object? second) {
+  if (first is! List ||
+      second is! List ||
+      first.length != 4 ||
+      second.length != 4 ||
+      !first.every((n) => n is num && n.isFinite) ||
+      !second.every((n) => n is num && n.isFinite)) {
+    return false;
+  }
+  final a = first.cast<num>(), b = second.cast<num>();
+  if (!(a[0] < b[0] && b[0] < a[2] && a[2] < b[2]) ||
+      a[1] >= a[3] ||
+      b[1] >= b[3]) {
+    return false;
+  }
+  final width = math.min(a[2] - a[0], b[2] - b[0]);
+  final height = math.max(a[3] - a[1], b[3] - b[1]);
+  return a[2] - b[0] >= width * 0.2 &&
+      math.min(a[3], b[3]) - math.max(a[1], b[1]) >= height * 0.8;
+}
+
 /// Local layout hints only: every unlabelled line is retained. Neither answer
 /// recognition nor a layout hint authorizes a grading answer.
 Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
@@ -60,13 +83,16 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
   final indices = {for (final key in ocrFieldLabels.keys) key: <int>[]};
   final confidence = {for (final key in ocrFieldLabels.keys) key: <double?>[]};
   var section = 'prompt';
+  String? trailingColumn;
   for (var i = 0; i < source.length; i++) {
+    final previousTail = trailingColumn;
+    trailingColumn = null;
     final line = source[i], text = line['text'];
     if (text is! String || text.trim().isEmpty) continue;
     final optionLine = _option.hasMatch(text);
     if (optionLine) section = 'options';
-    void add(String value) {
-      texts[section]!.add(value);
+    void add(String value, {bool repeated = false}) {
+      if (!repeated) texts[section]!.add(value);
       if (indices[section]!.lastOrNull == i) return;
       indices[section]!.add(i);
       final score = line['confidence'];
@@ -78,6 +104,8 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
     }
 
     var start = 0;
+    int? headingStart;
+    var leadingColumn = false;
     for (final token in _tokens.allMatches(text)) {
       final frame = token.namedGroup('open');
       final name = token.namedGroup('framed') ?? token.namedGroup('plain');
@@ -102,11 +130,28 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
               afterChoiceOrAnswer ||
               (start > 0 && content.isEmpty));
       if (!lineStart && !inlineHeading) continue;
-      if (!lineStart) add(start == 0 ? content : content.trimLeft());
+      if (!lineStart) {
+        // ML Kit can return the same printed column as the end of one line
+        // and the start of the next. Keep both rows as confidence evidence.
+        final repeated =
+            previousTail != null &&
+            leadingColumn &&
+            headingStart != null &&
+            text.substring(headingStart, token.start).trimRight() ==
+                previousTail &&
+            _overlappingRowEnds(source[i - 1]['box'], line['box']);
+        add(start == 0 ? content : content.trimLeft(), repeated: repeated);
+      }
       section = _section(name);
+      headingStart = token.start;
+      leadingColumn = lineStart;
       start = token.end;
     }
-    add(start == 0 ? text : text.substring(start).trimLeft());
+    final tail = start == 0 ? text : text.substring(start).trimLeft();
+    add(tail);
+    if (headingStart != null && !leadingColumn && tail.trim().isNotEmpty) {
+      trailingColumn = text.substring(headingStart).trimRight();
+    }
   }
   return {
     ...raw,

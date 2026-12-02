@@ -32,6 +32,76 @@ Future<void> seeOcr(
 
 void main() {
   test(
+    'Android ML Kit overlapping album rows share one printed response and retain both source lines',
+    () {
+      final lines = [
+        {
+          'text': '【题干】计算3+5x3',
+          'box': [174, 208, 651, 255],
+          'confidence': 0.6850141882896423,
+        },
+        {
+          'text': '【选项】A. 18 B.20 【作答】18',
+          'box': [152, 358, 846, 408],
+          'confidence': 0.6545138955116272,
+        },
+        {
+          'text': '【作答】18 【解析】先乘后加',
+          'box': [625, 357, 1242, 411],
+          'confidence': 0.7237723469734192,
+        },
+        {
+          'text': '再检查个位',
+          'box': [148, 484, 383, 531],
+          'confidence': 0.7367187738418579,
+        },
+      ];
+      final original = lines.map((line) => line['text']).join('\n');
+      final result = structureQuestionOcr({'text': original, 'lines': lines});
+      final fields = questionOcrFields(result);
+      expect(result['lines'], lines);
+      expect(result['text'], original);
+      expect(fields['answer'], {
+        'text': '18',
+        'line_indices': [1, 2],
+        'confidence': 0.6545138955116272,
+      });
+      expect(fields['annotation']['text'], '先乘后加\n再检查个位');
+      expect(
+        composeOcrQuestion({
+          for (final key in ocrFieldLabels.keys) key: fields[key]['text'],
+        }),
+        '计算3+5x3\nA. 18 B.20',
+      );
+    },
+  );
+  test(
+    'equal values on separate rows or without exact labelled overlap remain separate',
+    () {
+      const left = [152, 358, 846, 408], right = [625, 357, 1242, 411];
+      for (final (box, second) in <(List<int>?, String)>[
+        ([625, 407, 1242, 461], '【作答】18'),
+        ([850, 357, 1467, 411], '【作答】18'),
+        ([844, 357, 1461, 411], '【作答】18'),
+        (null, '【作答】18'),
+        ([625, 357, 1242], '【作答】18'),
+        (right, '18'),
+        (right, '【学生答案】18'),
+      ]) {
+        final fields = questionOcrFields(
+          structureQuestionOcr({
+            'lines': [
+              {'text': '【选项】A. 18 B.18 【作答】18', 'box': left},
+              {'text': '$second  【解析】再算', 'box': box},
+            ],
+          }),
+        );
+        expect(fields['options']['text'], 'A. 18 B.18');
+        expect(fields['answer']['text'], '18\n18', reason: '$box, $second');
+      }
+    },
+  );
+  test(
     'inline worksheet columns keep the response and explanation out of the exercise',
     () {
       const lines = [
