@@ -2,7 +2,7 @@
 
 ## 当前安装包
 
-本机联调包 `bcce9ea` 支持相册样题的同行字段校对、超长答案提示和旧图片草稿的答案更正。已有家庭继续用原服务和数据目录，当前服务端迁移为 112。孩子可自行生成无答案 PDF，附答案或解析需验证家长 PIN。[本版安装包及录题验收](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请操作](FAMILY_MEMBERS.md)
+本机联调包 `65cb891` 在离线打卡后切换账号时会核对请求身份。已有家庭使用原数据目录升级到服务端迁移 113 后，可查看按复测阶段计算的报告。相册支持逐字段校对，孩子可自行生成无答案 PDF，附答案或解析需验证家长 PIN。[本版安装包与家庭试用](../build/family-retest-report-20261203/DELIVERY.md) · [录题与无答案卷](../build/ocr-worksheet-fields-20261203/DELIVERY.md)
 
 在 Android 模拟器或测试手机上体验完整流程，安装 `app-local-debug.apk`。电脑上用 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭。首次试用时，可以通过 `-TrialDirectory` 选择空间充足的磁盘保存照片和 PDF。普通调试包 `app-debug.apk` 使用独立包名，启动后可查看后端配置提示。[联调 APK](../build/app/outputs/flutter-apk/app-local-debug.apk) · [联调包校验值](../build/app/outputs/flutter-apk/app-local-debug.apk.sha256) · [普通包校验值](../build/app/outputs/flutter-apk/app-debug.apk.sha256) · [安装与登录](LOCAL_DEBUG.md)
 

@@ -10,6 +10,8 @@
 
 本机试用请选择 `app-local-debug.apk`，通过 ADB 转发连接电脑上的服务。在 PowerShell 7 执行 `& ./scripts/local_backend.ps1 -KeepData` 可沿用原目录里的测试家庭、账本和文件。首次试用时工作盘空间不足，可按说明用 `-TrialDirectory` 选择 C 盘目录。普通版 `app-debug.apk` 用于查看服务配置提示。[安装包和校验](docs/ANDROID_BUILD.md) · [启动服务与安装](docs/LOCAL_DEBUG.md)
 
+本机版 `65cb891` 支持家庭离线打卡后退出、原账号重新登录后续传。升级服务后，家长报告只按已判分的第 1、3、7、30 天复测计算正确率。迁移电脑上的试用数据时，可先核验停机副本的每个文件。[家庭试用版与验收记录](build/family-retest-report-20261203/DELIVERY.md)
+
 另一位家长用受邀邮箱登录后，可从首页「更多 → 检查家庭邀请」加入，也可在首次创建家庭前检查。加入后，首页继续显示原来选中的孩子。邀请过期时，由管理员从成员列表续期。[家庭邀请操作](docs/FAMILY_MEMBERS.md) · [本版安装包与验收](build/family-invitations-20261203/DELIVERY.md)
 
 录题时，印在同一行的选项、作答和解析可以分别校对。家长填写的单个标准答案超过 500 字会在提交前提示；旧版已经卡在上传队列的此类图片，可保留原图和识别结果，只改标准答案。[本版 Android 联调包与练习卷样张](build/ocr-worksheet-fields-20261203/DELIVERY.md) · [校对步骤](docs/OCR_FIELD_CORRECTION.md)

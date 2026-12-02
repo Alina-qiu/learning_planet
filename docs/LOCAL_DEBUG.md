@@ -12,7 +12,7 @@
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 112。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。首次试用可以打开错题本，选择一张试卷照片，逐项核对题面和答案，由家长确认后再切回孩子生成无答案卷。整个流程可以保持 AI 关闭。[本版安装包与照片样题](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请](../build/family-invitations-20261203/DELIVERY.md) · [孩子与家长组卷](../build/family-schedule-20261203/device-pdf-final/REPORT.md)
+当前电脑服务使用迁移 113。已有家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。首次试用可以录入一张试卷照片，由家长确认答案，再切回孩子生成无答案卷。家长查看学习报告时，首次订正和后续复测分别统计。整个流程可以保持 AI 关闭。[本版安装包与家庭试用](../build/family-retest-report-20261203/DELIVERY.md) · [照片样题](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [家庭邀请](../build/family-invitations-20261203/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
@@ -89,8 +89,13 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 
 1. 在每台使用中的手机上确认需要保留的离线记录已同步。回到源电脑，在项目目录执行 `& ./scripts/local_backend.ps1 -Command stop`，等待服务正常退出。
 2. 复制启动时传给 `-TrialDirectory` 的整个目录。如果使用的是默认位置，就复制项目根目录下的 `.learning-planet-trial`。包括隐藏文件在内的完整备份包含所有家庭的账号、私有文件和本机签名凭据，请保存在只有服务管理者可访问的位置。给同学家长查阅单个孩子的记录，可在 App 中导出该孩子的 ZIP。
-3. 在目标电脑准备相同版本的项目和兼容的本机服务工具。将备份恢复到一个新的专用目录，再用 `& ./scripts/local_backend.ps1 -KeepData -TrialDirectory <恢复目录>` 启动，将占位符替换为实际路径。若恢复到目标项目根目录下的 `.learning-planet-trial`，可直接执行 `& ./scripts/local_backend.ps1 -KeepData`。启动器会从备份恢复签名配置。
-4. 用原账号打开家庭，核对一张错题原图、最近一项完成任务和孩子的余额。已同步的内容可继续使用。手机上尚未同步的数据仍在原设备。
+3. 两个目录都处于停机状态时，通过下方命令逐个核对文件内容和目录结构。将示例路径替换成实际路径；使用默认源目录时可省略 `-TrialDirectory`。工具会给出不一致的相对路径，按提示重新复制并检查。成功后会显示校验过的文件数。
+4. 在目标电脑准备相同版本的项目和兼容的本机服务工具。将核验过的副本恢复到一个新的专用目录，用 `& ./scripts/local_backend.ps1 -KeepData -TrialDirectory <恢复目录>` 启动。若恢复到项目根目录下的 `.learning-planet-trial`，可直接执行 `& ./scripts/local_backend.ps1 -KeepData`。启动器会从备份恢复签名配置。
+5. 用原账号打开家庭，核对一张错题原图、最近一项完成任务和孩子的余额。已同步的内容可继续使用。手机上尚未同步的数据仍在原设备。
+
+```powershell
+& ./scripts/local_backend.ps1 -Command verify-copy -TrialDirectory 'C:\家庭试用' -CopyDirectory 'E:\家庭试用备份'
+```
 
 本机演练核对了原登录会话、续期登录、家长 PIN、两份图片文件的实际字节和另一家庭的访问权限。恢复后重放同一条任务完成记录，金币和 XP 各仍只有一笔。[恢复用例](../scripts/test_persistent_storage.mjs)
 

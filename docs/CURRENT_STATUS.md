@@ -12,7 +12,11 @@
 | 拼音与组卷 | 从自己的错题和拼音词库选题、排序、生成并导出无答案 PDF。含答案或解析时由家长确认 PIN。 | 当前版 iPhone 上的保存、打印与分享。 |
 | 学习报告与 AI | 查看日、周、月报告。服务端已接入 DeepSeek 分类、相似题和周报，家庭可以保持 AI 关闭。 | 已用本机模拟回复核对流程。真实模型的答案质量与实际用量尚待评测。 |
 
-当前本地试用版 `bcce9ea` 修复了相邻的图片作答标签被印进孩子练习卷的问题。同一张样题经过端侧识别、逐字段校对、家长确认和孩子组卷后，PDF 中只留下题干和选项。旧版因家长标准答案过长而受阻的图片草稿也可以原地更正。家长重新提交后仍是同一道题、同一组图片。[安装包与验收记录](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [新版孩子卷](../build/ocr-worksheet-fields-20261203/downstream/after.pdf)
+当前本地试用版 `65cb891` 在同机轮流登录时将离线任务保留给原家庭。服务端迁移 113 修正了报告的复测正确率。两道题都在首次订正时答对，日、周、月报均显示“暂无数据”；进入后续复测，一对一错时均显示 50%。两户已有家庭升级后保留了订正记录和账本。电脑端试用目录支持在停机复制后核对每个文件。[本版安装与验收](../build/family-retest-report-20261203/DELIVERY.md) · [两户升级结果](../build/family-retest-report-20261203/report-http/results.json)
+
+该版本的 1,199 项 Flutter 测试、505 项数据库检查和 52 项历史升级检查通过。Android 16 模拟器上，签名 Release 的可操作首页三次都在 6 秒内出现，最慢一次的观测上界为 5,507.61 毫秒。[整机冷启动记录](../build/family-retest-report-20261203/performance/verified-results.json)
+
+前版 `bcce9ea` 修复了相邻的图片作答标签被印进孩子练习卷的问题。同一张样题经过端侧识别、逐字段校对、家长确认和孩子组卷后，PDF 中只留下题干和选项。旧版因家长标准答案过长而受阻的图片草稿也可以原地更正。家长重新提交后仍是同一道题、同一组图片。[录题验收记录](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [孩子卷样例](../build/ocr-worksheet-fields-20261203/downstream/after.pdf)
 
 该版 1,196 项 Flutter 测试及静态分析均通过。Android 16 模拟器上，已有家庭的签名 Release 三次冷启动均在 6 秒内显示可操作首页，最慢一次的观测上界为 5,562.06 毫秒。[完整回归](../build/ocr-worksheet-fields-20261203/flutter/flutter-full-result.json) · [三次冷启动](../build/ocr-worksheet-fields-20261203/performance/verified-results.json)
 
@@ -196,7 +200,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | 客户端 | Flutter 3.47.4 / Dart 3.13.3、Riverpod | Android可构建；[iOS Debug/Release](IOS_BUILD.md)已通过CI未签名编译及资源检查，尚未签名或真机运行 |
 | 本机数据 | Drift、SQLite3MultipleCiphers、安全存储 | 有原生模拟器加密检查；真机备份/锁屏/物理清理待验收 |
-| 后端 | Supabase PostgreSQL/Auth/Storage，114 份项目迁移，最新编号 112 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
+| 后端 | Supabase PostgreSQL/Auth/Storage，115 份项目迁移，最新编号 113 | 本机数据库、身份和对象存储已联调，托管项目待准备 |
 | 服务端任务 | Deno Edge Functions、SQL维护任务 | PDF、删除、AI与推送入口已实现；托管Cron、监控告警尚待运行确认 |
 | 图片与OCR | image_picker、端侧图像处理、ML Kit中文识别 | 不通过云OCR识别；真实教材、手写、公式和设备权限待验证 |
 | PDF与拼音 | 服务端确定性PDF、中文字体、拼音规则库；客户端读取原始字节预览和导出 | 已有本机真实PDF证据；系统打印/分享及两端一致性待验收 |
@@ -228,7 +232,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 |---|---|---|
 | ACC-01 邮箱登录/跨端家庭 | [验证码](EMAIL_LOGIN.md)、[真实Auth联调](AUTH_INTEGRATION.md)，`lib/features/auth_family` | 外部收信、云端及Android/iOS同账号实机同步 |
 | ACC-02 多孩子隔离 | Android API 36 已核对首页、余额、错题及奖励归属。iPhone 的配对作业在在线、离线两种情况下从正式页面切换两名孩子。[Android 实测](../build/child-isolation-20261127/DELIVERY.md) · [iPhone 配对流程](../integration_test/cross_device_sync_test.dart) | 目标手机与家庭试用 |
-| ACC-03 离线查看/打卡/同步 | Android 断开本机服务后打卡、切换孩子、结束进程并离线重开。重连后自动同步给原孩子。[离线任务](OFFLINE_TASKS.md) · [双孩子验收](../build/child-isolation-20261127/DELIVERY.md) | 无线网络切换、系统后台调度及目标手机 |
+| ACC-03 离线查看/打卡/同步 | Android 16 模拟器关闭系统 Wi-Fi 和移动网络后可离线打卡、强停重开，恢复 Wi-Fi 后自动补传。另已用同一份加密本机库验证两户轮流登录，各自的待办打卡回到原账号后才结算。[无线切换](../build/radio-reconnect-20261203/verified-results.json) · [两户轮流登录](../build/family-retest-report-20261203/session/REPORT.md) | 目标手机的无线网络、系统后台调度及家庭连续使用 |
 | ACC-04 服务端判奖 | [数据库测试](../scripts/test_database.mjs)、[复习结算](REVIEW_AUTO_COMPLETION.md)，服务器时间/唯一回执 | 云端时钟与真实设备改时场景 |
 | ACC-05 导出/注销 | [孩子导出](CHILD_DATA_EXPORT.md)、[真实删除集成](PRIVACY_INTEGRATION.md) | 托管清理Cron、真实承诺期限及外部已导出副本说明的实机验收 |
 | TSK-01 重复规则/家庭时区 | 迁移 111 修正夏令时调快时任务先到期后开始的问题。纽约的 02:30–03:15 按原来 45 分钟顺延为 03:30–04:15。任务和提醒使用同一个窗口，上海按原钟点执行。[家庭时区](FAMILY_TIMEZONE.md) · [两户升级实测](../build/family-timezone-20261203/DELIVERY.md) | 当前版 Android 与 iPhone 真机提醒。已结算或缺少原配置证据的历史统计沿用旧窗口。 |
@@ -258,7 +262,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | 6.6 拼音练习 | 词条由家长确认。使用新版渲染器时，`lǜ4 shuǐ3` 在题页与答案页均印为 `lǜ shuǐ`，本机已通过真实组卷、下载与逐页核对。[词库](PINYIN_WORD_BANK.md) · [组卷验收](PDF_INTEGRATION.md) | Android 系统打印预览和另存 PDF 已通过；iPhone 系统打印、真实教材与多音字语境仍待验证。 |
 | 6.7 PDF生命周期 | [PDF集成](PDF_INTEGRATION.md)、[永久清理](PERMANENT_CLEANUP.md)、[本机文件恢复](BACKUP_RESTORE.md) | 真实30天保留期限、托管存储/调度与目标环境备份恢复 |
 | 6.8 静态成长与反馈 | [成长](GROWTH_AND_EVENTS.md)、[离线成长](OFFLINE_GROWTH.md)、[反馈](TASK_COMPLETION_FEEDBACK.md) | 目标手机音效/静音/减少动态效果、孩子可用性；未引入战斗数值或学习地图 |
-| 6.9 日/周/月报告 | [学习报告](LEARNING_REPORTS.md)、[AI周报](AI_WEEKLY_REPORTS.md)、`test/monthly_report_test.dart` | 真实数据趋势、模型引用一致性、真实家庭建议反馈 |
+| 6.9 日/周/月报告 | 迁移 113 使用作答时保存的阶段统计复测。日、周、月与月度知识点分布均在已有家庭的本机服务升级后核验，新 AI 周报使用相同依据。[学习报告](LEARNING_REPORTS.md) · [真实接口结果](../build/family-retest-report-20261203/report-http/results.json) | 真实数据趋势、模型引用一致性、真实家庭建议反馈 |
 | 7.1–7.3 AI契约/审核/隐私 | [AI分析](AI_ANALYSIS.md)、[相似题](SIMILAR_QUESTIONS.md)、[上传提示](WORKSHEET_ACCESSIBILITY.md) | 实际供应商配置、预算和保留策略、教材质量评测；端侧自动模糊未实现，PRD将其列为可选 |
 | 8 数据模型/状态机 | 每次升级核对带数据的历史节点、已有账本和仍待处理的请求。[本轮回执](../build/reward-flow-20261201/DELIVERY.md) · [升级用例](../scripts/test_database_upgrade.mjs) · [备份恢复](BACKUP_RESTORE.md) | 托管环境迁移、升级与备份恢复 |
 | 10 通知策略 | [任务本地通知](LOCAL_NOTIFICATIONS.md)、[家长通知](PARENT_NOTIFICATIONS.md)、[远程推送](PARENT_REMOTE_PUSH.md) | iOS后台安静边界、真实APNs送达与系统限制 |
@@ -269,10 +273,10 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | `55ef874` 连接服务端 `d605213` 后，在 Android 16 模拟器 3/3 次于 5.446 秒内显示完整首页。同一客户端上轮测得 75 题错题本 6/6 次于 1.010 秒内显示首题，1.469 秒内点击成功。前版 `9b8b87f` 在 Android 10 模拟器冷启动 11/12 次达标，一次至 25.805 秒仍停在图形缓冲区。该版奖励商店 6/6 次在 0.916 秒内点中正确商品。此前任务反馈 3/3 次在 244 毫秒内可见。[逐次测量与测试条件](APP_PERFORMANCE.md) | Android 10 冷启动可靠性、Android 与 iPhone 真机、首次安装、其他主要列表在目标设备上的耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | `65cb891` 在 Android 16 模拟器上三次冷启动均在 5.508 秒内显示完整可操作首页。此前 75 题错题本 6/6 次在 1.010 秒内显示首题，任务反馈 3/3 次在 244 毫秒内可见。Android 10 较早版本曾发生冷启动超时。[逐次测量与测试条件](APP_PERFORMANCE.md) | Android 10 冷启动可靠性、Android 与 iPhone 真机、首次安装、其他主要列表在目标设备上的耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
-| 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
+| 恢复网络30秒内开始同步 | 新版 Android 16 模拟器恢复系统 Wi-Fi 后 5.087 秒开始同步、5.391 秒提交打卡。服务持续可用，设备断网期间实际无网络路由。[无线切换与账本](../build/radio-reconnect-20261203/verified-results.json) · [Android 10 服务连接恢复](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
 | 加密、RLS、密钥隔离 | 加密库、模拟器KeyStore、私有Storage/签名链接、账号隔离与权限回归 | iOS/真机备份与物理清理、目标部署配置审查 |
 | 最少收集、按孩子导出/删除、关闭AI | 真实本机存储验证了[原图按期清理](PERMANENT_CLEANUP.md#按家庭设置原图保留期限)、[按孩子删除的等待与重试](CHILD_DELETION.md)及其他孩子数据保留 | 托管存储、备份期限、供应商政策及目标环境导出和删除的实际完成时间 |
 | 崩溃、耗时、同步/AI失败率 | [诊断](RUNTIME_DIAGNOSTICS.md)、[Android系统退出报告](../build/integration_results/native-exit-android36.json) | Android10原生信号等剩余情况、iOS MetricKit、线上监控/告警 |
