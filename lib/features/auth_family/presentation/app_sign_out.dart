@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../application/auth_providers.dart';
 import '../data/family_repository.dart';
+import '../domain/family.dart' show ParentPinVerification;
 import '../application/family_providers.dart';
 import '../../tasks/data/notification_scheduler.dart';
 
@@ -39,6 +40,38 @@ Future<bool> exitParentMode(
   }
   return context.mounted &&
       ref.read(parentAuthorizationRevisionProvider) == revision;
+}
+
+/// Return just the PIN grant obtained by an operation on a child's screen.
+Future<void> releaseTemporaryParentMode(
+  NavigatorState navigator,
+  ProviderContainer container, {
+  required String owner,
+  required String familyId,
+  required int revision,
+  required ParentPinVerification? grant,
+}) async {
+  if (grant == null ||
+      !navigator.mounted ||
+      container.read(signingOutProvider) ||
+      container.read(authAccountIdProvider) != owner ||
+      container.read(parentFamilyIdProvider) != familyId ||
+      container.read(parentAuthorizationRevisionProvider) != revision ||
+      container.read(parentAuthorizedUntilProvider) != grant.authorizedUntil) {
+    return;
+  }
+  await exitParentMode(
+    navigator.context,
+    revoke: (repository) async {
+      final until = grant.serverAuthorizedUntil;
+      if (until != null) {
+        await repository.releaseParentAuthorization(
+          familyId: familyId,
+          serverAuthorizedUntil: until,
+        );
+      }
+    },
+  );
 }
 
 /// Every exit entry uses the same local cleanup and error handling. Logout does

@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:uuid/uuid.dart';
 import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
+import '../../auth_family/domain/family.dart' show ParentPinVerification;
+import '../../auth_family/presentation/app_sign_out.dart';
 import '../../auth_family/presentation/parent_mode_prompt.dart';
 import '../data/child_question_submissions.dart';
 import '../data/review_repository.dart';
@@ -35,6 +38,7 @@ class _ChildQuestionSubmissionsScreenState
   String? _request, _error;
   bool _busy = false;
   int _epoch = 0;
+  Completer<String?>? _parentVisit;
   @override
   void initState() {
     super.initState();
@@ -43,6 +47,96 @@ class _ChildQuestionSubmissionsScreenState
 
   bool get _current =>
       _access != null && _service?.isCurrent(_scope, _access!) == true;
+
+  void _finishVisit(Completer<String?>? visit, [String? notice]) {
+    if (visit != null && identical(visit, _parentVisit) && !visit.isCompleted) {
+      visit.complete(notice);
+    }
+  }
+
+  Future<void> _confirmAsParent() async {
+    if (_busy || _parentVisit != null) return;
+    final owner = ref.read(authAccountIdProvider);
+    if (owner == null) return;
+    final target = _scope;
+    final homeChild = ref.read(selectedChildIdProvider);
+    final revision = ref.read(parentAuthorizationRevisionProvider);
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final visit = Completer<String?>();
+    setState(() => _parentVisit = visit);
+    bool sameChild() =>
+        mounted &&
+        route?.isActive == true &&
+        _scope == target &&
+        !ref.read(signingOutProvider) &&
+        ref.read(authAccountIdProvider) == owner &&
+        ref.read(selectedChildIdProvider) == homeChild;
+    ParentPinVerification? grant;
+    ProviderSubscription<DateTime?>? deadlineChanges;
+    String? notice;
+    try {
+      await enterParentMode(
+        context,
+        ref,
+        target.familyId,
+        isCurrent: () => sameChild() && !visit.isCompleted,
+        onAuthorized: (result) => grant = result,
+      );
+      if (grant == null || !sameChild() || visit.isCompleted) return;
+      deadlineChanges = container.listen(parentAuthorizedUntilProvider, (
+        _,
+        next,
+      ) {
+        if (next != grant!.authorizedUntil && mounted && !visit.isCompleted) {
+          _finishVisit(visit);
+          setState(_reset);
+        }
+      });
+      unawaited(_load());
+      notice = await visit.future;
+    } finally {
+      deadlineChanges?.close();
+      await releaseTemporaryParentMode(
+        navigator,
+        container,
+        owner: owner,
+        familyId: target.familyId,
+        revision: revision,
+        grant: grant,
+      );
+      if (mounted) setState(() => _parentVisit = null);
+      if (mounted && grant != null && sameChild() && route?.isCurrent == true) {
+        if (notice != null) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(notice)));
+        }
+        await _load();
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChildQuestionSubmissionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.childId != widget.childId ||
+        oldWidget.familyId != widget.familyId) {
+      _finishVisit(_parentVisit);
+      _reset();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _load();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _finishVisit(_parentVisit);
+    super.dispose();
+  }
+
   void _reset() {
     _epoch++;
     _rows = [];
@@ -77,7 +171,11 @@ class _ChildQuestionSubmissionsScreenState
         if (!expired) _error = '当前无法访问这份提交，请重新读取可见记录。';
       });
       if (expired) {
-        ref.read(parentAuthorizedUntilProvider.notifier).state = null;
+        if (_parentVisit != null) {
+          _finishVisit(_parentVisit, '家长授权已到期，请重新验证 PIN。');
+        } else {
+          ref.read(parentAuthorizedUntilProvider.notifier).state = null;
+        }
       }
       rethrow;
     }
@@ -91,6 +189,7 @@ class _ChildQuestionSubmissionsScreenState
       return;
     }
     final epoch = ++_epoch;
+    final visit = _parentVisit;
     setState(() {
       _busy = true;
       _error = null;
@@ -131,6 +230,7 @@ class _ChildQuestionSubmissionsScreenState
       });
     } catch (error) {
       if (mounted && epoch == _epoch) setState(() => _error = '读取失败：$error');
+      _finishVisit(visit, '读取未完成，请家长重新验证 PIN 后查看提交记录。');
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
     }
@@ -139,6 +239,7 @@ class _ChildQuestionSubmissionsScreenState
   Future<void> _open(String id) async {
     if (_busy || !_current) return;
     final epoch = ++_epoch;
+    final visit = _parentVisit;
     setState(() {
       _busy = true;
       _error = null;
@@ -151,6 +252,7 @@ class _ChildQuestionSubmissionsScreenState
       if (mounted && epoch == _epoch) setState(() => _selected = row);
     } catch (error) {
       if (mounted && epoch == _epoch) setState(() => _error = '读取失败：$error');
+      _finishVisit(visit, '读取未完成，请家长重新验证 PIN 后查看提交记录。');
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
     }
@@ -158,6 +260,9 @@ class _ChildQuestionSubmissionsScreenState
 
   Future<void> _review() async {
     if (_busy || !_current || !_access!.parent || _selected == null) return;
+    final visit = _parentVisit;
+    final homeChild = ref.read(selectedChildIdProvider);
+    final deadline = ref.read(parentAuthorizedUntilProvider);
     final epoch = ++_epoch,
         row = _selected!,
         access = _access!,
@@ -177,6 +282,8 @@ class _ChildQuestionSubmissionsScreenState
                 ref.watch(activeParentFamilyProvider);
                 ref.watch(parentAuthorizationRevisionProvider);
                 return !ref.watch(signingOutProvider) &&
+                        ref.watch(selectedChildIdProvider) == homeChild &&
+                        ref.watch(parentAuthorizedUntilProvider) == deadline &&
                         mounted &&
                         epoch == _epoch &&
                         service.isCurrent(_scope, access)
@@ -204,7 +311,12 @@ class _ChildQuestionSubmissionsScreenState
             ),
           ),
         );
-        if (!mounted || epoch != _epoch || result == null) return;
+        if (!mounted ||
+            epoch != _epoch ||
+            result == null ||
+            visit?.isCompleted == true) {
+          return;
+        }
         if (!service.isCurrent(_scope, access)) throw StateError('家长授权已变化，请刷新');
         _approval = result;
         _request = const Uuid().v4();
@@ -249,22 +361,41 @@ class _ChildQuestionSubmissionsScreenState
     } catch (error) {
       if (mounted && epoch == _epoch) {
         setState(() => _error = '确认结果未取得：$error。可重试原确认请求；若已由其他家长处理，请返回刷新。');
+        _finishVisit(visit, '确认结果未取得，请家长重新验证 PIN 后查看这道题的入库状态。');
       }
     } finally {
+      _finishVisit(visit);
       if (mounted && epoch == _epoch) setState(() => _busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    onPopInvokedWithResult: (popped, _) {
+      if (popped) _finishVisit(_parentVisit);
+    },
+    child: _buildPage(context),
+  );
+
+  Widget _buildPage(BuildContext context) {
     final parent = ref.watch(activeParentFamilyProvider) == widget.familyId;
     ref.watch(parentAuthorizationRevisionProvider);
     ref.watch(childQuestionSubmissionsProvider);
-    ref.listen(parentAuthorizationRevisionProvider, (_, _) {
+    void resetScope() {
+      _finishVisit(_parentVisit);
       setState(_reset);
+    }
+
+    ref.listen(parentAuthorizationRevisionProvider, (_, _) => resetScope());
+    ref.listen(selectedChildIdProvider, (_, _) => resetScope());
+    ref.listen(authAccountIdProvider, (_, _) => resetScope());
+    ref.listen(signingOutProvider, (_, closing) {
+      if (closing) resetScope();
     });
     ref.listen(activeParentFamilyProvider, (previous, next) {
-      if (previous == widget.familyId && next != previous) setState(_reset);
+      if (previous == widget.familyId && next != previous) {
+        resetScope();
+      }
     });
     if (widget.pendingOnly && (!parent || ref.watch(signingOutProvider))) {
       return Scaffold(
@@ -296,16 +427,9 @@ class _ChildQuestionSubmissionsScreenState
                   const Text('孩子提交的题目须经家长确认标准答案，才会加入奖励复习。提交和确认本身均不发奖励。'),
                   if (!parent)
                     OutlinedButton(
-                      onPressed: _busy
+                      onPressed: _busy || _parentVisit != null
                           ? null
-                          : () async {
-                              await enterParentMode(
-                                context,
-                                ref,
-                                widget.familyId,
-                              );
-                              if (mounted) await _load();
-                            },
+                          : _confirmAsParent,
                       child: const Text('家长验证 PIN 后确认'),
                     ),
                   if (_busy) const LinearProgressIndicator(),
@@ -320,6 +444,7 @@ class _ChildQuestionSubmissionsScreenState
                       onPressed: _busy
                           ? null
                           : () {
+                              _finishVisit(_parentVisit);
                               setState(() {
                                 _selected = null;
                                 _approval = null;

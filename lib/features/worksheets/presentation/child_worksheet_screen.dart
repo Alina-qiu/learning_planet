@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../auth_family/application/parent_child_access.dart';
 import '../../auth_family/presentation/parent_mode_prompt.dart';
@@ -112,30 +111,14 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
         ),
       );
     } finally {
-      // The child preview can have been removed while the adult screen was open.
-      // Only the grant established by this handoff belongs to this return.
-      final grant = granted;
-      if (navigator.mounted &&
-          grant != null &&
-          !container.read(signingOutProvider) &&
-          container.read(authAccountIdProvider) == owner &&
-          container.read(parentFamilyIdProvider) == target.family &&
-          container.read(parentAuthorizationRevisionProvider) == revision &&
-          container.read(parentAuthorizedUntilProvider) ==
-              grant.authorizedUntil) {
-        await exitParentMode(
-          navigator.context,
-          revoke: (repository) async {
-            final deadline = grant.serverAuthorizedUntil;
-            if (deadline != null) {
-              await repository.releaseParentAuthorization(
-                familyId: target.family,
-                serverAuthorizedUntil: deadline,
-              );
-            }
-          },
-        );
-      }
+      await releaseTemporaryParentMode(
+        navigator,
+        container,
+        owner: owner,
+        familyId: target.family,
+        revision: revision,
+        grant: granted,
+      );
       if (mounted) setState(() => _busy = false);
     }
   }
