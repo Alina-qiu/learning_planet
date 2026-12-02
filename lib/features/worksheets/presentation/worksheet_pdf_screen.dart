@@ -9,6 +9,8 @@ import 'package:uuid/uuid.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../auth_family/application/parent_child_access.dart';
 import '../data/worksheet_repository.dart';
+import '../data/child_worksheet_access.dart';
+import '../data/child_worksheet_repository.dart';
 
 abstract interface class WorksheetOutput {
   Future<bool> save(Uint8List bytes, String filename);
@@ -89,24 +91,57 @@ final worksheetPreviewBuilderProvider = Provider<Widget Function(Uint8List)>(
       ),
 );
 
+final _childPdfBytesProvider = FutureProvider.autoDispose
+    .family<
+      Uint8List,
+      ({String job, String child, String family, String owner})
+    >((ref, file) {
+      final target = (family: file.family, child: file.child);
+      if (ref.watch(childWorksheetOwnerProvider(target)) != file.owner) {
+        throw StateError('孩子或账号已变化');
+      }
+      return ref
+          .watch(childWorksheetRepositoryProvider)
+          .download(file.child, file.job);
+    });
+
 class WorksheetPdfScreen extends StatelessWidget {
   const WorksheetPdfScreen({
     required this.id,
     required this.familyId,
     required this.childId,
     super.key,
-  });
+  }) : childOwner = null;
+  const WorksheetPdfScreen.child({
+    required this.id,
+    required this.familyId,
+    required this.childId,
+    required String owner,
+    super.key,
+  }) : childOwner = owner;
   final String id, familyId, childId;
+  final String? childOwner;
 
   @override
   Widget build(BuildContext context) {
     final target = (family: familyId, child: childId);
-    return _PdfPreview(id: id, target: target, key: ValueKey((id, target)));
+    return _PdfPreview(
+      id: id,
+      target: target,
+      childOwner: childOwner,
+      key: ValueKey((id, target, childOwner)),
+    );
   }
 }
 
 class _PdfPreview extends ConsumerStatefulWidget {
-  const _PdfPreview({required this.id, required this.target, super.key});
+  const _PdfPreview({
+    required this.id,
+    required this.target,
+    required this.childOwner,
+    super.key,
+  });
+  final String? childOwner;
   final String id;
   final ({String family, String child}) target;
   @override
@@ -116,13 +151,13 @@ class _PdfPreview extends ConsumerStatefulWidget {
 class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   late final ParentChildAccess? _opened;
   bool _closed = false, _busy = false;
-  ({CancellableWorksheetShare output, String request, Timer expires})? _share;
+  ({CancellableWorksheetShare output, String request, Timer? expires})? _share;
 
   void _cancelShare() {
     final share = _share;
     _share = null;
     if (share != null) {
-      share.expires.cancel();
+      share.expires?.cancel();
       share.output.cancelShare(share.request).ignore();
     }
   }
@@ -143,15 +178,18 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
     }
     final target = output as CancellableWorksheetShare;
     final request = const Uuid().v4();
-    final expires = Timer(
-      _opened!.until.difference(ref.read(parentAuthorizationNowProvider)()),
-      _cancelShare,
-    );
+    final until = _opened?.until;
+    final expires = until == null
+        ? null
+        : Timer(
+            until.difference(ref.read(parentAuthorizationNowProvider)()),
+            _cancelShare,
+          );
     _share = (output: target, request: request, expires: expires);
     try {
       return await target.shareRequest(bytes, filename, request);
     } finally {
-      expires.cancel();
+      expires?.cancel();
       if (_share?.request == request) _share = null;
     }
   }
@@ -159,20 +197,31 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   @override
   void initState() {
     super.initState();
-    _opened = ref.read(parentChildAccessProvider(widget.target));
+    _opened = widget.childOwner == null
+        ? ref.read(parentChildAccessProvider(widget.target))
+        : null;
   }
 
   bool get _allowed =>
-      mounted && !_closed && hasParentChildAccess(ref, widget.target, _opened);
+      mounted &&
+      !_closed &&
+      (widget.childOwner != null
+          ? ref.read(childWorksheetOwnerProvider(widget.target)) ==
+                widget.childOwner
+          : hasParentChildAccess(ref, widget.target, _opened));
 
   Future<void> _export(Uint8List bytes, String action) async {
     final route = ModalRoute.of(context);
     if (_busy || !_allowed || route?.isCurrent != true) return;
     setState(() => _busy = true);
     try {
-      final current = await ref
-          .read(worksheetRepositoryProvider)
-          .download(widget.id, widget.target.child);
+      final current = widget.childOwner == null
+          ? await ref
+                .read(worksheetRepositoryProvider)
+                .download(widget.id, widget.target.child)
+          : await ref
+                .read(childWorksheetRepositoryProvider)
+                .download(widget.target.child, widget.id);
       if (!_allowed || route?.isCurrent != true) return;
       if (!listEqualsBytes(current, bytes)) throw StateError('文件已改变，请重新打开预览');
       final output = ref.read(worksheetOutputProvider),
@@ -202,23 +251,43 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(parentChildAccessProvider(widget.target), (_, access) {
-      if (!_closed && access != _opened) {
-        _cancelShare();
-        setState(() => _closed = true);
-      }
-    });
-    final authorized = _allowed;
-    final access = _opened;
-    final file = access == null
-        ? null
-        : (job: widget.id, child: widget.target.child, access: access);
+    void close() {
+      if (_closed) return;
+      _cancelShare();
+      setState(() => _closed = true);
+    }
+
+    final owner = widget.childOwner;
+    final AutoDisposeFutureProvider<Uint8List>? bytesProvider;
+    if (owner != null) {
+      ref.listen(childWorksheetOwnerProvider(widget.target), (_, current) {
+        if (current != owner) close();
+      });
+      bytesProvider = _childPdfBytesProvider((
+        job: widget.id,
+        child: widget.target.child,
+        family: widget.target.family,
+        owner: owner,
+      ));
+    } else {
+      ref.listen(parentChildAccessProvider(widget.target), (_, access) {
+        if (access != _opened) close();
+      });
+      final access = _opened;
+      bytesProvider = access == null
+          ? null
+          : worksheetBytesProvider((
+              job: widget.id,
+              child: widget.target.child,
+              access: access,
+            ));
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('A4 PDF 预览')),
-      body: !authorized || file == null
+      body: !_allowed || bytesProvider == null
           ? const Center(child: Text('当前试卷不可访问，请返回检查孩子、家长授权或文件状态'))
           : ref
-                .watch(worksheetBytesProvider(file))
+                .watch(bytesProvider)
                 .when(
                   loading: () =>
                       const Center(child: CircularProgressIndicator()),
@@ -228,8 +297,7 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
                       children: [
                         Text('PDF读取失败：$error'),
                         TextButton(
-                          onPressed: () =>
-                              ref.invalidate(worksheetBytesProvider(file)),
+                          onPressed: () => ref.invalidate(bytesProvider!),
                           child: const Text('重试下载'),
                         ),
                       ],
@@ -239,10 +307,12 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
                     top: false,
                     child: Column(
                       children: [
-                        const Padding(
-                          padding: EdgeInsets.all(8),
+                        Padding(
+                          padding: const EdgeInsets.all(8),
                           child: Text(
-                            '预览、打印、保存和分享使用同一份服务端 PDF，不在设备上重新排版。导出的副本可能含答案，请谨慎分享。',
+                            owner == null
+                                ? '预览、打印、保存和分享使用同一份服务端 PDF，不在设备上重新排版。导出的副本可能含答案，请谨慎分享。'
+                                : '这份练习卷只包含题目。预览、下载、打印和分享均使用同一份 PDF。',
                           ),
                         ),
                         Wrap(

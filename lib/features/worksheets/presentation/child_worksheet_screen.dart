@@ -6,42 +6,38 @@ import '../../auth_family/application/parent_child_access.dart';
 import '../../auth_family/presentation/parent_mode_prompt.dart';
 import '../../auth_family/presentation/app_sign_out.dart';
 import '../../auth_family/domain/family.dart' show ParentPinVerification;
+import 'package:flutter/foundation.dart' show listEquals;
+import '../data/child_worksheet_access.dart';
+import 'child_worksheet_job_screen.dart';
 import 'worksheet_screen.dart';
 
 typedef ChildWorksheetQuestion = ({String id, String prompt});
 
-final childWorksheetOwnerProvider = Provider.autoDispose
-    .family<String?, ({String family, String child})>((ref, target) {
-      final owner = ref.watch(authAccountIdProvider);
-      if (owner == null || ref.watch(signingOutProvider)) return null;
-      final directory = ref.watch(familiesProvider);
-      if (directory.hasError) return null;
-      final children = directory.valueOrNull?.expand(
-        (family) => family.children,
-      );
-      if (children == null || children.isEmpty) return null;
-      final selected = ref.watch(selectedChildIdProvider);
-      final home = children.firstWhere(
-        (item) => item.id == selected,
-        orElse: () => children.first,
-      );
-      return home.familyId == target.family && home.id == target.child
-          ? owner
-          : null;
-    });
+class ChildWorksheetDraft {
+  final questions = <ChildWorksheetQuestion>[];
+  ChildWorksheetRequest? _request;
+
+  ChildWorksheetRequest request() {
+    final ids = [for (final item in questions) item.id];
+    final existing = _request;
+    if (existing != null && listEquals(ids, existing.questionIds)) {
+      return existing;
+    }
+    return _request = ChildWorksheetRequest(ids);
+  }
+}
 
 class ChildWorksheetScreen extends ConsumerStatefulWidget {
   const ChildWorksheetScreen({
     required this.target,
     required this.owner,
-    required this.questions,
+    required this.draft,
     super.key,
   });
 
   final ({String family, String child}) target;
   final String owner;
-  // This ordered draft belongs to the active child and survives a return to the picker.
-  final List<ChildWorksheetQuestion> questions;
+  final ChildWorksheetDraft draft;
 
   @override
   ConsumerState<ChildWorksheetScreen> createState() =>
@@ -56,8 +52,29 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
       !_closed &&
       ref.read(childWorksheetOwnerProvider(widget.target)) == widget.owner;
 
+  Future<void> _generateChildPdf() async {
+    if (!_current || _busy || widget.draft.questions.isEmpty) return;
+    final request = widget.draft.request();
+    final target = widget.target;
+    final owner = widget.owner;
+    setState(() => _busy = true);
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChildWorksheetJobScreen(
+            target: target,
+            owner: owner,
+            request: request,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _handoff() async {
-    if (!_current || _busy || widget.questions.isEmpty) return;
+    if (!_current || _busy || widget.draft.questions.isEmpty) return;
     final navigator = Navigator.of(context);
     final container = ProviderScope.containerOf(context, listen: false);
     final target = widget.target;
@@ -81,7 +98,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
       }
       final access = ref.read(parentChildAccessProvider(target));
       if (!hasParentChildAccess(ref, target, access)) return;
-      final ids = [for (final item in widget.questions) item.id];
+      final ids = [for (final item in widget.draft.questions) item.id];
       await navigator.push<void>(
         MaterialPageRoute(
           builder: (_) => WorksheetScreen(
@@ -122,7 +139,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
 
   void _move(ChildWorksheetQuestion question, int offset) {
     if (!_current || _busy) return;
-    final items = widget.questions;
+    final items = widget.draft.questions;
     final from = items.indexOf(question), to = from + offset;
     if (from < 0 || to < 0 || to >= items.length) return;
     setState(() {
@@ -132,7 +149,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
   }
 
   Widget _questionTile(int index) {
-    final question = widget.questions[index];
+    final question = widget.draft.questions[index];
     return Card(
       key: ValueKey(question.id),
       child: Padding(
@@ -153,7 +170,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
                 ),
                 IconButton(
                   tooltip: '下移第${index + 1}题',
-                  onPressed: _busy || index == widget.questions.length - 1
+                  onPressed: _busy || index == widget.draft.questions.length - 1
                       ? null
                       : () => _move(question, 1),
                   icon: const Icon(Icons.arrow_downward),
@@ -164,7 +181,9 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
                       ? null
                       : () {
                           if (_current) {
-                            setState(() => widget.questions.remove(question));
+                            setState(
+                              () => widget.draft.questions.remove(question),
+                            );
                           }
                         },
                   icon: const Icon(Icons.remove_circle_outline),
@@ -183,7 +202,7 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
     ref.listen(access, (_, next) {
       if (next != widget.owner) setState(() => _closed = true);
     });
-    final items = widget.questions;
+    final items = widget.draft.questions;
     final visible = ref.watch(access) == widget.owner && !_closed;
     return Scaffold(
       appBar: AppBar(title: const Text('我的练习卷')),
@@ -191,10 +210,22 @@ class _ChildWorksheetScreenState extends ConsumerState<ChildWorksheetScreen> {
           ? SafeArea(
               top: false,
               minimum: const EdgeInsets.all(8),
-              child: FilledButton.icon(
-                onPressed: _busy || items.isEmpty ? null : _handoff,
-                icon: const Icon(Icons.picture_as_pdf),
-                label: const Text('请家长生成 PDF'),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _busy || items.isEmpty
+                        ? null
+                        : _generateChildPdf,
+                    icon: const Icon(Icons.picture_as_pdf),
+                    label: const Text('生成无答案 PDF'),
+                  ),
+                  TextButton(
+                    onPressed: _busy || items.isEmpty ? null : _handoff,
+                    child: const Text('请家长设置答案和解析'),
+                  ),
+                ],
               ),
             )
           : null,

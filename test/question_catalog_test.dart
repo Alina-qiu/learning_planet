@@ -1,5 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:learning_planet/features/worksheets/data/child_worksheet_repository.dart';
+import 'package:learning_planet/features/worksheets/presentation/worksheet_pdf_screen.dart';
+import 'worksheet_test.dart' show FakeOutput, CancellableOutput;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
@@ -104,6 +108,56 @@ class ScriptedCatalog implements QuestionCatalogRepository {
   ]) => read(scope, cursor);
   @override
   void dispose() {}
+}
+
+class ScriptedChildWorksheets implements ChildWorksheetRepository {
+  static const id = '20a12f3a-bd54-4af2-bc44-0a543547eae1';
+  final bytes = Uint8List.fromList('%PDF-child-worksheet'.codeUnits);
+  final createKeys = <String>[], questionLists = <List<String>>[];
+  final generated = <String>[];
+  int downloads = 0;
+  bool loseFirstReceipt = false, failFirstRender = false;
+  String state = 'queued';
+
+  @override
+  Future<String> create(String child, List<String> ids, String key) async {
+    expect(child, 'child');
+    createKeys.add(key);
+    questionLists.add(List.of(ids));
+    if (loseFirstReceipt && createKeys.length == 1) {
+      throw StateError('reply lost');
+    }
+    return id;
+  }
+
+  @override
+  Future<void> generate(String child, String job) async {
+    expect(child, 'child');
+    expect(job, id);
+    generated.add(job);
+    state = failFirstRender && generated.length == 1 ? 'failed' : 'ready';
+  }
+
+  @override
+  Future<Map<String, dynamic>> status(String child, String job) async {
+    expect(child, 'child');
+    expect(job, id);
+    return {
+      'id': id,
+      'child_id': child,
+      'status': state,
+      'progress': state == 'ready' ? 100 : 0,
+    };
+  }
+
+  @override
+  Future<Uint8List> download(String child, String job) async {
+    expect(child, 'child');
+    expect(job, id);
+    expect(state, 'ready');
+    downloads++;
+    return bytes;
+  }
 }
 
 class WorksheetPinRepository extends FakeFamilyRepository {
@@ -1094,6 +1148,7 @@ void main() {
       WidgetTester tester, {
       required void Function() historyRead,
       WorksheetPinRepository? pins,
+      List<Override> overrides = const [],
     }) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(800, 1500);
@@ -1131,6 +1186,7 @@ void main() {
           worksheetQuestionTitlesProvider.overrideWith(
             (_, _) async => {'question-1': '7 + 2 = ?', 'question-2': '银行'},
           ),
+          ...overrides,
         ],
       );
       return ProviderScope.containerOf(
@@ -1183,12 +1239,12 @@ void main() {
         await tester.pumpAndSettle();
         await tap(tester, find.text('查看练习卷（2）'));
         expect(find.text('2. 【AI生成·家长已审核】7 + 2 = ?'), findsOneWidget);
-        await tap(tester, find.text('请家长生成 PDF'));
+        await tap(tester, find.text('请家长设置答案和解析'));
         await tap(tester, find.text('取消'));
         expect(find.text('我的练习卷'), findsOneWidget);
         expect(find.text('生成历史'), findsNothing);
         expect(privateReads, 0);
-        await tap(tester, find.text('请家长生成 PDF'));
+        await tap(tester, find.text('请家长设置答案和解析'));
         await tester.enterText(find.byType(TextField).last, '2468');
         await tap(tester, find.text('验证'));
         final parent = tester.widget<WorksheetScreen>(
@@ -1202,7 +1258,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(container.read(parentModeProvider), false);
         expect(pins.releases, [(family: 'family', deadline: pins.deadline)]);
-        await tap(tester, find.text('请家长生成 PDF'));
+        await tap(tester, find.text('请家长设置答案和解析'));
         expect(find.text('输入家长 PIN'), findsOneWidget);
         await tap(tester, find.text('取消'));
         await tap(tester, find.byTooltip('移除第2题'));
@@ -1214,6 +1270,91 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       },
     );
+    testWidgets(
+      'child generates and exports an answer-free PDF with same-key recovery and no parent history',
+      (tester) async {
+        final works = ScriptedChildWorksheets()
+          ..loseFirstReceipt = true
+          ..failFirstRender = true;
+        final output = FakeOutput();
+        final container = await mount(
+          tester,
+          historyRead: () => fail('child read private history'),
+          overrides: [
+            childWorksheetRepositoryProvider.overrideWithValue(works),
+            worksheetOutputProvider.overrideWithValue(output),
+            worksheetPreviewBuilderProvider.overrideWithValue((bytes) {
+              expect(bytes, works.bytes);
+              return const Text('示例无答案 PDF');
+            }),
+          ],
+        );
+        await pickFirst(tester);
+        await tap(tester, find.text('拼音词库'));
+        await tap(
+          tester,
+          find.byKey(const ValueKey('child-worksheet-question-2')),
+        );
+        await tap(tester, find.text('查看练习卷（2）'));
+        await tap(tester, find.byTooltip('上移第2题'));
+        await tap(tester, find.text('生成无答案 PDF'));
+        expect(find.text('重试同一份练习卷'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('查看练习卷（2）'));
+        await tap(tester, find.text('生成无答案 PDF'));
+        expect(find.text('生成失败，可以重试同一份练习卷。'), findsOneWidget);
+        await tap(tester, find.text('重试同一份练习卷'));
+        expect(find.text('示例无答案 PDF'), findsOneWidget);
+        expect(find.text('输入家长 PIN'), findsNothing);
+        expect(container.read(parentModeProvider), false);
+        expect(works.createKeys, hasLength(2));
+        expect(works.createKeys.toSet(), hasLength(1));
+        expect(
+          works.questionLists,
+          List.filled(2, ['question-2', 'question-1']),
+        );
+        expect(works.generated, List.filled(2, ScriptedChildWorksheets.id));
+        for (final button in ['下载保存', '打印', '分享文件']) {
+          await tap(tester, find.text(button));
+        }
+        expect(output.exports, ['save', 'print', 'share']);
+        expect(output.inputs, List.filled(3, works.bytes));
+        expect(works.downloads, 4);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+    testWidgets(
+      'child answer-free worksheet share closes when the account changes',
+      (tester) async {
+        final works = ScriptedChildWorksheets();
+        final output = CancellableOutput();
+        final container = await mount(
+          tester,
+          historyRead: () => fail('child read private history'),
+          overrides: [
+            childWorksheetRepositoryProvider.overrideWithValue(works),
+            worksheetOutputProvider.overrideWithValue(output),
+            worksheetPreviewBuilderProvider.overrideWithValue(
+              (_) => const Text('孩子可见的卷'),
+            ),
+          ],
+        );
+        await pickFirst(tester);
+        await tap(tester, find.text('查看练习卷（1）'));
+        await tap(tester, find.text('生成无答案 PDF'));
+        await tap(tester, find.text('分享文件'));
+        final request = await output.started.future;
+        container.read(account.notifier).state = 'another';
+        await tester.pumpAndSettle();
+        expect(find.text('孩子可见的卷'), findsNothing);
+        expect(find.text('下载保存'), findsNothing);
+        expect(output.cancelled, request);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
     testWidgets('leaving a handoff cannot release a later parent grant', (
       tester,
     ) async {
@@ -1221,7 +1362,7 @@ void main() {
       final container = await mount(tester, historyRead: () {}, pins: pins);
       await pickFirst(tester);
       await tap(tester, find.text('查看练习卷（1）'));
-      await tap(tester, find.text('请家长生成 PDF'));
+      await tap(tester, find.text('请家长设置答案和解析'));
       await tester.enterText(find.byType(TextField).last, '2468');
       await tap(tester, find.text('验证'));
       expect(find.byType(WorksheetScreen), findsOneWidget);
@@ -1246,7 +1387,7 @@ void main() {
           );
           await pickFirst(tester);
           await tap(tester, find.text('查看练习卷（1）'));
-          await tap(tester, find.text('请家长生成 PDF'));
+          await tap(tester, find.text('请家长设置答案和解析'));
           await tester.enterText(find.byType(TextField).last, '2468');
           if (accountChanged) {
             container.read(account.notifier).state = 'other';

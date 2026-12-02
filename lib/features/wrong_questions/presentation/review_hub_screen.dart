@@ -22,6 +22,7 @@ import 'image_drafts_screen.dart';
 import 'child_question_submissions_screen.dart';
 import '../../worksheets/presentation/worksheet_screen.dart';
 import '../../worksheets/presentation/child_worksheet_screen.dart';
+import '../../worksheets/data/child_worksheet_access.dart';
 
 class ReviewHubScreen extends ConsumerStatefulWidget {
   const ReviewHubScreen({
@@ -70,14 +71,15 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
   ModalRoute<dynamic>? _overviewRoute;
   MaterialPageRoute<void>? _detailRoute;
   MaterialPageRoute<void>? _practiceRoute;
-  List<ChildWorksheetQuestion>? _practicePicks;
+  ChildWorksheetDraft? _practiceDraft;
+  List<ChildWorksheetQuestion>? get _practicePicks => _practiceDraft?.questions;
   String? _practiceOwner;
   ({String family, String child}) get _practiceTarget =>
       (family: widget.familyId, child: widget.childId);
 
   void _leavePracticeSelection() {
     _practiceOwner = null;
-    _practicePicks = null;
+    _practiceDraft = null;
     _dismissAfterFrame(_practiceRoute);
   }
 
@@ -382,22 +384,22 @@ class _ReviewHubScreenState extends ConsumerState<ReviewHubScreen> {
     }
     setState(() {
       _practiceOwner = owner;
-      _practicePicks = [];
+      _practiceDraft = ChildWorksheetDraft();
     });
   }
 
   Future<void> _previewPractice() => _run(() async {
-    final owner = _practiceOwner, picks = _practicePicks;
+    final owner = _practiceOwner, draft = _practiceDraft;
     if (owner == null ||
-        picks == null ||
-        picks.isEmpty ||
+        draft == null ||
+        draft.questions.isEmpty ||
         ref.read(childWorksheetOwnerProvider(_practiceTarget)) != owner) {
       return;
     }
     final target = _practiceTarget;
     final route = _practiceRoute = MaterialPageRoute<void>(
       builder: (_) =>
-          ChildWorksheetScreen(target: target, owner: owner, questions: picks),
+          ChildWorksheetScreen(target: target, owner: owner, draft: draft),
     );
     try {
       await Navigator.of(context).push(route);
