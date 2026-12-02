@@ -71,6 +71,20 @@ abstract interface class PagedEconomyRepository implements EconomyRepository {
   });
 }
 
+final parentRedemptionPageProvider = FutureProvider.autoDispose
+    .family<
+      EconomyPage,
+      ({String childId, String familyId, RedemptionQueue queue})
+    >((ref, scope) {
+      ref.watch(parentAuthorizationRevisionProvider);
+      if (ref.watch(activeParentFamilyProvider) != scope.familyId) {
+        throw StateError('请验证家长 PIN');
+      }
+      final repository = ref.watch(economyRepositoryProvider);
+      if (repository is! PagedEconomyRepository) throw StateError('无法读取兑换待办');
+      return repository.page(scope.childId, scope.familyId, scope.queue.name);
+    });
+
 abstract interface class AuditedEconomyRepository implements EconomyRepository {
   Future<WalletAdjustmentDetails> adjustmentDetails(
     String child,
@@ -318,27 +332,32 @@ class SupabaseEconomyRepository
     final owner = client.auth.currentUser?.id,
         privacy = store?.privacyGeneration;
     if (owner == null) throw StateError('请先登录');
-    if (!const [
-      'rewards',
-      'redemptions',
-      'pending',
-      'ledger',
-    ].contains(section)) {
+    final parentQueue = RedemptionQueue.values.any(
+      (queue) => queue.name == section,
+    );
+    if (!parentQueue &&
+        !const [
+          'rewards',
+          'redemptions',
+          'pending',
+          'ledger',
+        ].contains(section)) {
       throw ArgumentError('Invalid section');
     }
     final inactive = includeInactive(familyId);
+    if (parentQueue && !inactive) throw StateError('请验证家长 PIN');
     await _check(owner, childId, familyId, privacy);
     final data = await client
         .rpc<Map<String, dynamic>>(
-          'economy_page',
+          parentQueue ? 'parent_redemption_page' : 'economy_page',
           params: {
             'target_child_id': childId,
             'target_family_id': familyId,
-            'section': section,
+            if (parentQueue) 'target_status': section else 'section': section,
             'page_size': 50,
             'after_created_at': after?['created_at'],
             'after_id': after?['id'],
-            'include_inactive': inactive,
+            if (!parentQueue) 'include_inactive': inactive,
           },
         )
         .timeout(const Duration(seconds: 15));

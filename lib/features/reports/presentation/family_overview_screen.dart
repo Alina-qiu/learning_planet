@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth_family/application/auth_providers.dart';
 import '../../auth_family/application/family_providers.dart';
 import '../../economy/presentation/economy_screen.dart';
+import '../../economy/domain/economy_page.dart';
 import '../../tasks/presentation/task_management_screen.dart';
 import '../../wrong_questions/presentation/child_question_submissions_screen.dart';
 import '../data/family_overview_repository.dart';
@@ -224,13 +225,14 @@ class _FamilyOverviewScreenState extends ConsumerState<FamilyOverviewScreen> {
               OutlinedButton(
                 onPressed: child.requested == 0
                     ? null
-                    : () => _economy(child, 1),
+                    : () =>
+                          _economy(child, 1, queue: RedemptionQueue.requested),
                 child: Text('待审批 ${child.requested}'),
               ),
               OutlinedButton(
                 onPressed: child.approved == 0
                     ? null
-                    : () => _economy(child, 1),
+                    : () => _economy(child, 1, queue: RedemptionQueue.approved),
                 child: Text('待履约 ${child.approved}'),
               ),
               OutlinedButton(
@@ -273,11 +275,16 @@ class _FamilyOverviewScreenState extends ConsumerState<FamilyOverviewScreen> {
     ),
   );
 
-  Future<void> _economy(OverviewChild child, int tab) => _open(
+  Future<void> _economy(
+    OverviewChild child,
+    int tab, {
+    RedemptionQueue? queue,
+  }) => _open(
     EconomyScreen(
       childId: child.id,
       familyId: widget.familyId,
       initialTab: tab,
+      redemptionQueue: queue,
     ),
   );
 }

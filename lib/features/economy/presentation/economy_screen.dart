@@ -11,6 +11,7 @@ import '../data/economy_repository.dart';
 import '../data/economy_commands.dart';
 import 'economy_pending_command.dart';
 import '../domain/xp_progress.dart';
+import '../domain/economy_page.dart';
 import '../domain/reward_limits.dart';
 import 'reward_editor.dart';
 import '../../reports/presentation/configuration_time_scope.dart';
@@ -25,16 +26,24 @@ class EconomyScreen extends ConsumerWidget {
     required this.childId,
     required this.familyId,
     this.initialTab = 0,
+    this.redemptionQueue,
     super.key,
   });
   final String childId, familyId;
   final int initialTab;
+  final RedemptionQueue? redemptionQueue;
   @override
   Widget build(BuildContext context, WidgetRef ref) => _EconomyView(
-    key: ValueKey((ref.watch(authAccountIdProvider), familyId, childId)),
+    key: ValueKey((
+      ref.watch(authAccountIdProvider),
+      familyId,
+      childId,
+      redemptionQueue,
+    )),
     childId: childId,
     familyId: familyId,
     initialTab: initialTab,
+    redemptionQueue: redemptionQueue,
   );
 }
 
@@ -43,10 +52,12 @@ class _EconomyView extends ConsumerStatefulWidget {
     required this.childId,
     required this.familyId,
     required this.initialTab,
+    required this.redemptionQueue,
     required super.key,
   });
   final String childId, familyId;
   final int initialTab;
+  final RedemptionQueue? redemptionQueue;
 
   @override
   ConsumerState<_EconomyView> createState() => _EconomyScreenState();
@@ -57,9 +68,11 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
   bool _accessDenied = false;
   int _pageEpoch = 0;
   Map<String, dynamic>? _baseData;
+  EconomyPage? _queuePage;
   bool get _offline => _baseData?['offline'] == true;
-  EconomyTime get _time =>
-      EconomyTime(_baseData?['family_timezone'] as String?);
+  EconomyTime get _time => EconomyTime(
+    _queuePage?.familyTimezone ?? _baseData?['family_timezone'] as String?,
+  );
   final _rows = <String, List<Map<String, dynamic>>>{};
   final _cursors = <String, Map<String, dynamic>?>{};
   final _pageDays = <String, String>{};
@@ -126,6 +139,15 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     });
     ref.invalidate(pendingEconomyCommandProvider(_scope));
     ref.invalidate(economyDataProvider(_scope));
+    if (widget.redemptionQueue case final queue?) {
+      ref.invalidate(
+        parentRedemptionPageProvider((
+          childId: widget.childId,
+          familyId: widget.familyId,
+          queue: queue,
+        )),
+      );
+    }
     ref.invalidate(walletProvider(widget.childId));
   }
 
@@ -294,6 +316,8 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     final label = const {
       'rewards': '奖励',
       'redemptions': '兑换记录',
+      'requested': '待审批兑换',
+      'approved': '待履约兑换',
       'pending': '待确认金币',
       'ledger': '账本',
     }[section]!;
@@ -525,7 +549,52 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
     _requests.remove(id);
     _requestSnapshots.remove(id);
   });
-  Future<void> _transition(String id, String operation) => _run((
+  Widget _redemptionCard(
+    Map<String, dynamic> row, {
+    required bool parent,
+    required bool readOnly,
+  }) => Card(
+    child: Column(
+      children: [
+        ListTile(
+          title: Text(
+            '${row['reward_title'] ?? '历史奖励'} · ${redemptionLabels[row['status']] ?? row['status']}',
+          ),
+          subtitle: Text(
+            '冻结金额快照 ${row['frozen_amount']}金币\n${row['reward_rules'] ?? ''}'
+            '${row['reward_limits'] is Map && (row['reward_limits'] as Map).isNotEmpty ? '\n申请时：${rewardQuotaDescription((row['reward_limits'] as Map).cast<String, dynamic>())}' : ''}'
+            '\n到期 ${_time.format(row['expires_at'])}\n${row['decision_reason'] ?? ''}',
+          ),
+        ),
+        Wrap(
+          children: [
+            if (widget.redemptionQueue == null && row['status'] == 'requested')
+              TextButton(
+                onPressed: readOnly ? null : () => _transition(row, 'cancel'),
+                child: const Text('取消申请'),
+              ),
+            if (parent && row['status'] == 'requested') ...[
+              TextButton(
+                onPressed: readOnly ? null : () => _transition(row, 'approve'),
+                child: const Text('批准'),
+              ),
+              TextButton(
+                onPressed: readOnly ? null : () => _transition(row, 'reject'),
+                child: const Text('拒绝并退款'),
+              ),
+            ],
+            if (parent && row['status'] == 'approved')
+              TextButton(
+                onPressed: readOnly ? null : () => _transition(row, 'fulfill'),
+                child: const Text('确认已履约'),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _transition(Map<String, dynamic> row, String operation) => _run((
     repository,
   ) async {
     String reason = '孩子取消申请';
@@ -533,6 +602,8 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       _parent();
       final value = await _reason(
         '确认 ${const {'approve': '批准申请', 'reject': '拒绝申请', 'fulfill': '已履约'}[operation]}',
+        detail:
+            '${row['reward_title'] ?? '历史奖励'} · 冻结 ${row['frozen_amount']} 金币\n到期 ${_time.format(row['expires_at'])}',
       );
       if (value == null || !mounted) return;
       reason = value;
@@ -555,7 +626,7 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       );
       if (confirmed != true) return;
     }
-    await repository.transition(id, operation, reason);
+    await repository.transition(row['id'] as String, operation, reason);
   });
   Future<void> _decide(Map<String, dynamic> row, bool approve) =>
       _run((repository) async {
@@ -789,6 +860,80 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
           );
         }
       });
+  Widget _parentQueue(RedemptionQueue queue, bool authorized) {
+    final scope = (
+      childId: widget.childId,
+      familyId: widget.familyId,
+      queue: queue,
+    );
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(queue.label),
+        actions: [
+          IconButton(
+            tooltip: '刷新兑换待办',
+            onPressed: authorized && !_busy ? _refresh : null,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: !authorized || _accessDenied
+            ? const Center(child: Text('请返回首页重新验证家长 PIN。'))
+            : ref
+                  .watch(parentRedemptionPageProvider(scope))
+                  .when(
+                    skipLoadingOnRefresh: false,
+                    skipLoadingOnReload: false,
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (error, _) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              error is PostgrestException &&
+                                      error.code == '42501'
+                                  ? '请返回首页重新验证家长 PIN。'
+                                  : '暂时无法读取兑换待办，请联网后重试。',
+                            ),
+                            TextButton(
+                              onPressed: _refresh,
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    data: (page) {
+                      final section = queue.name;
+                      if (!identical(_queuePage, page)) {
+                        _pageEpoch++;
+                        _queuePage = page;
+                        _rows[section] = page.items.toList();
+                        _cursors[section] = page.nextCursor;
+                        _loadingPages.clear();
+                        _pageErrors.clear();
+                      }
+                      final rows = _rows[section]!;
+                      return _lazyList(section, [
+                        if (rows.isEmpty) () => Text('暂无${queue.label}。'),
+                        for (final row in rows)
+                          () => _redemptionCard(
+                            row,
+                            parent: true,
+                            readOnly: _busy,
+                          ),
+                        () => _moreButton(section),
+                      ]);
+                    },
+                  ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final parent = ref.watch(activeParentFamilyProvider) == widget.familyId;
@@ -802,6 +947,9 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       _adjustment = null;
       if (_confirmationNeedsParent) _dismissConfirmation();
     });
+    if (widget.redemptionQueue case final queue?) {
+      return _parentQueue(queue, parent && !ref.watch(signingOutProvider));
+    }
     final durable = ref.watch(economyCommandsProvider);
     final pending = ref.watch(pendingEconomyCommandProvider(_scope));
     final blocked =
@@ -1011,66 +1159,10 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                         ]),
                         _lazyList('redemptions', [
                           for (final row in redemptions)
-                            () => Card(
-                              child: Column(
-                                children: [
-                                  ListTile(
-                                    title: Text(
-                                      '${row['reward_title'] ?? '历史奖励'} · ${redemptionLabels[row['status']] ?? row['status']}',
-                                    ),
-                                    subtitle: Text(
-                                      '冻结金额快照 ${row['frozen_amount']}金币\n${row['reward_rules'] ?? ''}'
-                                      '${row['reward_limits'] is Map && (row['reward_limits'] as Map).isNotEmpty ? '\n申请时：${rewardQuotaDescription((row['reward_limits'] as Map).cast<String, dynamic>())}' : ''}'
-                                      '\n到期 ${_time.format(row['expires_at'])}\n${row['decision_reason'] ?? ''}',
-                                    ),
-                                  ),
-                                  Wrap(
-                                    children: [
-                                      if (row['status'] == 'requested')
-                                        TextButton(
-                                          onPressed: readOnly
-                                              ? null
-                                              : () => _transition(
-                                                  row['id'] as String,
-                                                  'cancel',
-                                                ),
-                                          child: const Text('取消申请'),
-                                        ),
-                                      if (parent &&
-                                          row['status'] == 'requested') ...[
-                                        TextButton(
-                                          onPressed: readOnly
-                                              ? null
-                                              : () => _transition(
-                                                  row['id'] as String,
-                                                  'approve',
-                                                ),
-                                          child: const Text('批准'),
-                                        ),
-                                        TextButton(
-                                          onPressed: readOnly
-                                              ? null
-                                              : () => _transition(
-                                                  row['id'] as String,
-                                                  'reject',
-                                                ),
-                                          child: const Text('拒绝并退款'),
-                                        ),
-                                      ],
-                                      if (parent && row['status'] == 'approved')
-                                        TextButton(
-                                          onPressed: readOnly
-                                              ? null
-                                              : () => _transition(
-                                                  row['id'] as String,
-                                                  'fulfill',
-                                                ),
-                                          child: const Text('确认已履约'),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
+                            () => _redemptionCard(
+                              row,
+                              parent: parent,
+                              readOnly: readOnly,
                             ),
                           if (redemptions.isEmpty) () => const Text('暂无兑换记录。'),
                           () => _moreButton('redemptions'),

@@ -1,3 +1,11 @@
+enum RedemptionQueue {
+  requested('待审批兑换'),
+  approved('待履约兑换');
+
+  const RedemptionQueue(this.label);
+  final String label;
+}
+
 class EconomyPage {
   EconomyPage({
     required this.items,
@@ -55,6 +63,10 @@ class EconomyPage {
           ? row['family_id'] != family
           : row['child_id'] != child) {
         throw const FormatException('列表记录归属不匹配');
+      }
+      if ((section == 'requested' || section == 'approved') &&
+          row['status'] != section) {
+        throw const FormatException('兑换状态不匹配，请刷新');
       }
       if (previous != null) {
         final comparison = DateTime.parse(

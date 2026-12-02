@@ -60,6 +60,28 @@ export async function familyOverviewCases({client,scalar,login,denied,check}) {
     try { assert.deepEqual((await report()).children,r.children); } finally { await client.query('rollback'); }
     assert.equal(await scalar("select count(*) from public.redemptions where child_id=$1 and status in ('requested','approved')",[child]),'4');
   });
+  await check('family redemption queues find actionable requests before pagination and omit expired requests', async () => {
+    const sql='select public.parent_redemption_page($1,$2,$3,$4,$5,$6)';
+    const page=(id,status,cursor=null)=>scalar(sql,[id,family,status,cursor?.created_at??null,cursor?.id??null,50]);
+    await client.query('reset role');
+    await client.query('begin');
+    try {
+      await client.query(`insert into public.redemptions(reward_id,child_id,status,frozen_amount,created_at,expires_at)
+        select $1,$2,'approved',1,now()-interval '4 days',now()+interval '1 day' from generate_series(1,51)`,[reward,child]);
+      await auth();
+      const count=(await report()).children.find(r=>r.child_id===child);
+      const requested=await page(child,'requested'), first=await page(child,'approved'), next=await page(child,'approved',first.next_cursor);
+      assert.deepEqual([requested.items.length,requested.next_cursor,count.requested],[1,null,1]);
+      const rows=[...first.items,...next.items];
+      assert.equal(rows.length,count.approved);assert.equal(count.approved,52);
+      assert.equal(new Set(rows.map(r=>r.id)).size,52);assert.equal(next.next_cursor,null);
+      assert.ok(rows.every(r=>r.child_id===child && r.status==='approved' && Date.parse(r.expires_at)>Date.parse(first.fetched_at)));
+      assert.equal((await page(sibling,'approved')).items.length,0);
+    } finally {await client.query('rollback');await auth();}
+    for(const params of [[child,family,'fulfilled',null,null,50],[child,family,'approved',null,randomUUID(),50],
+      [child,family,'approved',null,null,101],[child,randomUUID(),'approved',null,null,50]]) await denied(sql,params);
+    await login(owner,'new-session');await denied(sql,[child,family,'approved',null,null,50]);await auth();
+  });
   await check('the family count and parent pending-question pages agree for each child, including tied timestamps', async () => {
     const page = (id, cursor = null) => scalar('select public.pending_child_question_submissions($1,$2,$3)',
       [id, cursor?.created_at ?? null, cursor?.id ?? null]);

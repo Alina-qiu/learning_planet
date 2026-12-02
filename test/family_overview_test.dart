@@ -9,6 +9,7 @@ import 'package:learning_planet/features/auth_family/application/auth_providers.
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/domain/auth_session.dart';
 import 'package:learning_planet/features/economy/data/economy_repository.dart';
+import 'package:learning_planet/features/economy/domain/economy_page.dart';
 import 'package:learning_planet/features/economy/presentation/economy_screen.dart';
 import 'package:learning_planet/features/reports/data/family_overview_repository.dart';
 import 'package:learning_planet/features/reports/data/report_repository.dart';
@@ -78,6 +79,47 @@ class FakeOverview implements FamilyOverviewRepository {
   }
 }
 
+class _RedemptionQueues extends FakeEconomy implements PagedEconomyRepository {
+  final pageRequests = <String>[];
+  final decisions = <String>[];
+  @override
+  Future<EconomyPage> page(
+    String childId,
+    String familyId,
+    String section, {
+    Map<String, dynamic>? after,
+  }) async {
+    pageRequests.add('$childId/$section/${after?['id'] ?? ''}');
+    final id = after == null ? 'first' : 'second';
+    final title = section == 'requested' ? '亲子阅读' : '周末野餐';
+    final more = section == 'approved' && after == null;
+    return EconomyPage(
+      items: decisions.isEmpty || more
+          ? [
+              {
+                'id': id,
+                'child_id': childId,
+                'status': section,
+                'reward_title': '$title-$id',
+                'frozen_amount': 10,
+                'created_at': '2026-09-01T08:00:00Z',
+                'expires_at': '2026-09-15T08:00:00Z',
+              },
+            ]
+          : [],
+      nextCursor: more
+          ? {'id': id, 'created_at': '2026-09-01T08:00:00Z'}
+          : null,
+      familyToday: '2026-09-01',
+      familyTimezone: 'Asia/Shanghai',
+    );
+  }
+
+  @override
+  Future<void> transition(String id, String operation, String reason) async =>
+      decisions.add('$id/$operation/$reason');
+}
+
 Future<ProviderContainer> mountOverview(
   WidgetTester tester,
   FakeOverview repo, {
@@ -85,6 +127,7 @@ Future<ProviderContainer> mountOverview(
   double scale = 1,
   Size size = const Size(360, 800),
   fixture.SwitchingAuthRepository? auth,
+  EconomyRepository? economy,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -105,7 +148,7 @@ Future<ProviderContainer> mountOverview(
         taskRepositoryProvider.overrideWithValue(
           const UnconfiguredTaskRepository(),
         ),
-        economyRepositoryProvider.overrideWithValue(FakeEconomy()),
+        economyRepositoryProvider.overrideWithValue(economy ?? FakeEconomy()),
         reportRepositoryProvider.overrideWithValue(FakeReports()),
       ],
       child: MaterialApp(
@@ -246,6 +289,7 @@ void main() {
         (economy.childId, economy.familyId, economy.initialTab),
         ('sibling', 'family', 1),
       );
+      expect(economy.redemptionQueue, RedemptionQueue.requested);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(repo.calls, 2);
@@ -257,6 +301,48 @@ void main() {
         (report.childId, report.familyId, report.initialPeriod),
         ('sibling', 'family', 'week'),
       );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'overview opens just the selected redemption queue and confirms the correct paginated request',
+    (tester) async {
+      final economy = _RedemptionQueues();
+      await mountOverview(tester, FakeOverview(), economy: economy);
+      await tester.tap(find.widgetWithText(ChoiceChip, '小月'));
+      await tester.pumpAndSettle();
+      await tapOverview(tester, find.text('待审批 2'));
+      expect(economy.pageRequests, ['sibling/requested/']);
+      expect(find.text('批准'), findsOneWidget);
+      expect(find.text('确认已履约'), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tapOverview(tester, find.text('待履约 1'));
+      expect(economy.pageRequests.last, 'sibling/approved/');
+      expect(find.text('批准'), findsNothing);
+      await tapOverview(tester, find.byKey(const ValueKey('more:approved')));
+      expect(economy.pageRequests.last, 'sibling/approved/first');
+      final card = find.ancestor(
+        of: find.textContaining('周末野餐-second'),
+        matching: find.byType(Card),
+      );
+      await tapOverview(
+        tester,
+        find.descendant(of: card, matching: find.text('确认已履约')),
+      );
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('周末野餐-second · 冻结 10 金币'),
+        ),
+        findsOneWidget,
+      );
+      await tester.enterText(find.byType(TextField), '周六已去');
+      await tester.tap(find.text('确认'));
+      await tester.pumpAndSettle();
+      expect(economy.decisions, ['second/fulfill/周六已去']);
+      expect(find.textContaining('周末野餐-second'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
