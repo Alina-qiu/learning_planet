@@ -8,9 +8,13 @@
 
 远端提交 `2200fc6` 的提醒验收有两种结果。直接调用原生接收入口时，四种情形都符合预期。经模拟器系统发送时，系统接受了第一条安静时段消息，35 秒内未观察到 App 接收回调，后续三条尚未发送。真实 iPhone 的后台到达率及 APNs 仍待验证。[原生入口作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475054/job/140456448072) · [系统投递作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475054/job/140456448361)
 
-当前 Android 客户端为 `c0c6d0c`，服务端沿用迁移 104。本机调试版在登录和邀请家长时提示使用测试邮箱，并在发码后显示当前地址的电脑取码命令。已在 Android 16 模拟器从新安装的 App 完成一次实际登录，进入创建家庭页。练习卷删除回执丢失后也可以离开再回到生成历史，继续原清理任务。真实 PDF 服务 7 项集成检查通过，覆盖跨家长查询和批量清理归属。[本版试用与验证](../build/family-first-login-20261202/DELIVERY.md)
+当前 Android 客户端为 `e7e0724`。错题分类、相似题和周报会说明模型是否在发送前被拦截，以及家长可以采取的下一步。另一位家长改动原题或本周数据时，服务会要求重新核对。登录服务暂忙或领取请求时失去响应，App 会保留原编号供查询。本机 Flutter 1,142 项通过，静态分析通过。Android 16 模拟器 3 次冷启动均在 6 秒内显示可操作首页。[本版试用与验证](../build/family-ai-feedback-20261202/DELIVERY.md)
 
-本版 Flutter 1,135 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.539 秒。[测试结果](../build/family-first-login-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/family-first-login-20261202/performance/verified-results.json)
+已在 Android 16 模拟器实际点过「发送本次分析」。本机模型服务不可用时，家长可以核对原请求，再返回手工保存同一道题。该家庭的模型调用、额度预留和服务端 AI 回执均为零。[界面截图及数据库记录](../build/family-ai-feedback-20261202/device/verified.json)
+
+上一版 `c0c6d0c` 在登录和邀请家长时提示使用测试邮箱，并在发码后显示电脑取码命令。已在 Android 16 模拟器从新安装的 App 登录，进入创建家庭页。练习卷删除回执丢失后也可以离开再回到生成历史，继续原清理任务。真实 PDF 服务 7 项集成检查通过，覆盖跨家长查询和批量清理归属。[首次登录和练习卷验收](../build/family-first-login-20261202/DELIVERY.md)
+
+该版 Flutter 1,135 项测试全部通过。Android 16 模拟器上，已登录家庭的 Release 冷启动三次均在 6 秒内显示可操作首页，最慢一次的观测上界为 5.539 秒。[测试结果](../build/family-first-login-20261202/flutter/flutter-full-result.json) · [逐次启动记录](../build/family-first-login-20261202/performance/verified-results.json)
 
 同一安装包在 Android 10 模拟器上有 10/12 次冷启动在 6 秒内显示可操作首页，两次在原生图形缓冲区等待，观察约 26 秒仍未出现首页。错题本首开和重进共 6 次，可点中首题的最慢上界为 0.844 秒。三项普通任务从按下「完成」到出现已保存提示，最慢一次的上界为 244 毫秒。[Android 10 测量与失败记录](../build/android10-current-20261202/DELIVERY.md)
 
@@ -236,7 +240,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 
 | 要求 | 当前证据 | 尚未达到的证明范围 |
 |---|---|---|
-| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | 当前签名版 `c0c6d0c` 的已登录家庭首页在 Android 16 模拟器 3/3 次达标；Android 10 模拟器 10/12 次达标，2 次在图形缓冲区等待。同一 Android 10 安装包的错题本 6/6 次均在 0.844 秒内点中首题，普通任务完成反馈 3/3 次在 244 毫秒内可见。[当前版逐项证据](../build/android10-current-20261202/DELIVERY.md) · [历史测量](APP_PERFORMANCE.md) | Android 10 冷启动可靠性、Android 与 iPhone 真机、首次安装、其他主要列表在目标设备上的耗时 |
+| 冷启动完整首页 ≤6 秒、列表 <1.5 秒、反馈 <500 ms | `e7e0724` 的已登录家庭首页在 Android 16 模拟器 3/3 次达标，最慢上界 5.727 秒。`c0c6d0c` 在 Android 10 模拟器 10/12 次达标，两次在图形缓冲区等待。该 Android 10 安装包的错题本 6/6 次在 0.844 秒内点中首题，任务反馈 3/3 次在 244 毫秒内可见。[当前与历史测量](APP_PERFORMANCE.md) | Android 10 冷启动可靠性、Android 与 iPhone 真机、首次安装、其他主要列表在目标设备上的耗时 |
 | 系统大字号、单手入口、14sp | [首页与任务入口](TASK_ACCESSIBILITY.md)、[组卷适配](WORKSHEET_ACCESSIBILITY.md)，Widget回归、中文截图及此前模拟器操作 | 未覆盖所有机型、所有页面字号组合及真实读屏 |
 | 事务、幂等、冲突 | 四个会话重放 80 条离线命令，通过实际 HTTP 检查重复退款和丢失回执后的结算 | 目标云端负载、长时间运行及双端实机 |
 | 恢复网络30秒内开始同步 | API 29 模拟器恢复本机服务连接后，前台 9.34 秒发出首个快照请求。会话过期、离线重开后再次恢复连接，1.48 秒发出首个快照请求，1.56 秒开始补传操作。[同步时间及账本](../build/acceptance-20261124/android-reconnect.json) | 目标手机的无线网络切换、系统后台限制仍待验证 |
