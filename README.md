@@ -12,6 +12,8 @@
 
 另一位家长用受邀邮箱登录后，可从首页「更多 → 检查家庭邀请」加入，也可在首次创建家庭前检查。加入后，首页继续显示原来选中的孩子。邀请过期时，由管理员从成员列表续期。[家庭邀请操作](docs/FAMILY_MEMBERS.md) · [本版安装包与验收](build/family-invitations-20261203/DELIVERY.md)
 
+录题时，印在同一行的选项、作答和解析可以分别校对。家长填写的单个标准答案超过 500 字会在提交前提示；旧版已经卡在上传队列的此类图片，可保留原图和识别结果，只改标准答案。[本版 Android 联调包与练习卷样张](build/ocr-worksheet-fields-20261203/DELIVERY.md) · [校对步骤](docs/OCR_FIELD_CORRECTION.md)
+
 DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-ai` 可用两户虚构家庭验证错题分类、相似题和学习周报，模型费用为 0 元。家长可从页面识别家庭开关、额度不足、原题或周报数据变化，并在网络中断时核对原请求。日常试用时 AI 默认关闭，两家可以各自建家庭和设置家长 PIN。[AI 接入及费用说明](docs/AI_ANALYSIS.md) · [本机验证记录](build/child-pdf-20261202/model-local.log)
 
 孩子可以从自己的错题和拼音词库选题，拖动调整顺序，用「生成无答案 PDF」自行预览、保存、打印或分享。如果提交后退出或断网，重开错题本，点「继续上次的无答案卷」即可找回这次提交。要附标准答案或解析时，再请家长输入 PIN 并设置。[新版安装包与操作](build/worksheet-recovery-20261202/DELIVERY.md)

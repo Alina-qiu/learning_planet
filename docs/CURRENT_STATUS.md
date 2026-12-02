@@ -12,7 +12,11 @@
 | 拼音与组卷 | 从自己的错题和拼音词库选题、排序、生成并导出无答案 PDF。含答案或解析时由家长确认 PIN。 | 当前版 iPhone 上的保存、打印与分享。 |
 | 学习报告与 AI | 查看日、周、月报告。服务端已接入 DeepSeek 分类、相似题和周报，家庭可以保持 AI 关闭。 | 已用本机模拟回复核对流程。真实模型的答案质量与实际用量尚待评测。 |
 
-本地试用版 `40820dd` 已在两台 Android 16 模拟器用不同邮箱验证家庭邀请。受邀家长在原会话加入后仍停留在原孩子首页，主动切换到另一家庭才退出原家庭的家长授权。组卷已用同一会话复核：孩子可直接导出题面，附答案需验证家长 PIN。Flutter 测试 1,182 项、数据库检查 504 项、历史升级 50 项均通过；DeepSeek 本机验证的外部调用和费用均为零。[当前安装包与逐项验收](../build/family-invitations-20261203/DELIVERY.md)
+当前本地试用版 `bcce9ea` 修复了相邻的图片作答标签被印进孩子练习卷的问题。同一张样题经过端侧识别、逐字段校对、家长确认和孩子组卷后，PDF 中只留下题干和选项。旧版因家长标准答案过长而受阻的图片草稿也可以原地更正。家长重新提交后仍是同一道题、同一组图片。[安装包与验收记录](../build/ocr-worksheet-fields-20261203/DELIVERY.md) · [新版孩子卷](../build/ocr-worksheet-fields-20261203/downstream/after.pdf)
+
+该版 1,196 项 Flutter 测试及静态分析均通过。Android 16 模拟器上，已有家庭的签名 Release 三次冷启动均在 6 秒内显示可操作首页，最慢一次的观测上界为 5,562.06 毫秒。[完整回归](../build/ocr-worksheet-fields-20261203/flutter/flutter-full-result.json) · [三次冷启动](../build/ocr-worksheet-fields-20261203/performance/verified-results.json)
+
+前版 `40820dd` 已在两台 Android 16 模拟器用不同邮箱验证家庭邀请。受邀家长在原会话加入后仍停留在原孩子首页，主动切换到另一家庭才退出原家庭的家长授权。家庭邀请版的 Flutter 测试 1,182 项、数据库检查 504 项、历史升级 50 项均通过。DeepSeek 本机验证的外部调用和费用均为零。[家庭邀请验收](../build/family-invitations-20261203/DELIVERY.md)
 
 此前本机服务 `d605213` 已修复春季跳时当天的任务截止和提醒。两户已有家庭在原数据目录升级，保留了任务、钱包和照片。数据库 503 项检查、历史升级 50 项检查通过。原 Android 包连接新后端，三次冷启动都在 5.446 秒内显示完整可操作首页。[时区及提醒验收](../build/family-timezone-20261203/DELIVERY.md)
 
@@ -234,8 +238,8 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | TSK-05 家长补签或纠正 | 家长持有效 PIN 可补签，也可纠正已完成任务的有效时长。两项操作都要求填写原因并记录审计。[补签](TASK_SYSTEM.md) · [计时纠正](TASK_TIME_CORRECTIONS.md) | 双端真机操作待验。PRD 第 8.1 节将已完成列为终态，当前范围涵盖补签和计时纠正。 |
 | TSK-06 智能提醒 | [本地通知](LOCAL_NOTIFICATIONS.md)、[原生授权场景](../build/integration_results/notifications-granted.json) | 用户选择[收到后复查的远程方案](TASK_REMOTE_PUSH.md)，已实现且Swift策略/构建通过，真实供应商与真机仍待验证；可能漏提醒，不能保证系统最终展示时刻 |
 | TSK-07 每日自动复习 | 每个孩子每天最多一项，首次开始前更新到期清单，开始后冻结。本机持续运行的服务在家庭当地 00:05:58 自动生成任务，零题兄弟及另一时区的孩子按各自资格处理。[空闲调度与选题](REVIEW_AUTO_COMPLETION.md) · [逐题结算](../build/ac11-device-acceptance/summary.json) | 托管环境家庭时区调度及真机运行待验证 |
-| ERR-01 拍照/多图/裁剪 | [OCR管理](OCR_MANAGEMENT.md)、[原生多选报告](../build/integration_results/image-import-native.json)、[中断草稿](OCR_INTERRUPTION.md) | 真机相机权限、系统回收期间选择恢复及真实图片 |
-| ERR-02 逐字段校对 | 多图中每张错题可先在本机校对，重新打开可接着修改。提交时逐张征得同意，孩子录入的标准答案由家长确认。[操作说明](OCR_FIELD_CORRECTION.md) · [更换图片后重新校对](OCR_SOURCE_CHANGES.md) | 真实教材的复杂版式与识别质量仍待评测 |
+| ERR-01 拍照/多图/裁剪 | 模拟器系统相机拍摄了带倾斜的注入样图，裁剪、增强后分别存下原图和处理图。相册可一次选多张，逐张校对、保存。[系统相机与相册](../build/ocr-layout-20261203/device/REPORT.md) · [原生多选](../build/integration_results/image-import-native.json) · [中断草稿](OCR_INTERRUPTION.md) | 真机相机权限、系统回收期间选择恢复及家庭真实作业 |
+| ERR-02 逐字段校对 | 同一行明确标注的选项、作答和解析可分别校对，可查回原行。修改字段须重新确认，移动光标保留确认。孩子录入的标准答案由家长确认。旧草稿里超长的家长标准答案可更正后重试。[操作说明](OCR_FIELD_CORRECTION.md) · [同题 PDF 对照](../build/ocr-worksheet-fields-20261203/DELIVERY.md) | 真实教材、数学符号和手写材料的识别质量仍待评测 |
 | ERR-03 学科/知识点 | 家长可手动更改学科，也可在 AI 审核时单独采纳学科。保存草稿后按新学科检索。[本机分类验收](../build/family-report-mastery-20261201/model/verification.json) · [题目目录](QUESTION_CATALOG_PAGINATION.md) | 真实模型分类质量、双设备编辑与真实数据规模 |
 | ERR-04 错误原因 | 六类人工标签，`test/error_reason_tags_test.dart`、迁移035 | 真机输入与家庭使用 |
 | ERR-05 相似题检索/生成 | [相似题](SIMILAR_QUESTIONS.md)，AI标识、隐藏答案、审核采纳 | 真实模型、复杂题意、答案质量和费用评测 |
@@ -286,7 +290,7 @@ iPhone 的任务和家长提醒在权限回调和主线程等待结束时复查�
 | AC-04 离线打卡、上线余额一致 | API 29 实际应用在服务已记账而手机丢失回执时重发同一命令。第二次断网打卡后重开，联网自动补传，两项任务合计 50 金币、40 XP。后续同步的四条账本 ID 及金额均一致。[API 29 记录](../build/acceptance-20261124/android-reconnect.json) · [API 36 记录](../build/auto_sync_device_results/walkthrough.json) | 两个 Android 模拟器版本分别连接本机服务通过 |
 | AC-05 拒绝兑换退回冻结金币 | [奖励 HTTP 报告](../build/economy_integration/results.json)及[并发退款](../build/concurrency_integration/results.json)，八次并发退款只入账一次 | 本机服务场景通过 |
 | AC-06 调账明细可追溯 | [实际界面报告](../build/wallet_details_results/walkthrough-20261106.json)记录 300 金币调账、操作者、时间和原因，重查时两条账本 ID 相同 | API 36 模拟器连接本机服务的场景通过 |
-| AC-07 PDF顺序/答案开关/预览一致 | 孩子自主选题、排序和导出无答案卷。家长输入 PIN 后可沿用原题序生成独立答案页。服务端保存的孩子卷快照只含题面及作答语境。[孩子卷样例](../build/family-schedule-20261203/device-pdf-final/worksheet-child.pdf) · [本机服务回归](../build/family-schedule-20261203/child-pdf-final.log) | Android 16 模拟器已用最终包分别保存一页孩子卷和两页家长卷，两份文件的摘要都与服务端一致。此前已打开系统打印和分享面板。实际成纸与当前 iPhone 仍待验收。[最终版设备实测与两份 PDF](../build/family-schedule-20261203/device-pdf-final/REPORT.md) |
+| AC-07 PDF顺序/答案开关/预览一致 | 孩子自主选题、排序并导出无答案卷。家长输入 PIN 后可沿用原题序生成独立答案页。设备实测的一张照片曾把作答标签带入选项，现已修正，原样本生成的无答案卷保留了 A、B 选项。[修复后的孩子卷](../build/ocr-worksheet-fields-20261203/downstream/after.pdf) · [同题对照](../build/ocr-worksheet-fields-20261203/DELIVERY.md) | Android 16 模拟器已保存一页孩子卷及两页家长卷，文件摘要均与服务端一致。此前已打开系统打印和分享面板。实际成纸与当前 iPhone 仍待验收。[两种答案设置的设备实测](../build/family-schedule-20261203/device-pdf-final/REPORT.md) |
 | AC-08 多孩子隔离 | 两名孩子使用独立任务、余额和错题。Android 重连时停留在第二个孩子的首页，第一个孩子的离线操作仍只为本人结算一次。[界面回归](../test/child_switch_isolation_test.dart) · [设备与服务记录](../build/child-isolation-20261127/DELIVERY.md) | Android 和 iPhone 模拟器均通过。iOS 18.5 在线和断网时从小星切到小月再切回，六次界面核对通过。Android 完成任务后，iPhone 重连取得小星的 7 金币、5 XP，小月保有原来的 23 金币、11 XP。目标真机待验收。[配对作业](https://github.com/Alina-qiu/learning_planet/actions/runs/45886513966) |
 | AC-09 安静时段不推送、不扣分 | Android 闹钟过滤、静默与奖励回归已通过。iOS 18.5 在后台直接调用正式应用委托，安静时段、范围不符及过期提醒均被抑制，允许的提醒送达。新增的本机 Swift 回归覆盖写入去重记录时进入安静时段，以及系统受理通知期间取消或改期。[远程提醒与原生检查](TASK_REMOTE_PUSH.md) · [本机 Swift 检查](../build/reminder-delivery-20261201/native/REPORT.md) | 此前独立模拟器接收系统注入后，35 秒内仍未观测到应用委托入口。系统后台递送、真实 APNs 与目标手机待验收。[两条路径的作业记录](https://github.com/Alina-qiu/learning_planet/actions/runs/45896548909) |
 | AC-10 清楚说明清理范围，按承诺期限注销 | 本机持久服务在家长关闭客户端后 13 分 53 秒完成注销。手动清理错题时，新增的关联练习卷会使旧预览失效，两份 PDF 都能继续下载。家长重新确认后，两份文件及答案快照才会删除。[清理预览](PERMANENT_CLEANUP.md) · [注销与后台续办](PRIVACY_INTEGRATION.md) | 托管环境的调度和 24 小时清理时限仍待验收 |

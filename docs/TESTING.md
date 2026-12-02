@@ -148,7 +148,7 @@ node scripts/check_coverage.mjs
 
 `scripts/coverage_policy.json` 将 `lib/core` 和各功能的 `application`、`data`、`domain` 全部纳入统计，没有逐文件豁免；页面仍由 Widget 测试验证，未计入这个“核心领域”门槛。门槛为总可执行行的 80%，不是每个文件或分支均达到 80%。
 
-`check_coverage.mjs` 扫描实际源文件，拒绝缺失记录、源文件比报告更新及行号超出源码的报告；重复 LCOV 记录合并，不重复增加命中数。结果写入 `coverage/core-summary.json`，不达标时返回非零退出码，阻止 CI 后续构建。修改源码后应重新运行覆盖率测试。
+`check_coverage.mjs` 扫描实际源文件，检查运行行记录缺失、源文件比报告更新及行号越界，并合并重复 LCOV 记录。Dart 会内联整数字面量常量，工具把仅含此类声明的文件列入 `constantOnly`；若文件加入 getter 或其他逻辑，就需要运行行记录。结果写入 `coverage/core-summary.json`，不达标时返回非零退出码，阻止 CI 后续构建。修改源码后应重新运行覆盖率测试。
 
 CI另以`flutter test --dart-define=MEASURE_STARTUP=true test/startup_timings_test.dart`覆盖本机计时启用分支，之后的普通APK仍不传该开关。本机该命令已通过，远程CI尚未执行。
 
