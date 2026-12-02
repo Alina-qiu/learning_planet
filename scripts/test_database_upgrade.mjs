@@ -7,6 +7,7 @@ import {startTestDatabase} from './fixtures/database.mjs';
 import {RENDERER_VERSION} from '../supabase/functions/_shared/worksheet_pdf.mjs';
 import {freePort} from './fixtures/http_test_tools.mjs';
 import {daytimeReviewZone, generateDuringReviewChange} from './fixtures/review_generation.mjs';
+import {seedLegacyScheduleWindows, verifyLegacyScheduleWindows} from './test_schedule_time_window_cases.mjs';
 
 const output = 'build/database_upgrade', runId = randomUUID();
 await mkdir(output, {recursive: true});
@@ -282,6 +283,9 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020110_idempotent_schedule_creation.sql', ['110: old generation produces inverted New York windows for daily tasks and long plans', async () => {
+    data.legacyWindows = await seedLegacyScheduleWindows({client,scalar,login});
+  }]],
   ['202612020108_child_practice_worksheets.sql', ['108: an authorized child PDF cleanup rolls back at the old worksheet constraint after file verification', async () => {
     const {user, family, child} = data.reviewStatement;
     await login(user);
@@ -503,6 +507,10 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('111: upgrade repairs three provable windows, preserves eight historical or ambiguous rows and leaves receipts, wallet and replay intact', async () => {
+    await verifyLegacyScheduleWindows(client, data.legacyWindows);
+    await clearIdentity();
+  });
   await check('109: original child PDF cleanup finishes on its existing lease; the empty tombstone fences the lost create receipt', async () => {
     const {user, child, question, id, cleanup, token, path} = data.childPdfCleanup;
     await login(user);
