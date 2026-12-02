@@ -4,9 +4,10 @@ import {randomBytes, randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
 import {realpathSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {resolve, join} from 'node:path';
+import {dirname, resolve, join} from 'node:path';
 import {withAuthBackend} from './fixtures/auth_backend.mjs';
 import {localSessionKeys, openLocalTrial} from './fixtures/local_trial.mjs';
 import {createStorageBackend} from './fixtures/storage_backend.mjs';
@@ -22,8 +23,24 @@ const respond=(response,status,body)=>{
   response.end(JSON.stringify(body));
 };
 
-export async function startLocalBackend(keepData, port=localPort) {
+export function parseLocalStartOptions(args) {
+  const {values,tokens}=parseArgs({args,tokens:true,options:{
+    'keep-data':{type:'boolean'},'trial-directory':{type:'string'},
+  }});
+  if (new Set(tokens.map(token=>token.name)).size!==tokens.length) throw new Error('Duplicate local start option');
+  const keepData=values['keep-data']===true, trialDirectory=values['trial-directory'];
+  if (trialDirectory!==undefined && (!keepData || !trialDirectory.trim())) {
+    throw new Error('--trial-directory requires --keep-data and a directory path');
+  }
+  return {keepData,trialDirectory};
+}
+
+export async function startLocalBackend(keepData, port=localPort, trialDirectory) {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid local TCP port');
+  if (trialDirectory!==undefined && (!keepData || typeof trialDirectory!=='string' || !trialDirectory.trim())) {
+    throw new Error('A trial directory requires persistent mode and a directory path');
+  }
+  const trialRoot=resolve(trialDirectory ?? '.learning-planet-trial');
   const origin=`http://127.0.0.1:${port}`;
   const ai = takeLocalAiConfiguration(process.env);
   let finish, ready=false, config, backendPort;
@@ -53,7 +70,7 @@ export async function startLocalBackend(keepData, port=localPort) {
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try {
     await mkdir(directory,{recursive:true});
-    const trial = await openLocalTrial(resolve('.learning-planet-trial'), directory, keepData);
+    const trial = await openLocalTrial(trialRoot, directory, keepData, {explicitDirectory:trialDirectory!==undefined});
     const apiKeys = localSessionKeys(trial.credentials, keepData);
     await withAuthBackend(async (publicConfig,{database})=>{
       config=publicConfig;backendPort=Number(new URL(config.url).port);
@@ -96,7 +113,7 @@ export async function startLocalBackend(keepData, port=localPort) {
       });
       console.log(`LOCAL_BACKEND_READY ${origin}`);
       console.log(keepData
-        ? 'Persistent local trial: use synthetic @example.test accounts. Restart with --keep-data to reopen the same family and files.'
+        ? `Persistent local trial in ${trialRoot}. Use synthetic @example.test accounts. Restart with the same directory to reopen the family and files.`
         : 'Temporary empty database: use synthetic @example.test accounts only. Restarting starts a new database.');
       console.log('Public build configuration: .dart_tool/local-backend/defines.json');
       const cli = localControlInvocation();
@@ -110,6 +127,7 @@ export async function startLocalBackend(keepData, port=localPort) {
       createStorage: args => createStorageBackend({...args, apiKeys, minimumObjects: 0,
         persistentDirectory: trial.storage, requireExisting: trial.requireExisting}),
       persistentDirectory: trial.database, requireExisting: trial.requireExisting,
+      trialRoot: trialDirectory===undefined ? undefined : dirname(trial.database),
       verifyTraffic: false, localCredentials: trial.credentials,
     });
   } finally {
@@ -289,14 +307,12 @@ async function control() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   if (command === 'start') {
-    const options = process.argv.slice(3);
-    if (options.length > 1 || (options.length === 1 && options[0] !== '--keep-data')) {
-      throw new Error('Usage: local_backend.mjs start [--keep-data]');
-    }
-    await startLocalBackend(options.length === 1);
+    const {keepData,trialDirectory} = parseLocalStartOptions(process.argv.slice(3));
+    await startLocalBackend(keepData,localPort,trialDirectory);
   } else if (['mail','status','stop'].includes(command)) {
+    if (process.argv.length!==(command==='mail'?4:3)) throw new Error('Usage: status | stop | mail <email>');
     await control();
   } else {
-    throw new Error('Usage: local_backend.mjs start [--keep-data] | status | stop | mail <email>');
+    throw new Error('Usage: local_backend.mjs start [--keep-data [--trial-directory <path>]] | status | stop | mail <email>');
   }
 }

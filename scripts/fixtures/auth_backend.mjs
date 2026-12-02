@@ -43,7 +43,7 @@ function startupStage(stage) {
 }
 
 export async function withAuthBackend(run, {createStorage, verifyTraffic = true, tokenLifetimeSeconds = 1800,
-  localCredentials, restoreDatabase, persistentDirectory, requireExisting = false} = {}) {
+  localCredentials, restoreDatabase, persistentDirectory, requireExisting = false, trialRoot} = {}) {
   if (!Number.isInteger(tokenLifetimeSeconds) || tokenLifetimeSeconds < 60 || tokenLifetimeSeconds > 86400) {
     throw new Error('Local token lifetime must be between one minute and one day');
   }
@@ -125,7 +125,7 @@ export async function withAuthBackend(run, {createStorage, verifyTraffic = true,
     });
     storage = await createStorage?.({secret, url});
     startupStage('database');
-    database = await startTestDatabase({port: await freePort(), restoreDatabase, persistentDirectory, requireExisting,
+    database = await startTestDatabase({port: await freePort(), restoreDatabase, persistentDirectory, requireExisting, trialRoot,
       bootstrapStorage: storage?.bootstrap, bootstrapAuth: async ({client, port, directory, restored}) => {
       if (!restored) await client.query(`
         create role supabase_auth_admin login noinherit nocreatedb nocreaterole nosuperuser password 'auth-test-only';

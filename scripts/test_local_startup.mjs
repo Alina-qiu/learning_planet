@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import {access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile} from 'node:fs/promises';
+import {access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {test} from 'node:test';
-import {configureLocalAiGateway, localControlInvocation, localRetentionMaintenance, scheduleLocalSessionEnd, startLocalMaintenance, stopLocalSession, takeLocalAiConfiguration} from './local_backend.mjs';
+import {configureLocalAiGateway, localControlInvocation, localRetentionMaintenance, parseLocalStartOptions, scheduleLocalSessionEnd, startLocalMaintenance, stopLocalSession, takeLocalAiConfiguration} from './local_backend.mjs';
 import {startTestDatabase} from './fixtures/database.mjs';
 import {closeServer, freePort, listen, localProcess, signedJwt} from './fixtures/http_test_tools.mjs';
 import {initializeLocalBucket} from './fixtures/storage_backend.mjs';
@@ -12,6 +13,58 @@ import {initializingTrialDatabase, localSessionKeys, openLocalTrial} from './fix
 
 const daySeconds = 86400;
 const claims = jwt => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+
+test('a custom trial directory is explicit to persistent start and rejects unrecognized or linked locations', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'lp-trial-options-'));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const selected = join(root,'new volume'), generated = join(root,'generated');
+  const options = ['--trial-directory',selected];
+  assert.deepEqual(parseLocalStartOptions([]), {keepData:false,trialDirectory:undefined});
+  assert.deepEqual(parseLocalStartOptions(['--keep-data']), {keepData:true,trialDirectory:undefined});
+  assert.deepEqual(parseLocalStartOptions([...options,'--keep-data']), {keepData:true,trialDirectory:selected});
+  for (const args of [options,['--keep-data','--trial-directory'],['--keep-data','--trial-directory',' '],
+    ['--keep-data','--keep-data'],['--keep-data',...options,...options]]) assert.throws(() => parseLocalStartOptions(args));
+  for (const args of [['start',...options],['status',...options],['stop',...options],['mail','a@example.test',...options]]) {
+    const result = spawnSync(process.execPath,[resolve('scripts/local_backend.mjs'),...args],{cwd:root,encoding:'utf8',windowsHide:true});
+    assert.notEqual(result.status,0); assert.match(result.stderr,/requires --keep-data|Usage:/);
+  }
+  if (process.platform === 'win32') {
+    const result = spawnSync('pwsh',['-NoProfile','-File',resolve('scripts/local_backend.ps1'),'-NodeBinary',process.execPath,
+      '-TrialDirectory',selected],{cwd:root,encoding:'utf8',windowsHide:true});
+    assert.notEqual(result.status,0); assert.match(result.stderr,/requires start -KeepData/);
+  }
+  assert.deepEqual(await readdir(root),[]);
+  await mkdir(selected); await mkdir(generated);
+  const open = path => openLocalTrial(path,generated,true,{explicitDirectory:true});
+  await assert.rejects(open(selected),/Unrecognized local trial directory/);
+  await writeFile(join(selected,'keep.txt'),'untouched');
+  await assert.rejects(open(selected),/Unrecognized local trial directory/);
+  const link=join(root,'linked');
+  await symlink(selected,link,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(open(link),/Invalid local trial directory/);
+  assert.deepEqual(await readdir(selected),['keep.txt']);
+  assert.deepEqual(await readdir(generated),[]);
+  const beneathAlias=await open(join(link,'child'));
+  assert.equal(beneathAlias.database,join(selected,'child','database'));
+  await symlink(selected,join(selected,'child','storage'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(open(join(link,'child')),/Linked local trial files or directories/);
+  assert.equal(await readFile(join(selected,'keep.txt'),'utf8'),'untouched');
+  if (process.platform === 'win32') {
+    const capture=join(root,'capture.ps1'), resultPath=join(root,'captured.json');
+    await writeFile(capture,'ConvertTo-Json -InputObject @($args) -Compress | Set-Content -LiteralPath $env:LP_TEST_TRIAL_ARGS -Encoding utf8; exit 0');
+    for (const file of ['postgrest-16.2/postgrest.exe','supabase-auth-source/auth-2.196.0/auth.exe',
+      'supabase-storage-source/storage-1.72.1','minio-2025-09-07/minio.exe']) {
+      await mkdir(dirname(join(root,file)),{recursive:true}); await writeFile(join(root,file),'');
+    }
+    const relativePath='family data 新';
+    const run=spawnSync('pwsh',['-NoProfile','-File',resolve('scripts/local_backend.ps1'),'-NodeBinary',capture,
+      '-ToolsRoot',root,'-KeepData','-TrialDirectory',relativePath],{cwd:root,encoding:'utf8',windowsHide:true,
+      env:{...process.env,LP_TEST_TRIAL_ARGS:resultPath}});
+    assert.equal(run.status,0,run.stderr);
+    assert.deepEqual(JSON.parse(await readFile(resultPath,'utf8')),['scripts/local_backend.mjs','start','--keep-data',
+      '--trial-directory',join(root,relativePath)]);
+  }
+});
 
 test('minute jobs run independently, retry a failed job and finish outstanding dispatches on stop', async t => {
   t.mock.timers.enable({apis: ['setInterval']});

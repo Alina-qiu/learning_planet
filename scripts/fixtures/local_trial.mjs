@@ -1,6 +1,6 @@
 import {randomBytes, randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile, readdir, realpath, rename, writeFile} from 'node:fs/promises';
-import {basename, join} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {signedJwt} from './http_test_tools.mjs';
 
 export const initializingTrialDatabase = 'Initializing the trial database.\n';
@@ -102,7 +102,11 @@ async function createJson(path, value) {
 
 // Called only after the loopback gateway has acquired its exclusive port. The
 // trial is outside Flutter's generated files so flutter clean preserves it.
-export async function openLocalTrial(trialRoot, generatedDirectory, keepData) {
+export async function openLocalTrial(trialRoot, generatedDirectory, keepData, {explicitDirectory = false} = {}) {
+  if (keepData && explicitDirectory) {
+    const absolute = resolve(trialRoot);
+    trialRoot = join(await realpath(dirname(absolute)),basename(absolute));
+  }
   const cachedPath = join(generatedDirectory, 'credentials.json');
   const profilePath = join(trialRoot, 'profile.json');
   const cached = await readJson(cachedPath);
@@ -116,6 +120,13 @@ export async function openLocalTrial(trialRoot, generatedDirectory, keepData) {
   }
   const directory = await statIfPresent(trialRoot);
   if (directory && !directory.isDirectory()) throw new Error('Invalid local trial directory');
+  if (keepData && explicitDirectory && directory && !fresh) {
+    for (const name of ['profile.json','database','storage','storage/objects','storage/storage.json']) {
+      if ((await statIfPresent(join(trialRoot,name)))?.isSymbolicLink()) {
+        throw new Error('Linked local trial files or directories are not supported');
+      }
+    }
+  }
   const profile = await readJson(profilePath);
   if (profile && (profile.version !== 1 || typeof profile.ready !== 'boolean')) {
     throw new Error('Unsupported local trial profile. Its data was preserved.');

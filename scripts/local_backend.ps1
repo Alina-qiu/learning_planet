@@ -4,7 +4,8 @@ param(
     [string]$Email,
     [string]$ToolsRoot = 'D:\learning-planet-tools',
     [string]$NodeBinary = (Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe'),
-    [switch]$KeepData
+    [switch]$KeepData,
+    [ValidateNotNullOrEmpty()][string]$TrialDirectory
 )
 $ErrorActionPreference = 'Stop'
 $paths = @{
@@ -16,6 +17,11 @@ $paths = @{
 if (-not (Test-Path -LiteralPath $NodeBinary -PathType Leaf)) { throw 'Set -NodeBinary to Node24 or newer.' }
 if ($Command -eq 'mail' -and -not $Email) { throw 'Specify -Email parent@example.test.' }
 if ($KeepData -and $Command -ne 'start') { throw '-KeepData applies to the start command.' }
+if ($PSBoundParameters.ContainsKey('TrialDirectory')) {
+    if (-not $KeepData -or $Command -ne 'start') { throw '-TrialDirectory requires start -KeepData.' }
+    if ([string]::IsNullOrWhiteSpace($TrialDirectory)) { throw '-TrialDirectory requires a directory path.' }
+    $TrialDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TrialDirectory)
+}
 $previous = @{}
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
@@ -27,6 +33,7 @@ try {
     $arguments = @($Command)
     if ($Command -eq 'mail') { $arguments += $Email }
     if ($KeepData) { $arguments += '--keep-data' }
+    if ($TrialDirectory) { $arguments += @('--trial-directory', $TrialDirectory) }
     if ($Command -eq 'test-ai') {
         & $NodeBinary scripts/test_ai_gateway_integration.mjs
     } else {

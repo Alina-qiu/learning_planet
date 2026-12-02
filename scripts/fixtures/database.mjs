@@ -22,12 +22,13 @@ async function postmaster(data) {
   return {pid: Number(pid), path: resolve(path), started, port: Number(port)};
 }
 
-async function trialCluster(path, compatibility, requireExisting) {
+async function trialCluster(path, compatibility, requireExisting, trialRoot) {
   const directory = resolve(path);
-  const workspace = await realpath(process.cwd());
+  const workspace = await realpath(trialRoot ?? process.cwd());
   const parent = await realpath(dirname(directory));
   const fromWorkspace = relative(workspace, parent);
-  if (fromWorkspace === '..' || fromWorkspace.startsWith('..' + sep) || isAbsolute(fromWorkspace) || parent !== dirname(directory)) {
+  if (fromWorkspace === '..' || fromWorkspace.startsWith('..' + sep) || isAbsolute(fromWorkspace) || relative(parent, dirname(directory)) ||
+      (trialRoot !== undefined && relative(join(workspace, 'database'), directory))) {
     throw new Error('The trial database must be in a project-owned directory');
   }
   if (!requireExisting) {
@@ -81,7 +82,7 @@ async function trialCluster(path, compatibility, requireExisting) {
 }
 
 export async function startTestDatabase({port, users = [], onMigration = () => {}, bootstrapAuth, bootstrapStorage,
-  restoreDatabase, persistentDirectory, requireExisting = false}) {
+  restoreDatabase, persistentDirectory, requireExisting = false, trialRoot}) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid test port');
   const configuration = await readFile(resolve('supabase/config.toml'), 'utf8');
   let section = '', configuredMajor;
@@ -100,7 +101,7 @@ export async function startTestDatabase({port, users = [], onMigration = () => {
   if (persistentDirectory) {
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.resolve('embedded-postgres')), 'utf8'));
     trial = await trialCluster(persistentDirectory, {format: 1, major: configuredMajor, engine: pkg.version,
-      platform: process.platform, arch: process.arch, auth: Boolean(bootstrapAuth), storage: Boolean(bootstrapStorage)}, requireExisting);
+      platform: process.platform, arch: process.arch, auth: Boolean(bootstrapAuth), storage: Boolean(bootstrapStorage)}, requireExisting, trialRoot);
   }
   const directory = trial?.directory ?? await mkdtemp(join(tmpdir(), 'learning-planet-db-'));
   const postgres = new EmbeddedPostgres({

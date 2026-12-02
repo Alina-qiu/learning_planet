@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {cp, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
@@ -95,22 +95,31 @@ test('persistent MinIO reopens the original private objects and refuses a missin
 });
 
 test('a stopped family trial reopens at a different path with its session, private images and original ledger', async t => {
-  const temporary = await mkdtemp(join(tmpdir(), 'learning-planet-cold-restore-'));
+  const temporary = await mkdtemp(join(await realpath(tmpdir()), 'learning-planet-cold-restore-'));
   const source = join(temporary, 'original home'), target = join(temporary, '恢复 home');
+  const external = join(temporary,'独立 volume'), prepared = new Set();
   const trial = '.learning-planet-trial', generated = '.dart_tool/local-backend';
   const port = await freePort(), url = `http://127.0.0.1:${port}`;
   const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
   let service, control;
-  async function start(project) {
-    await mkdir(project, {recursive: true});
-    for (const name of ['scripts/local_backend.mjs', 'scripts/fixtures', 'supabase/config.toml',
-      'supabase/templates', 'supabase/functions', 'supabase/migrations']) {
-      await cp(resolve(name), join(project, name), {recursive: true});
+  async function start(project, trialDirectory) {
+    if (!prepared.has(project)) {
+      await mkdir(project, {recursive: true});
+      for (const name of ['scripts/local_backend.mjs', 'scripts/fixtures', 'supabase/config.toml',
+        'supabase/templates', 'supabase/functions', 'supabase/migrations']) {
+        await cp(resolve(name), join(project, name), {recursive: true});
+      }
+      await symlink(resolve('node_modules'), join(project, 'node_modules'), 'junction');
+      prepared.add(project);
     }
-    await symlink(resolve('node_modules'), join(project, 'node_modules'), 'junction');
     const env = isolatedEnv(['DEEPSEEK_', 'OPENAI_', 'LOCAL_AI_', 'SUPABASE_']);
-    const entry = `import {startLocalBackend} from './scripts/local_backend.mjs'; await startLocalBackend(true, ${port})`;
-    service = localProcess(process.execPath, ['--input-type=module', '-e', entry], {env, cwd: project, name: 'Persistent family trial'});
+    const entry = `import {startLocalBackend,parseLocalStartOptions} from './scripts/local_backend.mjs';
+      const {keepData,trialDirectory}=parseLocalStartOptions(process.argv.slice(2)); await startLocalBackend(keepData,${port},trialDirectory)`;
+    const fixture=join(project,'trial-start.mjs');
+    await writeFile(fixture,entry);
+    const args = [fixture,'--keep-data'];
+    if (trialDirectory) args.push('--trial-directory',trialDirectory);
+    service = localProcess(process.execPath, args, {env, cwd: project, name: 'Persistent family trial'});
     await service.ready(url + '/__local/health', {timeoutMs: 240000, expectedStatus: 200});
     control = await readJson(join(project, generated, 'control.json'));
     const health = await (await fetch(url + '/__local/health')).json();
@@ -125,7 +134,7 @@ test('a stopped family trial reopens at a different path with its session, priva
     service = control = null;
   }
   try {
-    let client = await start(source);
+    let client = await start(source,external);
     const originalAnon = client.anon;
     // This private endpoint provides only the synthetic OTP mailbox and test login.
     const mailbox = realApiClient({url: control.mailUrl, anon: originalAnon, mailboxKey: control.mailboxKey});
@@ -167,10 +176,24 @@ test('a stopped family trial reopens at a different path with its session, priva
     const wallet = await rpc('wallet_overview', child);
     const firstRun = control.runId;
     await stop();
+    assert.equal((await readJson(join(external,'profile.json'))).ready,true);
+    assert.ok((await readdir(join(external,'storage','objects'))).includes('learning-planet-integration'));
+    assert.ok((await readdir(join(external,'database','data'))).includes('PG_VERSION'));
+    await assert.rejects(readdir(join(source,trial)),{code:'ENOENT'});
+    client = await start(source,external);
+    assert.notEqual(control.runId,firstRun);
+    assert.equal(client.anon,originalAnon);
+    const signed = await client.api(`${bucket}/sign/wrong-question-images/${paths[0]}`,token,{method:'POST',body:{expiresIn:60}});
+    assert.equal(signed.status,200);
+    const reopenedImage=await fetch(url+'/storage/v1'+signed.data.signedURL);
+    assert.equal(reopenedImage.status,200); assert.deepEqual(Buffer.from(await reopenedImage.arrayBuffer()),bytes);
+    await stop();
+    t.diagnostic(`External trial at ${external}: private image (${bytes.length} bytes) downloaded identically after stop and restart. Original project default was absent.`);
     await mkdir(target);
-    await cp(join(source, trial), join(target, trial), {recursive: true, verbatimSymlinks: true});
+    await cp(external, join(target, trial), {recursive: true, verbatimSymlinks: true});
     // A working copy must not depend on the old data or generated credentials.
     await rename(source, join(temporary, 'disconnected original'));
+    await rename(external,join(temporary,'disconnected volume'));
     await assert.rejects(readFile(join(target, generated, 'credentials.json')), {code: 'ENOENT'});
     client = await start(target);
     assert.notEqual(control.runId, firstRun);
