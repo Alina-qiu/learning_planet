@@ -32,8 +32,9 @@ class DeletionNotifications extends Fake
     targets.add(childId);
     if (scope == childId ||
         scope == 'parent:owner:$familyId' ||
-        (familyId == null && scope?.startsWith('parent:') == true))
+        (familyId == null && scope?.startsWith('parent:') == true)) {
       scope = null;
+    }
   }
 }
 

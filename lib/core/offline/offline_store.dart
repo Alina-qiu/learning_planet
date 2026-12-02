@@ -626,8 +626,8 @@ class OfflineStore extends GeneratedDatabase {
       final events = <dynamic>[];
       for (final event in data['events'] as List? ?? []) {
         if (event is! Map) continue;
-            final child = event['child_id'], family = event['family_id'];
-            if (family is! String || family.isEmpty) continue;
+        final child = event['child_id'], family = event['family_id'];
+        if (family is! String || family.isEmpty) continue;
         // Older or incomplete intervals without an identifiable child cannot survive a deletion.
         if (deleted.isNotEmpty &&
             (child is! String || child.isEmpty || deleted.contains(child))) {
@@ -635,7 +635,7 @@ class OfflineStore extends GeneratedDatabase {
         }
         if (!await familyAccessRevoked(
           owner,
-              familyId: family,
+          familyId: family,
           childId: child is String ? child : null,
         )) {
           events.add(event);

@@ -247,8 +247,9 @@ class LocalNotificationScheduler
     if (scope != null && scope.startsWith('parent:')) {
       // A tombstone may arrive after the family directory has dropped the child.
       // Revalidate an unknown family before allowing any queued parent push.
-      if (familyId == null || scope.endsWith(':$familyId'))
+      if (familyId == null || scope.endsWith(':$familyId')) {
         return setScope(null);
+      }
       return Future.value();
     }
     return cancelTaskReminders(childId);
