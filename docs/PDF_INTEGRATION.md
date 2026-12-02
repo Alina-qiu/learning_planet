@@ -8,6 +8,8 @@
 
 ## 从错题本或拼音词库按筛选组卷
 
+在服务端迁移 112 的本机环境中，用同一验证码会话复核了家长确认前后的权限。孩子直接导出的一页卷只包含题面和拼音语境；请求附答案的卷时，服务器返回 403，生成记录为零。验证家长 PIN 后可以导出带独立答案页的两页卷。结束授权后，该会话无法从家长历史或孩子下载入口取回家长卷。[孩子无答案卷](../build/family-invitations-20261203/worksheet-policy/child-answerless.pdf) · [家长含答案卷](../build/family-invitations-20261203/worksheet-policy/parent-confirmed-answers.pdf) · [权限和文件核验](../build/family-invitations-20261203/worksheet-policy-results.json)
+
 试卷按勾选内容生成。一道含 3,596 字解析的错题，单选题目可得到一页作答卷，单选解析会另排三页。两种文本提取工具均从成品中逐字还原了 80 段解析。生成器受每份 1,000 页和 20 MiB 的发布上限约束。[题目样张](../build/classroom-review-20261202/pdf/local-service-short-question.pdf) · [解析样张](../build/classroom-review-20261202/pdf/local-service-long-explanation.pdf) · [验证记录](../build/classroom-review-20261202/pdf/verified.json)
 
 **孩子组卷。** 从「错题本与拼音复习」点「选题组练习卷」。在错题或拼音词条下勾选「选入练习卷」，切换标签、学科或搜索词后可以继续选，一份最多 100 题。点底部「查看练习卷」可上下移动、移除题目，或返回继续选题。孩子在 App 内能看到题干和拼音练习语境。点「生成无答案 PDF」后，孩子可直接预览，再用「下载保存」「打印」或「分享文件」把原始 PDF 交给系统。孩子版服务端只取已选题面的快照，拼音按看词写拼音出题。

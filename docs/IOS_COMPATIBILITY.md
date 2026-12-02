@@ -4,6 +4,8 @@ PRD第9章要求支持当前及前两个iOS主版本，并保持平板可用。�
 
 ## 两名孩子共用 iPhone
 
+历史提交 `2200fc6` 已留下 iOS 18.5 和 26.2 的 iPhone、iOS 26.2 的 iPad，以及 Android 与 iPhone 使用同一家庭的通过记录。当前本地提交 `40820dd` 的邀请界面和练习卷系统导出仍待在 iPhone 上验收。[iPhone 18.5](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475262/artifacts/15193300988) · [iPhone 26.2](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475262/artifacts/15192796838) · [iPad 26.2](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475262/artifacts/15191059842) · [Android 与 iPhone 配对验收](https://github.com/Alina-qiu/learning_planet/actions/runs/45984475309/artifacts/15193572121)
+
 Android 与 iPhone 的配对作业使用同一个临时家庭。iOS 18.5 的 iPhone 模拟器先从首页查看小星的任务、余额和错题，再切到小月并切回小星。设备与服务断开连接后重复切换，检查两人各自的缓存。随后冷启动同一 iPhone 会话，由 Android 完成小星的任务；恢复连接后核对新状态、小星的唯一奖励和小月原有的两条账本。运行记录随每次提交保存在 `cross-device-sync-evidence` 产物中。[设备端操作](../integration_test/cross_device_sync_test.dart) · [服务端核账](../scripts/test_cross_device_sync.mjs) · [分支检查](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
 
 ## 持续运行矩阵
