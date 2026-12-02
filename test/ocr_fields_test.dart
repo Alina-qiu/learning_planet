@@ -4,12 +4,12 @@ import 'package:learning_planet/features/wrong_questions/domain/ocr_fields.dart'
 import 'package:learning_planet/features/wrong_questions/presentation/review_question_editor.dart';
 
 Map<String, dynamic> ocrSample() => structureQuestionOcr({
-  'text': '题目：2+2=?\nA.3\nB.4\n我的答案：3\n批注：再算一次',
+  'text': '题目：2+2=?\nA.3\nB.4\n学生作答：3\n批注：再算一次',
   'lines': [
     {'text': '题目：2+2=?', 'confidence': 0.95},
     {'text': 'A.3', 'confidence': 0.92},
     {'text': 'B.4', 'confidence': 0.7},
-    {'text': '我的答案：3', 'confidence': null},
+    {'text': '学生作答：3', 'confidence': null},
     {'text': '批注：再算一次', 'confidence': 0.8},
   ],
 });
@@ -70,6 +70,26 @@ void main() {
     expect(fields['annotation']['line_indices'], [6, 7]);
   });
   test(
+    'school worksheet labels distinguish the student response from the explanation',
+    () {
+      for (final (student, explanation) in [
+        ('学生作答：四', '【答案解析】两数相加'),
+        ('［学生作答］四', '答案解析：两数相加'),
+      ]) {
+        const prompt = '题目：三加二等于几？\n学生作答前请读题\n答案解析在下一页';
+        final fields = questionOcrFields({
+          'text': '$prompt\n选项：A. 四  B. 五\n$student\n$explanation',
+        });
+        expect(fields['prompt']['text'], '三加二等于几？\n学生作答前请读题\n答案解析在下一页');
+        expect(fields['options']['text'], 'A. 四  B. 五');
+        expect(fields['answer']['text'], '四');
+        expect(fields['annotation']['text'], '两数相加');
+        expect(fields['answer']['line_indices'], [4]);
+        expect(fields['annotation']['line_indices'], [5]);
+      }
+    },
+  );
+  test(
     'partial OCR line arrays fall back to all raw text without dropping unknown content',
     () {
       final raw = structureQuestionOcr({
@@ -96,7 +116,7 @@ void main() {
       expect(fields['options']['confidence'], 0.7);
       expect(fields['answer']['confidence'], null);
       expect(fields['options']['line_indices'], [1, 2]);
-      expect(value['text'], contains('我的答案：3'));
+      expect(value['text'], contains('学生作答：3'));
       expect(
         composeOcrQuestion({
           for (final key in ocrFieldLabels.keys) key: fields[key]['text'],

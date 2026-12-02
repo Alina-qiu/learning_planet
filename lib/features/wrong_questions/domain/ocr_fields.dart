@@ -29,7 +29,7 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
   const closingBrackets = {'【': '】', '[': ']', '［': '］'};
   final label = RegExp(
     r'^\s*(?<open>[【\[［]?)\s*'
-    r'(?<name>题干|题目|问题|选项|参考答案|标准答案|正确答案|学生答案|我的答案|答案|作答|教师批注|老师批注|批注|点评|解析|question|options|answer|annotation|comment)'
+    r'(?<name>题干|题目|问题|选项|参考答案|标准答案|正确答案|学生答案|学生作答|我的答案|答案解析|答案|作答|教师批注|老师批注|批注|点评|解析|question|options|answer|annotation|comment)'
     r'\s*(?<close>[】\]］]?)\s*(?<colon>[:：]?)\s*',
     caseSensitive: false,
   );
@@ -54,6 +54,7 @@ Map<String, dynamic> structureQuestionOcr(Map<String, dynamic> raw) {
         '老师批注' ||
         '批注' ||
         '点评' ||
+        '答案解析' ||
         '解析' ||
         'annotation' ||
         'comment' => 'annotation',
