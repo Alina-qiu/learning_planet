@@ -14,7 +14,7 @@ DeepSeek 已接入服务端。运行 `./scripts/local_backend.ps1 -Command test-
 
 孩子或家长打开今日复习时，应用会刷新到期题目。孩子首次开始后，题目、顺序和标准答案随本次复习固定。离线开始时如果题目已更新，应用保留原作答供核对，孩子可采用新题单重新作答。孩子自行录入的错题需由家长确认标准答案后才会进入奖励复习。[复习规则与验收](docs/REVIEW_AUTO_COMPLETION.md)
 
-本机双孩子场景已核对断网打卡、离线重开和重新联网后的奖励归属。PostgREST 16.2 和 16.5 各通过 12 项接口测试，覆盖离线答题冲突和奖励核账。迁移 104 的数据库通过 482 项检查，22 个带历史数据的升级节点通过 46 项检查。独立的备份恢复演练通过 9 项检查。[双孩子验收](docs/CURRENT_STATUS.md#双孩子共用设备) · [数据库及升级结果](build/cleanup-confirmation-20261202/DELIVERY.md) · [远端草稿 PR 的 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
+本机服务已升至迁移 106。一家编辑错题时，另一家仍会按时获得完整复习任务。已有家庭从迁移 104 原地升级后，未答完的复习和待审批兑换均可继续。489 项数据库检查通过，22 个历史升级节点通过 46 项检查。两户家庭试用可沿用现有 Android 包。[复习、账本及升级验收](build/review-restart-20261202/DELIVERY.md) · [逐项功能进度](docs/CURRENT_STATUS.md) · [远端草稿 PR 的 CI](https://github.com/Alina-qiu/learning_planet/pull/1/checks)
 
 - [当前需求覆盖与逐项验收](docs/CURRENT_STATUS.md)：ACC、TSK、ERR、AC-01至AC-11、非功能要求及剩余依赖。
 - 常规 CI 覆盖 Flutter、Android 构建、iOS 未签名构建与模拟器、数据库升级和备份恢复。同一家庭的 Android 与 iPhone 同步另设独立验收。[当前分支检查](https://github.com/Alina-qiu/learning_planet/pull/1/checks) · [历史测试记录](docs/TESTING.md)

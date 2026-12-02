@@ -6,7 +6,7 @@
 
 ## 1. 启动电脑上的服务
 
-已有试用家庭可用 `-KeepData` 启动当前工作区的电脑服务，再安装本版联调包。客户端 `e7e0724` 配套更新了 AI 服务端，数据库沿用迁移 104。首次试用可以先录入“银行”，由家长确认读音，再让孩子复习并查看钱包中的逐题奖励。整个流程可以保持 AI 关闭。[本版验证记录](../build/family-ai-feedback-20261202/DELIVERY.md)
+当前电脑服务使用迁移 106，Android 手机沿用客户端 `e7e0724`。已有 `-KeepData` 家庭升级时，在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用 `./scripts/local_backend.ps1 -KeepData` 重新启动。首次试用可以直接启动服务，录入“银行”，由家长确认读音，再让孩子复习并查看钱包。整个流程可以保持 AI 关闭。[服务升级与复习验收](../build/review-restart-20261202/DELIVERY.md) · [安装包与登录](../build/family-ai-feedback-20261202/DELIVERY.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
