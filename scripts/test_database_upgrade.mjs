@@ -282,6 +282,14 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612020101_worksheet_long_explanations.sql', ['101: historical redemption freeze has a stable ledger ID and no display title', async () => {
+    await authorize();
+    const page = await scalar("select public.economy_page($1,$2,'ledger')", [data.child, data.family]);
+    const freeze = page.items.find(row => row.source_type === 'redemption_freeze' && row.source_id === data.redemption);
+    assert.ok(freeze);
+    assert.ok(!Object.hasOwn(freeze, 'reward_title'));
+    data.legacyFreeze = freeze;
+  }]],
   ['202612020098_original_image_retention.sql', ['098: an offline pinyin review starts but its final answer returns a conflict', async () => {
     const user = randomUUID();
     await clearIdentity();
@@ -625,6 +633,22 @@ try {
     assert.deepEqual(await wallet(data.child), {coins: 150, frozen: 0, xp: 40});
     assert.equal(await scalar("select count(*)::int from public.ledger_entries where source_id=$1 and source_type='redemption_spend'", [data.redemption]), 1);
     for (const child of [data.child, data.reviewChild]) await scalar('select public.reconcile_wallet($1)', [child]);
+  });
+  await check('the pre-upgrade ledger entry opens its original redemption after fulfillment', async () => {
+    await authorize();
+    const page = await scalar("select public.economy_page($1,$2,'ledger')", [data.child, data.family]);
+    const historical = data.legacyFreeze;
+    const current = page.items.find(row => row.id === historical.id);
+    assert.deepEqual(current, {...historical, reward_title:'Family reading'});
+    const settled = page.items.find(row => row.source_id === data.redemption && row.source_type === 'redemption_spend');
+    for (const entry of [current, settled]) {
+      const result = await scalar('select public.redemption_ledger_details($1,$2)', [data.child, entry.id]);
+      assert.equal(result.entry.id, entry.id);
+      assert.equal(result.entry.source_id, data.redemption);
+      const claim = result.redemption;
+      assert.deepEqual([claim.id, claim.reward_title, claim.reward_rules, claim.frozen_amount, claim.status],
+        [data.redemption, 'Family reading', '周末一起阅读', 100, 'fulfilled']);
+    }
   });
   await check('historical queued PDF upgrades renderer on claim without changing its frozen contents', async () => {
     const before = await scalar('select to_jsonb(j) from public.worksheet_jobs j where id=$1', [data.worksheet]);
