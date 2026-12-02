@@ -9,6 +9,7 @@ import '../domain/economy_page.dart';
 import 'economy_snapshots.dart';
 import '../domain/wallet_adjustment_details.dart';
 import '../domain/redemption_ledger_details.dart';
+import '../domain/review_reward_statement.dart';
 
 abstract interface class EconomyRepository {
   Future<Map<String, dynamic>> load(String childId, String familyId);
@@ -95,11 +96,22 @@ abstract interface class RedemptionLedgerRepository
   );
 }
 
+abstract interface class ReviewStatementRepository
+    implements EconomyRepository {
+  Future<ReviewRewardStatement> reviewRewardStatement(
+    String child,
+    String family,
+    String entryId,
+    String taskId,
+  );
+}
+
 class SupabaseEconomyRepository
     implements
         PagedEconomyRepository,
         AuditedEconomyRepository,
-        RedemptionLedgerRepository {
+        RedemptionLedgerRepository,
+        ReviewStatementRepository {
   SupabaseEconomyRepository(
     this.client, {
     this.store,
@@ -167,6 +179,27 @@ class SupabaseEconomyRepository
         timezone: data['family_timezone'] as String,
       );
     },
+  );
+
+  @override
+  Future<ReviewRewardStatement> reviewRewardStatement(
+    String child,
+    String family,
+    String entryId,
+    String taskId,
+  ) => _parentLedgerDetail(
+    child,
+    family,
+    entryId,
+    'review_reward_statement',
+    (data, owner) => ReviewRewardStatement.fromJson(
+      data,
+      owner: owner,
+      family: family,
+      child: child,
+      entryId: entryId,
+      taskId: taskId,
+    ),
   );
 
   Future<T> _parentLedgerDetail<T>(

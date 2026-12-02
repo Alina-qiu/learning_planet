@@ -13,6 +13,7 @@ import 'package:learning_planet/features/auth_family/data/family_repository.dart
 import 'package:learning_planet/features/economy/data/economy_commands.dart';
 import 'package:learning_planet/features/economy/data/economy_repository.dart';
 import 'package:learning_planet/features/economy/presentation/redemption_ledger_screen.dart';
+import 'package:learning_planet/features/wrong_questions/data/review_repository.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
@@ -104,12 +105,13 @@ void main() {
   }
 
   Future<({String family, String child, Map<String, dynamic> reward})> seed(
-    SupabaseClient client,
-  ) async {
+    SupabaseClient client, {
+    String timezone = 'Asia/Shanghai',
+  }) async {
     final families = SupabaseFamilyRepository(client);
     await families.createFamilyWithChild(
       familyName: '兑换验证家庭',
-      timezone: 'Asia/Shanghai',
+      timezone: timezone,
       childNickname: '小星',
       grade: 2,
     );
@@ -522,6 +524,115 @@ void main() {
           store: store,
         ).load(scope.child, scope.family))['offline'],
         true,
+      );
+    },
+  );
+
+  test(
+    'real review reward statement follows the original three answers and coin approval',
+    () async {
+      final user = await account();
+      final hour = DateTime.now().toUtc().hour;
+      final zone = hour < 12 ? 'Etc/GMT-8' : 'Etc/GMT+5';
+      final scope = await seed(user.client, timezone: zone);
+      final review = SupabaseReviewRepository(user.client);
+      final economy = SupabaseEconomyRepository(
+        user.client,
+        includeInactive: (_) => true,
+      );
+      addTearDown(economy.dispose);
+      await economy.limit(scope.child, 19);
+      for (final prompt in ['2 + 2', '1 + 3', '0 + 4']) {
+        await review.save(scope.child, {
+          'kind': 'question',
+          'subject': 'math',
+          'prompt': prompt,
+          'answers': ['4'],
+          'ocr_confirmed': true,
+        });
+      }
+      final task = await user.client.rpc<String>(
+        'generate_daily_wrong_review_task',
+        params: {'target_child_id': scope.child},
+      );
+      await review.transition(task, 'start');
+      final items = (await review.task(task))['items'] as List;
+      expect(items, hasLength(3));
+      for (final item in items) {
+        await review.answer(
+          task,
+          item['wrong_question_id'] as String,
+          item['prompt'] == '0 + 4' ? '3' : '4',
+          uuid.v4(),
+        );
+      }
+      final page = await economy.page(scope.child, scope.family, 'ledger');
+      final entries = page.items
+          .where((row) => row['review_task_id'] == task)
+          .toList();
+      expect(entries, hasLength(2));
+      expect(
+        page.items
+            .where((row) => row['source_type'] == 'parent_adjustment')
+            .every((row) => row['review_task_id'] == null),
+        true,
+      );
+      Future<Map<String, int>> totalsFor(Map<String, dynamic> row) async {
+        final statement = await economy.reviewRewardStatement(
+          scope.child,
+          scope.family,
+          row['id'] as String,
+          task,
+        );
+        expect(
+          statement.items.map((i) => i['prompt']),
+          items.map((i) => i['prompt']),
+        );
+        for (final item in statement.items) {
+          expect(item['reward_coins'], item['result'] == true ? 15 : 0);
+        }
+        return statement.totals;
+      }
+
+      final totals = await totalsFor(entries.first);
+      expect(totals, {
+        'earned_coins': 30,
+        'earned_xp': 30,
+        'credited_coins': 19,
+        'credited_xp': 30,
+        'pending_coins': 11,
+        'rejected_coins': 0,
+      });
+      final pending = await economy.page(scope.child, scope.family, 'pending');
+      await economy.decide(
+        pending.items.single['id'] as String,
+        true,
+        '确认本次复习',
+      );
+      final approved = (await economy.page(
+        scope.child,
+        scope.family,
+        'ledger',
+      )).items.singleWhere((row) => row['source_type'] == 'coin_approval');
+      expect(await totalsFor(approved), {
+        ...totals,
+        'credited_coins': 30,
+        'pending_coins': 0,
+      });
+      expect(
+        (await economy.load(
+          scope.child,
+          scope.family,
+        ))['overview']['coin_balance'],
+        330,
+      );
+      await user.client.rpc<void>(
+        'revoke_parent_authorization',
+        params: {'target_family_id': scope.family},
+      );
+      await expectLater(
+        totalsFor(approved),
+        throwsA(isA<PostgrestException>()),
       );
     },
   );

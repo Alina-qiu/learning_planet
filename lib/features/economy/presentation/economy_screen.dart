@@ -17,6 +17,7 @@ import '../../reports/presentation/configuration_time_scope.dart';
 import 'economy_text.dart';
 import 'wallet_adjustment_screen.dart';
 import 'redemption_ledger_screen.dart';
+import 'review_reward_statement_screen.dart';
 import '../domain/redemption_ledger_details.dart';
 
 class EconomyScreen extends ConsumerWidget {
@@ -152,6 +153,11 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
   ) {
     final source = row['source_type'], id = row['id'] as String;
     final isRedemption = redemptionLedgerSources.contains(source);
+    final taskId = row['review_task_id'];
+    final isReview =
+        taskId is String &&
+        taskId.isNotEmpty &&
+        (source == 'task_completion' || source == 'coin_approval');
     final reward = isRedemption
         ? (row['reward_title'] ?? request?['reward_title'])
         : null;
@@ -167,6 +173,23 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
                 child: widget.childId,
                 family: widget.familyId,
                 entryId: id,
+              ),
+            ),
+          ),
+          parent: true,
+        );
+      }
+    } else if (parent && isReview) {
+      hint = _offline ? '联网后可查看逐题奖励' : '查看逐题奖励';
+      if (!_offline) {
+        onTap = () => _open<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => ReviewRewardStatementScreen(
+              scope: (
+                child: widget.childId,
+                family: widget.familyId,
+                entryId: id,
+                taskId: taskId,
               ),
             ),
           ),
@@ -193,7 +216,7 @@ class _EconomyScreenState extends ConsumerState<_EconomyView> {
       key: ValueKey('ledger:$id'),
       title: Text(ledgerChangeLabel(row)),
       subtitle: Text(
-        '${economySourceLabel(source)}${reward == null ? '' : ' · $reward'} · ${_time.format(row['created_at'])}'
+        '${economySourceLabel(source)}${isReview ? ' · 错题复习' : ''}${reward == null ? '' : ' · $reward'} · ${_time.format(row['created_at'])}'
         '${hint == null ? '' : '\n$hint'}',
       ),
       onTap: onTap,
