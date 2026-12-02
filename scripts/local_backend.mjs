@@ -26,7 +26,7 @@ export async function startLocalBackend(keepData, port=localPort) {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid local TCP port');
   const origin=`http://127.0.0.1:${port}`;
   const ai = takeLocalAiConfiguration(process.env);
-  let finish, ready=false, config, backendPort, timer, cancelLifetime, maintenance, retention;
+  let finish, ready=false, config, backendPort;
   const done=new Promise(resolve=>{finish=resolve;});
   const runId=randomUUID(), shutdownKey=randomBytes(32).toString('hex'), edges=new Map();
   const gateway=createServer((request,response)=>{
@@ -59,39 +59,39 @@ export async function startLocalBackend(keepData, port=localPort) {
       config=publicConfig;backendPort=Number(new URL(config.url).port);
       await database.client.query('grant service_role to http_authenticator');
       const service=apiKeys.service;
-      const workers=[];
+      const jobs=new Map();
+      for (const name of ['run_task_maintenance','run_review_maintenance','run_reward_maintenance','run_child_export_maintenance']) {
+        jobs.set(name, async () => {
+          const client = database.postgres.getPgClient('postgres', {
+            connectionTimeoutMillis: 5000, lock_timeout: 2000, statement_timeout: 30000,
+          });
+          try {
+            await client.connect();
+            await client.query(`select public.${name}()`);
+          } finally { await client.end(); }
+        });
+      }
       for(const [path,kind] of [['worksheet-render','worksheet'],['permanent-cleanup','cleanup'],['account-deletion','account']]) {
         const worker=await startLocalEdge(kind,{url:config.url,anon:config.anon,service});
-        workers.push(worker);
+        jobs.set(path, async () => {
+          const {status} = await worker.post(service,{mode:'drain'});
+          // A worksheet claimed by another request between listing and claiming returns 200.
+          if (kind === 'worksheet' && status === 200) return;
+          assert.equal(status,202,'Local worker dispatch failed');
+        });
         edges.set(`/functions/v1/${path}`,worker);
       }
       if(ai) edges.set(aiPath,await startLocalEdge('local-ai',{url:config.url,anon:config.anon,service,deepSeekKey:ai.key}));
       await configureLocalAiGateway(database.client,ai);
-      async function maintain() {
-        for(const name of ['run_task_maintenance','run_review_maintenance','run_reward_maintenance','run_child_export_maintenance']) {
-          await database.client.query(`select public.${name}()`);
-        }
-        for(const worker of workers) {
-          const result=await worker.post(service,{mode:'drain'});
-          assert.equal(result.status,202,'Local worker dispatch failed');
-        }
-      }
-      await maintain();
-      const runRetention = localRetentionMaintenance(database.postgres);
+      jobs.set('retention', localRetentionMaintenance(database.postgres));
       await mkdir(directory,{recursive:true});
       await writeFile(join(directory,'defines.json'),JSON.stringify({APP_ENV:'development',LOCAL_BACKEND:true,
         SUPABASE_URL:origin,SUPABASE_ANON_KEY:config.anon},null,2)+'\n',{mode:0o600});
       await writeFile(controlPath,JSON.stringify({runId,url:origin,mailUrl:config.url,mailboxKey:config.mailboxKey,shutdownKey},null,2)+'\n',{mode:0o600});
       await trial.markReady?.();
       ready=true;
-      retention=runRetention();
-      timer=setInterval(()=>{
-        retention=runRetention();
-        if(maintenance)return;
-        maintenance=maintain().catch(error=>console.error('Local maintenance failed:',error.code??error.name))
-          .finally(()=>{maintenance=null;});
-      },60000);
-      cancelLifetime=scheduleLocalSessionEnd(apiKeys.expiresAt,()=>{
+      const stopMaintenance=startLocalMaintenance(jobs);
+      const cancelLifetime=scheduleLocalSessionEnd(apiKeys.expiresAt,()=>{
         console.log('Local session reached its expiration time.');finish();
       });
       console.log(`LOCAL_BACKEND_READY ${origin}`);
@@ -103,7 +103,7 @@ export async function startLocalBackend(keepData, port=localPort) {
       console.log(`Read OTP: ${cli} mail parent@example.test`);
       console.log(`Stop cleanly: ${cli} stop`);
       try {await done;} finally {
-        ready=false;clearInterval(timer);cancelLifetime();await Promise.all([maintenance,retention]);
+        ready=false;cancelLifetime();await stopMaintenance();
         for(const edge of edges.values())await edge.stop();edges.clear();
       }
     }, {
@@ -113,11 +113,31 @@ export async function startLocalBackend(keepData, port=localPort) {
       verifyTraffic: false, localCredentials: trial.credentials,
     });
   } finally {
-    ready=false;clearInterval(timer);cancelLifetime?.();
+    ready=false;
     for(const edge of edges.values())await edge.stop();
     await closeServer(gateway);
     process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
   }
+}
+
+// Each queue has its own in-flight dispatch. A busy queue skips only its own next tick.
+export function startLocalMaintenance(jobs) {
+  const active = new Map();
+  function tick() {
+    for (const [name, run] of jobs) {
+      if (active.has(name)) continue;
+      const pending = Promise.resolve().then(run)
+        .catch(error => console.error('Local maintenance failed:', name, error.code ?? error.name))
+        .finally(() => active.delete(name));
+      active.set(name, pending);
+    }
+  }
+  tick();
+  const timer = setInterval(tick, 60000);
+  return async () => {
+    clearInterval(timer);
+    await Promise.all(active.values());
+  };
 }
 
 export function takeLocalAiConfiguration(env) {
@@ -148,29 +168,35 @@ export async function configureLocalAiGateway(client, ai) {
 }
 
 export function localRetentionMaintenance(postgres) {
-  let completedDay, running;
+  const daily = [
+    ['Local retention maintenance failed:', 'select public.purge_runtime_diagnostics(), public.purge_configuration_intervals()'],
+    ['Local inbox retention failed:', 'select public.purge_parent_notification_receipts()'],
+    ['Local parent push retention failed:', 'select public.purge_parent_push()'],
+    ['Local task push retention failed:', 'select public.purge_task_push()'],
+  ];
+  const completedDays = new Map();
+  let running;
+  async function purge(sql) {
+    const client = postgres.getPgClient('postgres', {
+      connectionTimeoutMillis: 5000, lock_timeout: 2000, statement_timeout: 15000,
+    });
+    try {
+      await client.connect();
+      await client.query(sql);
+    } finally { await client.end(); }
+  }
   return function runRetention(now = new Date()) {
     const utcDay = now.toISOString().slice(0, 10);
     if (running) return running;
-    // A separate connection keeps cleanup and row-lock waits off the minute workers' connection.
-    running = (async () => {
-      const client = postgres.getPgClient();
-      try {
-        await client.connect();
-        await client.query("set lock_timeout = '2s'; set statement_timeout = '15s'");
-        // AI output expires throughout the day, including when new requests are disabled.
-        try {
-          await client.query('select public.purge_expired_ai_output()');
-        } catch (error) {
-          console.error('Local AI retention maintenance failed:', error.code ?? error.name);
-        }
-        if (completedDay !== utcDay) {
-          await client.query('select public.purge_runtime_diagnostics(), public.purge_configuration_intervals()');
-          completedDay = utcDay;
-        }
-      } finally { await client.end(); }
-    })().catch(error => console.error('Local retention maintenance failed:', error.code ?? error.name))
-      .finally(() => { running = undefined; });
+    // AI output can expire any minute. Daily groups use separate connections so their waits do not add up at shutdown.
+    const pending = [purge('select public.purge_expired_ai_output()')
+      .catch(error => console.error('Local AI retention maintenance failed:', error.code ?? error.name))];
+    for (const [failure, sql] of daily) {
+      if (completedDays.get(sql) === utcDay) continue;
+      pending.push(purge(sql).then(() => completedDays.set(sql, utcDay))
+        .catch(error => console.error(failure, error.code ?? error.name)));
+    }
+    running = Promise.all(pending).finally(() => { running = undefined; });
     return running;
   };
 }

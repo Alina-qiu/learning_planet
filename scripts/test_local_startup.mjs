@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {configureLocalAiGateway, localControlInvocation, localRetentionMaintenance, scheduleLocalSessionEnd, stopLocalSession, takeLocalAiConfiguration} from './local_backend.mjs';
+import {configureLocalAiGateway, localControlInvocation, localRetentionMaintenance, scheduleLocalSessionEnd, startLocalMaintenance, stopLocalSession, takeLocalAiConfiguration} from './local_backend.mjs';
 import {startTestDatabase} from './fixtures/database.mjs';
 import {closeServer, freePort, listen, localProcess, signedJwt} from './fixtures/http_test_tools.mjs';
 import {initializeLocalBucket} from './fixtures/storage_backend.mjs';
@@ -12,6 +12,37 @@ import {initializingTrialDatabase, localSessionKeys, openLocalTrial} from './fix
 
 const daySeconds = 86400;
 const claims = jwt => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+
+test('minute jobs run independently, retry a failed job and finish outstanding dispatches on stop', async t => {
+  t.mock.timers.enable({apis: ['setInterval']});
+  const errors = t.mock.method(console, 'error', () => {});
+  const held = Promise.withResolvers();
+  const calls = {busy: 0, retry: 0, healthy: 0};
+  const stop = startLocalMaintenance(new Map([
+    ['busy', () => { calls.busy++; return held.promise; }],
+    ['retry', () => {
+      if (++calls.retry === 1) throw Object.assign(new Error('synthetic job failure'), {code: 'SYNTHETIC'});
+    }],
+    ['healthy', () => { calls.healthy++; }],
+  ]));
+  // Flush promise continuations without advancing the one-minute timer.
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await settle();
+  assert.deepEqual(calls, {busy: 1, retry: 1, healthy: 1});
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['Local maintenance failed:', 'retry', 'SYNTHETIC']]);
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.deepEqual(calls, {busy: 1, retry: 2, healthy: 2});
+  assert.equal(errors.mock.callCount(), 1);
+  let stopped = false;
+  const closing = stop().then(() => { stopped = true; });
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(stopped, false);
+  assert.deepEqual(calls, {busy: 1, retry: 2, healthy: 2});
+  held.resolve();
+  await closing;
+});
 
 test('local AI requires explicit valid operator settings and takes model secrets out of the inherited environment', () => {
   const secrets = {DEEPSEEK_API_KEY:'synthetic-key', OPENAI_API_KEY:'unrelated-key'};
@@ -103,6 +134,36 @@ test('local maintenance retries contended retention separately and purges only e
     (select count(*)::int from public.parent_configuration_intervals where ended_at >= now()-interval '90 days') intervals`)).rows[0];
   assert.deepEqual(survivors, keep);
   assert.equal(failure.mock.callCount(), 1);
+});
+
+test('daily retention waits run concurrently and release every database connection before shutdown', async () => {
+  const releases = [];
+  let closed = 0;
+  const run = localRetentionMaintenance({getPgClient() {
+    return {
+      async connect() {},
+      query() {
+        const waiting = Promise.withResolvers();
+        releases.push(waiting.resolve);
+        return waiting.promise;
+      },
+      async end() { closed++; },
+    };
+  }});
+  const now = new Date('2026-12-01T12:00:00Z');
+  const sweep = run(now);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases.length, 5);
+  assert.equal(run(now), sweep);
+  for (const release of releases) release();
+  await sweep;
+  assert.equal(closed, 5);
+  const again = run(now);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases.length, 6);
+  releases.at(-1)();
+  await again;
+  assert.equal(closed, 6);
 });
 
 test('local minute maintenance expires AI content after the daily sweep, with the gateway off', async t => {
@@ -503,4 +564,55 @@ test('stop reports a deadline while the original listener remains open', async (
     await assert.rejects(stopLocalSession(`http://127.0.0.1:${server.address().port}`,
       {runId: 'closing', shutdownKey: 'test-only'}, {timeoutMs: 150}), /still in progress/);
   } finally { await closeServer(server); }
+});
+
+test('local daily maintenance expires inbox receipts and push registrations independently, without a push provider', async t => {
+  const owner = '00000000-0000-4000-8000-000000000003';
+  const {client, postgres} = await startTestDatabase({port: await freePort(), users: [{id: owner, email: 'parent@example.test'}]});
+  t.after(async () => { await client.end(); await postgres.stop(); });
+  const scalar = async (sql, args) => Object.values((await client.query(sql, args)).rows[0])[0];
+  const family = await scalar("insert into public.families(name,owner_user_id) values('Trial',$1) returning id", [owner]);
+  await client.query("insert into public.family_members values($1,$2,'admin')", [family, owner]);
+  const child = await scalar("insert into public.children(family_id,nickname,grade) values($1,'Child',2) returning id", [family]);
+  const reward = await scalar("insert into public.rewards(family_id,title,cost) values($1,'Trial reward',1) returning id", [family]);
+  const {rows: events} = await client.query(`insert into public.redemptions(child_id,reward_id,frozen_amount,expires_at)
+    select $1,$2,1,now()+interval '1 day' from generate_series(1,2) returning 'redemption:'||id as key`, [child, reward]);
+  const keys = events.map(row => row.key);
+  await client.query("select set_config('request.jwt.claims',$1,false)", [JSON.stringify({
+    sub: owner, role: 'authenticated', session_id: 'local-retention', iat: Math.floor(Date.now() / 1000),
+  })]);
+  await client.query('set role authenticated');
+  await client.query("select public.set_parent_pin($1,'1234')", [family]);
+  await client.query("select public.verify_parent_pin($1,'1234')", [family]);
+  await client.query("select public.ack_parent_notifications($1,$2,'read')", [family, JSON.stringify(keys)]);
+  async function prepareDevices() {
+    const prepared = await client.query(`select
+      public.prepare_parent_push_device($1,gen_random_uuid(),repeat('a',48),1,gen_random_uuid())->>'device_id' as parent,
+      public.prepare_task_push_device($2,gen_random_uuid(),repeat('b',48),1,gen_random_uuid())->>'device_id' as task`, [family, child]);
+    return prepared.rows[0];
+  }
+  const old = await prepareDevices(), recent = await prepareDevices();
+  await client.query('reset role');
+  await client.query("update public.parent_notification_receipts set updated_at=now()-interval '91 days' where notification_key=$1", [keys[0]]);
+  async function age(devices) {
+    await client.query("update public.parent_push_devices set updated_at=now()-interval '91 days',prepared_until=now()-interval '90 days' where device_id=$1", [devices.parent]);
+    await client.query("update public.task_push_devices set updated_at=now()-interval '91 days',prepared_until=now()-interval '90 days' where device_id=$1", [devices.task]);
+  }
+  await age(old);
+  const survivors = async () => (await client.query(`select
+    array(select notification_key from public.parent_notification_receipts order by notification_key) receipts,
+    array(select device_id::text from public.parent_push_devices) parents,
+    array(select device_id::text from public.task_push_devices) tasks`)).rows[0];
+  const tick = localRetentionMaintenance(postgres);
+  const day = new Date('2026-12-01T22:00:00Z');
+  const failure = t.mock.method(console, 'error', () => {});
+  await client.query('begin; lock table public.parent_notification_receipts in access exclusive mode');
+  try { await tick(day); } finally { await client.query('rollback'); }
+  assert.deepEqual(await survivors(), {receipts: [...keys].sort(), parents: [recent.parent], tasks: [recent.task]});
+  assert.deepEqual(failure.mock.calls.map(call => call.arguments.at(-1)), ['55P03']);
+  await age(recent);
+  await tick(day);
+  assert.deepEqual(await survivors(), {receipts: [keys[1]], parents: [recent.parent], tasks: [recent.task]});
+  await tick(new Date('2026-12-02T00:00:00Z'));
+  assert.deepEqual(await survivors(), {receipts: [keys[1]], parents: [], tasks: []});
 });

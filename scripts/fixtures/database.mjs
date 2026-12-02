@@ -184,7 +184,8 @@ export async function startTestDatabase({port, users = [], onMigration = () => {
     postgres.stop = trial ? stopOwned : async () => command('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
   }
   // Match the IPv4-only listener on every host; avoid localhost resolving to ::1 in CI.
-  postgres.getPgClient = (database = 'postgres') => new pg.Client({
+  postgres.getPgClient = (database = 'postgres', options = {}) => new pg.Client({
+    ...options,
     host: '127.0.0.1', port, user: 'postgres', password: 'local-test-only', database,
   });
   let started = false, client;
