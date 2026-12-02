@@ -9,8 +9,15 @@ import 'app_sign_out.dart';
 import 'parent_mode_prompt.dart';
 
 class FamilyCreationScreen extends ConsumerStatefulWidget {
-  const FamilyCreationScreen({this.familyId, super.key});
+  const FamilyCreationScreen({
+    this.familyId,
+    this.onCheckInvitations,
+    this.checkingInvitations = false,
+    super.key,
+  });
   final String? familyId;
+  final Future<void> Function()? onCheckInvitations;
+  final bool checkingInvitations;
   @override
   ConsumerState<FamilyCreationScreen> createState() =>
       _FamilyCreationScreenState();
@@ -94,7 +101,12 @@ class _FamilyCreationScreenState extends ConsumerState<FamilyCreationScreen> {
   }
 
   Future<void> _submit() async {
-    if (_busy || !_authorized || !_form.currentState!.validate()) return;
+    if (_busy ||
+        widget.checkingInvitations ||
+        !_authorized ||
+        !_form.currentState!.validate()) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     await _perform(() async {
       final draft = await _repository.prepare(
@@ -242,6 +254,15 @@ class _FamilyCreationScreenState extends ConsumerState<FamilyCreationScreen> {
                         child: const Text('重新读取'),
                       ),
                   ] else ...[
+                    if (draft == null && widget.onCheckInvitations != null)
+                      TextButton(
+                        onPressed: _busy || widget.checkingInvitations
+                            ? null
+                            : widget.onCheckInvitations,
+                        child: Text(
+                          widget.checkingInvitations ? '正在检查邀请…' : '检查家庭邀请',
+                        ),
+                      ),
                     if (draft == null)
                       Form(
                         key: _form,
@@ -265,7 +286,9 @@ class _FamilyCreationScreenState extends ConsumerState<FamilyCreationScreen> {
                             ),
                             const SizedBox(height: 20),
                             FilledButton(
-                              onPressed: _busy ? null : _submit,
+                              onPressed: _busy || widget.checkingInvitations
+                                  ? null
+                                  : _submit,
                               child: Text(
                                 _busy
                                     ? '提交中…'

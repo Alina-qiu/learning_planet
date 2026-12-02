@@ -67,7 +67,8 @@ class _FamilyExportSection extends ConsumerWidget {
                       const ListTile(
                         title: Text('在电脑上备份本机试用'),
                         subtitle: Text(
-                          '电脑以 -KeepData 启动服务时，请先同步手机记录，停止电脑上的服务，再完整复制项目中的 .learning-planet-trial 文件夹。'
+                          '电脑以 -KeepData 启动服务时，请先同步手机记录，再停止服务并完整复制试用数据文件夹。'
+                          '如果启动时指定了 -TrialDirectory，请复制当时选择的目录。默认目录是项目中的 .learning-planet-trial。'
                           '其中含这台服务上所有家庭的数据、图片和登录签名凭据，请私下保管。临时模式的数据在服务重启后不会保留。',
                         ),
                       ),

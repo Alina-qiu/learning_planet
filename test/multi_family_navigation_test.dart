@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,21 @@ class TrialFamilies extends FakeFamilyRepository {
   }
   final attempts = <String>[];
   Completer<void>? verifyWait;
+  Completer<List<Family>>? pendingDirectory;
+
+  @override
+  Future<List<Family>> loadFamilies() async {
+    final pending = pendingDirectory;
+    pendingDirectory = null;
+    if (pending != null) {
+      final updated = await pending.future;
+      families
+        ..clear()
+        ..addAll(updated);
+    }
+    return List.unmodifiable(families);
+  }
+
   @override
   Future<ParentPinVerification> verifyParentPin({
     required String familyId,
@@ -76,8 +92,11 @@ Future<void> tap(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
-Future<TrialFamilies> mount(WidgetTester tester) async {
-  final repository = TrialFamilies();
+Future<TrialFamilies> mount(
+  WidgetTester tester, [
+  TrialFamilies? existing,
+]) async {
+  final repository = existing ?? TrialFamilies();
   await tester.pumpWidget(
     LearningPlanetApp(
       authRepository: FakeAuthRepository(const AuthSession(userId: 'parent')),
@@ -105,6 +124,75 @@ Future<void> verify(WidgetTester tester, String pin) async {
 }
 
 void main() {
+  const invited = Family(
+    id: 'invited',
+    name: '丙家',
+    timezone: 'UTC',
+    children: [
+      ChildProfile(id: 'kid-c', familyId: 'invited', nickname: '星星', grade: 1),
+    ],
+  );
+  testWidgets('首页检查邀请后保留原孩子和家长权限，可以手动切换到新家庭', (tester) async {
+    final repository = await mount(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    await chooseFamily(tester, '甲家');
+    await verify(tester, '1111');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final pending = repository.pendingDirectory = Completer<List<Family>>();
+    await tap(tester, find.byTooltip('更多'));
+    await tap(tester, find.text('检查家庭邀请'));
+    pending.complete([invited, ...repository.families]);
+    await tester.pumpAndSettle();
+    expect(find.text('已加入 1 个家庭，家庭列表已更新。'), findsOneWidget);
+    expect(
+      tester.widget<HomeScreen>(find.byType(HomeScreen)).selectedChildId,
+      'kid-a',
+    );
+    expect(container.read(activeParentFamilyProvider), 'a');
+    await tap(tester, find.byTooltip('切换孩子'));
+    await tap(tester, find.text('星星 · 丙家'));
+    expect(
+      tester.widget<HomeScreen>(find.byType(HomeScreen)).selectedChildId,
+      'kid-c',
+    );
+    expect(container.read(activeParentFamilyProvider), isNull);
+  });
+
+  testWidgets('创建家庭页离线检查保留输入，重新联网后可直接加入首个家庭', (tester) async {
+    final repository = await mount(tester, TrialFamilies()..families.clear());
+    final field = find.widgetWithText(TextFormField, '家庭名称');
+    await tester.enterText(field, '尚未提交');
+    FocusManager.instance.primaryFocus?.unfocus();
+    final failed = repository.pendingDirectory = Completer<List<Family>>();
+    await tap(tester, find.text('检查家庭邀请'));
+    expect(find.text('正在检查邀请…'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '创建并开始'))
+          .onPressed,
+      isNull,
+    );
+    failed.completeError(const SocketException('offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂时无法检查家庭邀请，请联网后重试。'), findsOneWidget);
+    expect(find.text('尚未提交'), findsOneWidget);
+    final retry = repository.pendingDirectory = Completer<List<Family>>();
+    await tap(tester, find.text('检查家庭邀请'));
+    retry.complete([invited]);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<HomeScreen>(find.byType(HomeScreen)).selectedChildId,
+      'kid-c',
+    );
+    expect(repository.createdFamilyName, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('管理员独立验证空家庭，添加首个孩子后按家庭区分同名孩子', (tester) async {
     final repository = await mount(tester);
     await chooseFamily(tester, '甲家');

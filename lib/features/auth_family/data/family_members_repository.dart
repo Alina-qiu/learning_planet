@@ -54,12 +54,18 @@ class FamilyMembers {
 
 class FamilyInvitationRequest {
   FamilyInvitationRequest(Map<String, dynamic> value)
-    : _value = jsonDecode(jsonEncode(value)) as Map<String, dynamic>;
+    : _value = jsonDecode(jsonEncode(value)) as Map<String, dynamic> {
+    if (!needsInvitationRenewal) _value.remove('reason');
+  }
   final Map<String, dynamic> _value;
   String get requestId => _value['request_id'] as String;
   String get familyId => _value['family_id'] as String;
   String get status => _value['status'] as String;
   String? get displayLabel => _value['display_label'] as String?;
+  bool get needsInvitationRenewal =>
+      _value['reason'] == 'expired_invitation' &&
+      status == 'conflict' &&
+      _value['command']['kind'] == 'invite';
   Map<String, dynamic> get command =>
       (jsonDecode(jsonEncode(_value['command'])) as Map)
           .cast<String, dynamic>();
@@ -239,6 +245,7 @@ class FamilyMembersRepository {
         'status': receipt['status'] == 'unknown'
             ? 'pending'
             : receipt['status'],
+        'reason': receipt['reason'],
       });
       await store.transaction(() async {
         await _check(family, scope);

@@ -168,6 +168,7 @@ void main() {
         final local = const bool.fromEnvironment('LOCAL_BACKEND');
         for (final phrase in [
           '-KeepData',
+          '-TrialDirectory',
           '.learning-planet-trial',
           '临时模式',
           '所有家庭',

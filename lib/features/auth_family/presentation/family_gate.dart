@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' hide Family;
+import '../../../core/offline/network_failure.dart';
 import 'parent_mode_prompt.dart';
 import 'app_sign_out.dart';
 import 'entry_recovery_screen.dart';
@@ -11,6 +12,7 @@ import '../application/family_providers.dart';
 import '../application/family_access_provider.dart';
 import '../application/auth_providers.dart';
 import '../domain/family.dart' show Family;
+import '../data/offline_family_repository.dart';
 import 'family_management_screen.dart';
 import 'family_onboarding_screen.dart';
 import '../../tasks/presentation/task_management_screen.dart';
@@ -27,6 +29,69 @@ class FamilyGate extends ConsumerStatefulWidget {
 class _FamilyGateState extends ConsumerState<FamilyGate> {
   bool _switchingChild = false;
   bool _openingSettings = false;
+  bool _checkingInvitations = false;
+
+  Future<void> _checkInvitations() async {
+    if (_checkingInvitations || ref.read(signingOutProvider)) return;
+    final auth = ref.read(authRepositoryProvider);
+    final owner = auth.currentSession?.userId;
+    final directory = ref.read(familiesProvider).asData?.value;
+    if (owner == null || directory == null) return;
+    final previous = directory.map((family) => family.id).toSet();
+    final repository = ref.read(familyRepositoryProvider);
+    bool current() =>
+        mounted &&
+        !ref.read(signingOutProvider) &&
+        identical(ref.read(authRepositoryProvider), auth) &&
+        auth.currentSession?.userId == owner &&
+        identical(ref.read(familyRepositoryProvider), repository);
+
+    // An invitation can add an older family ahead of the child on screen.
+    final firstChild = directory
+        .expand((family) => family.children)
+        .firstOrNull;
+    if (ref.read(selectedChildIdProvider) == null && firstChild != null) {
+      ref.read(selectedChildIdProvider.notifier).state = firstChild.id;
+    }
+    setState(() => _checkingInvitations = true);
+    try {
+      final checked = repository is OfflineFamilyRepository
+          ? await repository.loadFamilies(requireOnline: true)
+          : await repository.loadFamilies();
+      if (!current()) return;
+      final fresh = checked.map((family) => family.id).toSet();
+      final changed =
+          previous.length != fresh.length || !previous.containsAll(fresh);
+      // Publish membership changes through the usual directory and revocation checks.
+      // An offline check leaves the existing directory and any form on screen.
+      final visible = changed
+          ? await ref.refresh(familiesProvider.future)
+          : checked;
+      if (!mounted || !current()) return;
+      final added = visible
+          .where((family) => !previous.contains(family.id))
+          .length;
+      final message = added == 0
+          ? '已检查，当前邮箱没有新的家庭邀请。'
+          : '已加入 $added 个家庭，家庭列表已更新。';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    } catch (error) {
+      if (!mounted || !current()) return;
+      final offline = isNetworkFailure(error);
+      if (!offline) ref.invalidate(familiesProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            offline ? '暂时无法检查家庭邀请，请联网后重试。' : '暂时无法检查家庭邀请，请重新确认家庭访问权限。',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingInvitations = false);
+    }
+  }
 
   Future<bool> _clearNotifications() async {
     try {
@@ -242,7 +307,12 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
         .watch(familiesProvider)
         .when(
           data: (families) {
-            if (families.isEmpty) return const FamilyOnboardingScreen();
+            if (families.isEmpty) {
+              return FamilyOnboardingScreen(
+                onCheckInvitations: _checkInvitations,
+                checkingInvitations: _checkingInvitations,
+              );
+            }
             final children = families
                 .expand((family) => family.children)
                 .toList();
@@ -261,6 +331,12 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
                           onPressed: () => _manageFamily(target: family.id),
                         ),
                       ),
+                    TextButton(
+                      onPressed: _checkingInvitations
+                          ? null
+                          : _checkInvitations,
+                      child: Text(_checkingInvitations ? '正在检查邀请…' : '检查家庭邀请'),
+                    ),
                     const AppSignOutButton(),
                   ],
                 ),
@@ -299,6 +375,7 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
               familyId: child.familyId,
               familyTimezone: familyTimezone,
               child: HomeScreen(
+                checkingInvitations: _checkingInvitations,
                 childNickname: child.nickname,
                 children: children,
                 families: families,
@@ -340,6 +417,7 @@ class _FamilyGateState extends ConsumerState<FamilyGate> {
                   }
                 },
                 onSignOut: () => signOutOfApp(context, ref),
+                onCheckInvitations: _checkInvitations,
               ),
             );
           },

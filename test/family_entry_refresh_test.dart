@@ -114,6 +114,25 @@ void main() {
       .record(h.client.auth.currentSession!, AuthRetryableFetchException());
 
   test(
+    'explicit invitation checks require an online result even with a cached directory',
+    () async {
+      await restore(expired: false);
+      final repository =
+          container.read(familyRepositoryProvider) as OfflineFamilyRepository;
+      h.handle = (_) => throw const SocketException('offline');
+      await expectLater(
+        repository.loadFamilies(requireOnline: true),
+        throwsA(isA<SocketException>()),
+      );
+      expect(
+        h.calls.any((r) => r.url.path.endsWith('accept_family_invitations')),
+        isTrue,
+      );
+      expect((await repository.loadFamilies()).single.name, 'Cached');
+    },
+  );
+
+  test(
     'one expired-session refresh covers the two offline entry checks',
     () async {
       await restore();

@@ -167,6 +167,77 @@ void main() {
     },
   );
   test(
+    'recognized expired invite conflict survives a database reopen without submitting a renewal',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'family-invite-result-',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/cache.sqlite');
+      final disk = OfflineStore(NativeDatabase(file));
+      try {
+        final first = make(disk);
+        final request = await first.prepare('family', {
+          'kind': 'invite',
+          'email': 'pending@example.test',
+        });
+        remote.receipts[request.requestId] = {
+          'request_id': request.requestId,
+          'family_id': 'family',
+          'kind': 'invite',
+          'status': 'conflict',
+          'reason': 'expired_invitation',
+          'debug': 'private detail',
+        };
+        await first.resolve('family', request.requestId, 'inspect');
+      } finally {
+        await disk.close();
+      }
+      final reopened = OfflineStore(NativeDatabase(file));
+      try {
+        final restored = (await make(reopened).pending('family'))!;
+        expect(restored.needsInvitationRenewal, isTrue);
+        expect(restored.toJson()['reason'], 'expired_invitation');
+        expect(restored.toJson(), isNot(contains('debug')));
+        expect(remote.calls, [(restored.requestId, 'inspect')]);
+      } finally {
+        await reopened.close();
+      }
+    },
+  );
+  test(
+    'other actions, statuses and unrecognized receipt reasons retain the existing response',
+    () async {
+      for (final (kind, status, reason) in [
+        ('invite', 'conflict', null),
+        ('invite', 'conflict', 'private server detail'),
+        ('renew', 'conflict', 'expired_invitation'),
+        ('invite', 'already_member', 'expired_invitation'),
+      ]) {
+        final request = await repository.prepare('family', {'kind': kind});
+        remote.receipts[request.requestId] = {
+          'request_id': request.requestId,
+          'family_id': 'family',
+          'kind': kind,
+          'status': status,
+          if (reason != null) 'reason': reason,
+        };
+        final result = await repository.resolve(
+          'family',
+          request.requestId,
+          'submit',
+        );
+        expect(result.status, status);
+        expect(result.needsInvitationRenewal, isFalse);
+        expect(
+          (await repository.pending('family'))!.toJson(),
+          isNot(contains('reason')),
+        );
+        await repository.dismiss('family', request.requestId);
+      }
+    },
+  );
+  test(
     'lost reply is inspected with original id; pending cannot be dismissed or replaced',
     () async {
       final request = await prepare();
@@ -427,6 +498,59 @@ void main() {
     return container;
   }
 
+  testWidgets(
+    'returning to an expired invite explains the next action and waits for confirmation',
+    (tester) async {
+      await tester.runAsync(() async {
+        final request = await repository.prepare('family', {
+          'kind': 'invite',
+          'email': 'pending@example.test',
+        });
+        remote.receipts[request.requestId] = {
+          'request_id': request.requestId,
+          'family_id': 'family',
+          'kind': 'invite',
+          'status': 'conflict',
+          'reason': 'expired_invitation',
+        };
+        await repository.resolve('family', request.requestId, 'inspect');
+      });
+      await show(tester);
+      expect(find.textContaining('该邮箱的邀请已过期'), findsOneWidget);
+      expect(find.textContaining('选择“续期7天”并确认'), findsOneWidget);
+      await databaseAction(tester, () => tester.tap(find.text('继续')));
+      final renew = find.widgetWithText(OutlinedButton, '续期7天');
+      await tester.scrollUntilVisible(
+        renew.hitTestable(),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(renew);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('延长至操作成功后的7天'), findsOneWidget);
+      await tester.tap(find.text('返回'));
+      await tester.pumpAndSettle();
+      expect(remote.calls.map((call) => call.$2), ['inspect']);
+    },
+  );
+  testWidgets(
+    'an older conflict receipt shows the general status and does not recommend renewal',
+    (tester) async {
+      await tester.runAsync(
+        () => store.write('parent', 'invitation-command:family', {
+          'request_id': 'legacy',
+          'family_id': 'family',
+          'status': 'conflict',
+          'command': {'kind': 'invite', 'email': 'pending@example.test'},
+        }),
+      );
+      await show(tester);
+      expect(find.textContaining('成员或邀请状态已变化'), findsOneWidget);
+      expect(find.textContaining('该邮箱的邀请已过期'), findsNothing);
+      expect(remote.calls, isEmpty);
+    },
+  );
   testWidgets(
     'local invitation must target an address that can sign in to this mailbox',
     (tester) async {

@@ -30,6 +30,8 @@ class HomeScreen extends ConsumerWidget {
     required this.isParentMode,
     required this.onParentMode,
     required this.onSignOut,
+    this.onCheckInvitations,
+    this.checkingInvitations = false,
     this.onGettingStarted,
     super.key,
   });
@@ -43,6 +45,8 @@ class HomeScreen extends ConsumerWidget {
   final bool isParentMode;
   final VoidCallback onParentMode;
   final Future<void> Function() onSignOut;
+  final Future<void> Function()? onCheckInvitations;
+  final bool checkingInvitations;
   final VoidCallback? onGettingStarted;
 
   Future<void> _refresh(WidgetRef ref) async {
@@ -100,6 +104,7 @@ class HomeScreen extends ConsumerWidget {
             tooltip: '更多',
             onSelected: (value) {
               if (value == 'manage') onManageFamily();
+              if (value == 'invitations') onCheckInvitations?.call();
               if (value == 'tasks') onManageTasks();
               if (value == 'parent') onParentMode();
               if (value == 'logout') onSignOut();
@@ -118,6 +123,12 @@ class HomeScreen extends ConsumerWidget {
                 child: Text(isParentMode ? '退出家长模式' : '进入家长模式'),
               ),
               const PopupMenuItem(value: 'manage', child: Text('家庭与孩子')),
+              if (onCheckInvitations != null)
+                PopupMenuItem(
+                  value: 'invitations',
+                  enabled: !checkingInvitations,
+                  child: Text(checkingInvitations ? '正在检查邀请…' : '检查家庭邀请'),
+                ),
               const PopupMenuItem(value: 'tasks', child: Text('任务管理')),
               const PopupMenuItem(value: 'feedback', child: Text('声音与动画')),
               if (onGettingStarted != null)

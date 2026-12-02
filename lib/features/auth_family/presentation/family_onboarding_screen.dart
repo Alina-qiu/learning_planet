@@ -8,7 +8,13 @@ import 'app_sign_out.dart';
 import '../../data_management/presentation/account_deletion_screen.dart';
 
 class FamilyOnboardingScreen extends ConsumerStatefulWidget {
-  const FamilyOnboardingScreen({super.key});
+  const FamilyOnboardingScreen({
+    this.onCheckInvitations,
+    this.checkingInvitations = false,
+    super.key,
+  });
+  final Future<void> Function()? onCheckInvitations;
+  final bool checkingInvitations;
 
   @override
   ConsumerState<FamilyOnboardingScreen> createState() =>
@@ -33,7 +39,11 @@ class _FamilyOnboardingScreenState
       value == null || value.trim().isEmpty ? '此项不能为空' : null;
 
   Future<void> _submit() async {
-    if (_isSaving || !_formKey.currentState!.validate()) return;
+    if (_isSaving ||
+        widget.checkingInvitations ||
+        !_formKey.currentState!.validate()) {
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       await ref
@@ -60,7 +70,10 @@ class _FamilyOnboardingScreenState
   @override
   Widget build(BuildContext context) {
     if (ref.watch(familyCreationRepositoryProvider) != null) {
-      return const FamilyCreationScreen();
+      return FamilyCreationScreen(
+        onCheckInvitations: widget.onCheckInvitations,
+        checkingInvitations: widget.checkingInvitations,
+      );
     }
     return Scaffold(
       appBar: AppBar(
@@ -87,6 +100,15 @@ class _FamilyOnboardingScreenState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.onCheckInvitations != null)
+                      TextButton(
+                        onPressed: _isSaving || widget.checkingInvitations
+                            ? null
+                            : widget.onCheckInvitations,
+                        child: Text(
+                          widget.checkingInvitations ? '正在检查邀请…' : '检查家庭邀请',
+                        ),
+                      ),
                     TextFormField(
                       controller: _familyController,
                       decoration: const InputDecoration(
@@ -99,7 +121,9 @@ class _FamilyOnboardingScreenState
                     ChildProfileFields(input: _childInput),
                     const SizedBox(height: 24),
                     FilledButton(
-                      onPressed: _isSaving ? null : _submit,
+                      onPressed: _isSaving || widget.checkingInvitations
+                          ? null
+                          : _submit,
                       child: Text(_isSaving ? '创建中…' : '创建并开始'),
                     ),
                   ],

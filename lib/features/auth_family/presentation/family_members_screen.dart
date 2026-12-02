@@ -305,6 +305,8 @@ class _FamilyMembersScreenState extends ConsumerState<FamilyMembersScreen> {
                             'applied' => '操作已确认，请以最新成员和邀请列表为准。',
                             'abandoned' => '这次请求已停止，不会继续执行。',
                             'already_member' => '该邮箱对应的账号已是家庭成员。',
+                            'conflict' when request.needsInvitationRenewal =>
+                              '该邮箱的邀请已过期。若仍要邀请对方，请点“继续”，再为该邮箱选择“续期7天”并确认。',
                             'conflict' => '成员或邀请状态已变化，本次操作未执行。请刷新后重新选择。',
                             _ => '有一项成员或邀请操作待确认',
                           }),

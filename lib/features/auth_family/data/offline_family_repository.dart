@@ -65,6 +65,7 @@ class OfflineFamilyRepository extends SupabaseFamilyRepository
   @override
   Future<List<Family>> loadFamilies({
     AuthRetryableFetchException? entryRefreshFailure,
+    bool requireOnline = false,
   }) async {
     final owner = accountId();
     if (owner == null) throw StateError('请先登录');
@@ -187,6 +188,7 @@ class OfflineFamilyRepository extends SupabaseFamilyRepository
         await store.remove(owner, 'families');
         rethrow;
       }
+      if (requireOnline) rethrow;
       final cached = await store.read(owner, 'families');
       check();
       if (cached == null) rethrow;
