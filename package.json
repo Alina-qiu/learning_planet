@@ -15,7 +15,7 @@
     "test:http": "node scripts/test_postgrest.mjs",
     "test:auth": "node scripts/test_auth.mjs",
     "test:economy-http": "node scripts/test_economy_integration.mjs",
-    "test:concurrency": "node scripts/test_concurrent_integration.mjs",
+    "test:concurrency": "node scripts/test_concurrent_integration.mjs && node scripts/test_schedule_creation_http.mjs",
     "test:storage": "node scripts/test_storage.mjs",
     "test:privacy": "node scripts/test_privacy_integration.mjs",
     "test:pdf-integration": "node scripts/test_worksheet_integration.mjs && node scripts/test_child_worksheet_integration.mjs",

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:drift/native.dart';
@@ -8,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
 import 'package:learning_planet/features/auth_family/data/family_repository.dart';
 import 'package:learning_planet/features/auth_family/data/offline_family_repository.dart';
@@ -44,6 +46,64 @@ class ProfileFamily extends FakeFamilyRepository {
   }
 }
 
+final _signedInOwner = StateProvider<String?>((_) => 'owner');
+
+class HandoffFamily extends ProfileFamily {
+  final serverDeadline = DateTime.utc(2030, 2, 1, 10, 15);
+  Completer<ParentPinVerification>? pendingPin;
+  final released = <(String, DateTime)>[];
+  @override
+  Future<ParentPinVerification> verifyParentPin({
+    required String familyId,
+    required String pin,
+  }) async =>
+      pendingPin?.future ??
+      Future.value(
+        ParentPinVerification(
+          verified: pin == '2468',
+          remainingAttempts: 5,
+          authorizedUntil: DateTime.now().add(const Duration(minutes: 15)),
+          serverAuthorizedUntil: serverDeadline,
+        ),
+      );
+  @override
+  Future<void> releaseParentAuthorization({
+    required String familyId,
+    required DateTime serverAuthorizedUntil,
+  }) async => released.add((familyId, serverAuthorizedUntil));
+  @override
+  Future<void> revokeParentAuthorization() =>
+      throw StateError('unscoped revoke');
+}
+
+class PinSessionFamily extends HandoffFamily
+    implements SupabaseFamilyRepository {
+  String sessionId = 'original-session';
+  @override
+  Session get currentSession {
+    String segment(Object value) =>
+        base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
+    return Session(
+      accessToken: [
+        segment({'alg': 'HS256'}),
+        segment({'sub': 'owner', 'session_id': sessionId}),
+        segment('fixture'),
+      ].join('.'),
+      tokenType: 'bearer',
+      user: const User(
+        id: 'owner',
+        appMetadata: {},
+        userMetadata: {},
+        aud: 'authenticated',
+        createdAt: '2026-01-01',
+      ),
+    );
+  }
+
+  @override
+  Future<List<String>> loadDeletedChildIds() async => [];
+}
+
 class StarterRepository implements OnboardingRepository {
   final data = <String, dynamic>{
     'child': {
@@ -65,6 +125,7 @@ class StarterRepository implements OnboardingRepository {
     ],
   };
   bool loseReply = false;
+  bool failRules = false;
   final advances = <int>[];
   final configurations = <StarterRulesConfig>[];
   final tasks = <ScheduleConfig>[];
@@ -92,6 +153,7 @@ class StarterRepository implements OnboardingRepository {
     int dailyLimit,
     List<String> rewards,
   ) async {
+    if (failRules) throw const SocketException('network');
     configurations.add(StarterRulesConfig(preset, dailyLimit, rewards));
     (data['child'] as Map)['starter_rules_at'] = '2026-11-04T08:00:00Z';
   }
@@ -127,13 +189,30 @@ void main() {
     bool parent = true,
     double scale = 1,
   }) async {
+    final selectedFamily = family ?? ProfileFamily();
+    if (starter != null) {
+      selectedFamily.families.add(
+        const Family(
+          id: 'family',
+          name: '家庭',
+          timezone: 'Asia/Shanghai',
+          children: [profile],
+        ),
+      );
+    }
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           configurationTimeRecorderProvider.overrideWithValue(null),
-          familyRepositoryProvider.overrideWithValue(family ?? ProfileFamily()),
-          activeParentFamilyProvider.overrideWithValue(
-            parent ? 'family' : null,
+          familyRepositoryProvider.overrideWithValue(selectedFamily),
+          authAccountIdProvider.overrideWith(
+            (ref) => ref.watch(_signedInOwner),
+          ),
+          parentModeProvider.overrideWith((_) => parent),
+          parentFamilyIdProvider.overrideWith((_) => parent ? 'family' : null),
+          parentAuthorizedUntilProvider.overrideWith(
+            (_) =>
+                parent ? DateTime.now().add(const Duration(minutes: 15)) : null,
           ),
           if (starter != null)
             onboardingRepositoryProvider.overrideWithValue(starter),
@@ -146,16 +225,19 @@ void main() {
             ).copyWith(textScaler: TextScaler.linear(scale)),
             child: child!,
           ),
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(builder: (_) => page),
+          home: Consumer(
+            builder: (context, ref, _) {
+              ref.watch(familiesProvider);
+              return Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(builder: (_) => page),
+                  ),
+                  child: const Text('打开'),
                 ),
-                child: const Text('打开'),
-              ),
-            ),
+              );
+            },
           ),
         ),
       ),
@@ -555,6 +637,234 @@ void main() {
       expect(repository.configurations, isEmpty);
       await tap(tester, '确认角色，下一步');
       expect(repository.advances, [0]);
+    },
+  );
+
+  const guide = GettingStartedScreen(childId: 'child', familyId: 'family');
+  Future<void> verify(WidgetTester tester, String entry) async {
+    await tap(tester, entry);
+    expect(find.text('输入家长 PIN'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '2468');
+    await tester.tap(find.text('验证'));
+    await tester.pumpAndSettle();
+    // Allow the PIN confirmation SnackBar overlay to leave the save button.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'temporary PIN is returned after saving or cancelling each parent editor',
+    (tester) async {
+      final family = HandoffFamily(), starter = StarterRepository();
+      await show(
+        tester,
+        guide,
+        parent: false,
+        family: family,
+        starter: starter,
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(GettingStartedScreen)),
+      );
+      for (final task in [false, true]) {
+        final label = task ? '创建第一个任务' : '家长设置积分与奖励';
+        for (final submit in [false, true]) {
+          final before = family.released.length;
+          await verify(tester, label);
+          expect(container.read(activeParentFamilyProvider), 'family');
+          if (submit) {
+            await tap(tester, task ? '保存配置' : '确认保存初始规则');
+          } else {
+            await tester.pageBack();
+            await tester.pumpAndSettle();
+          }
+          expect(family.released.length, before + 1);
+          expect(family.released.last, ('family', family.serverDeadline));
+          expect(container.read(activeParentFamilyProvider), isNull);
+          expect(
+            task ? starter.tasks.length : starter.configurations.length,
+            submit ? 1 : 0,
+          );
+        }
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a failed rules save still returns the temporary PIN; role choices need no PIN',
+    (tester) async {
+      final family = HandoffFamily(),
+          starter = StarterRepository()..failRules = true;
+      await show(
+        tester,
+        guide,
+        parent: false,
+        family: family,
+        starter: starter,
+      );
+      await verify(tester, '家长设置积分与奖励');
+      await tap(tester, '确认保存初始规则');
+      expect(family.released, [('family', family.serverDeadline)]);
+      expect(starter.configurations, isEmpty);
+      expect(find.textContaining('操作尚未确认'), findsOneWidget);
+      await tap(tester, '确认角色，下一步');
+      expect(starter.advances, [0]);
+    },
+  );
+
+  testWidgets(
+    'an already active parent keeps their grant after editing or cancelling',
+    (tester) async {
+      final family = HandoffFamily(), starter = StarterRepository();
+      await show(tester, guide, family: family, starter: starter);
+      await tap(tester, '家长设置积分与奖励');
+      await tap(tester, '确认保存初始规则');
+      await tap(tester, '创建第一个任务');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(GettingStartedScreen)),
+      );
+      expect(container.read(activeParentFamilyProvider), 'family');
+      expect(family.released, isEmpty);
+      expect(starter.configurations, hasLength(1));
+    },
+  );
+
+  for (final change in ['account', 'family', 'new deadline', 'new revision']) {
+    testWidgets(
+      'old onboarding editor cannot use or revoke the changed $change grant',
+      (tester) async {
+        final family = HandoffFamily(), starter = StarterRepository();
+        await show(
+          tester,
+          guide,
+          parent: false,
+          family: family,
+          starter: starter,
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(GettingStartedScreen)),
+        );
+        await verify(tester, '家长设置积分与奖励');
+        switch (change) {
+          case 'account':
+            container.read(_signedInOwner.notifier).state = 'next-account';
+          case 'family':
+            container.read(parentFamilyIdProvider.notifier).state =
+                'next-family';
+          case 'new deadline':
+            container
+                .read(parentAuthorizedUntilProvider.notifier)
+                .state = container
+                .read(parentAuthorizedUntilProvider)!
+                .add(const Duration(minutes: 1));
+          case 'new revision':
+            container
+                .read(parentAuthorizationRevisionProvider.notifier)
+                .state++;
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('家长授权或当前孩子已变化，请返回指引。'), findsOneWidget);
+        expect(find.text('确认保存初始规则'), findsNothing);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(family.released, isEmpty);
+        expect(
+          container.read(activeParentFamilyProvider),
+          change == 'family' ? 'next-family' : 'family',
+        );
+        expect(starter.configurations, isEmpty);
+      },
+    );
+  }
+
+  for (final change in [
+    'leave guide',
+    'new grant',
+    'new account',
+    'new session',
+    'expired',
+  ]) {
+    testWidgets(
+      'late PIN reply after $change never restores stale parent access',
+      (tester) async {
+        final reply = Completer<ParentPinVerification>();
+        final family = PinSessionFamily()..pendingPin = reply;
+        await show(
+          tester,
+          guide,
+          parent: false,
+          family: family,
+          starter: StarterRepository(),
+        );
+        final context = tester.element(find.byType(GettingStartedScreen));
+        final nav = Navigator.of(context),
+            container = ProviderScope.containerOf(context);
+        await verify(tester, '家长设置积分与奖励');
+        final later = DateTime.now().add(const Duration(minutes: 30));
+        switch (change) {
+          case 'leave guide':
+            nav.pop();
+            await tester.pumpAndSettle();
+          case 'new grant':
+            container.read(parentModeProvider.notifier).state = true;
+            container.read(parentFamilyIdProvider.notifier).state = 'family';
+            container.read(parentAuthorizedUntilProvider.notifier).state =
+                later;
+          case 'new account':
+            container.read(_signedInOwner.notifier).state = 'next-owner';
+          case 'new session':
+            family.sessionId = 'other-session-for-owner';
+        }
+        reply.complete(
+          ParentPinVerification(
+            verified: true,
+            remainingAttempts: 5,
+            authorizedUntil: change == 'expired'
+                ? DateTime.utc(2000)
+                : DateTime.now().add(const Duration(minutes: 5)),
+            serverAuthorizedUntil: family.serverDeadline,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          family.released,
+          change == 'new account' || change == 'new session'
+              ? isEmpty
+              : [('family', family.serverDeadline)],
+        );
+        expect(
+          container.read(parentAuthorizedUntilProvider),
+          change == 'new grant' ? later : null,
+        );
+        expect(find.text('初始积分与家庭奖励'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'removing the guide under its editor still relinquishes the matching temporary grant',
+    (tester) async {
+      final family = HandoffFamily();
+      await show(
+        tester,
+        guide,
+        parent: false,
+        family: family,
+        starter: StarterRepository(),
+      );
+      final context = tester.element(find.byType(GettingStartedScreen));
+      final navigator = Navigator.of(context), route = ModalRoute.of(context)!;
+      await verify(tester, '家长设置积分与奖励');
+      navigator.removeRoute(route);
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(family.released, [('family', family.serverDeadline)]);
+      expect(tester.takeException(), isNull);
     },
   );
 }

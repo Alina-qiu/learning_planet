@@ -9,8 +9,10 @@ import 'package:learning_planet/app/theme.dart';
 import 'package:learning_planet/core/offline/offline_store.dart';
 import 'package:learning_planet/core/offline/family_access_state.dart';
 import 'package:learning_planet/features/auth_family/application/family_providers.dart';
+import 'package:learning_planet/features/auth_family/application/auth_providers.dart';
 import 'package:learning_planet/features/tasks/application/task_providers.dart';
 import 'package:learning_planet/features/tasks/data/schedule_repository.dart';
+import 'package:learning_planet/features/tasks/data/schedule_creation.dart';
 import 'package:learning_planet/features/tasks/data/schedule_snapshots.dart';
 import 'package:learning_planet/features/tasks/domain/schedule_config.dart';
 import 'package:learning_planet/features/tasks/domain/schedule_snapshot.dart';
@@ -75,6 +77,28 @@ class ScreenSchedules extends Fake implements ScheduleRepository {
   int calls = 0, writes = 0;
   Completer<DateTime>? date;
   Map<String, Object?>? approved;
+  ScheduleCreation? unresolved;
+  final retriedIds = <String>[];
+
+  @override
+  Future<ScheduleCreation?> pendingCreation(
+    String owner,
+    String child, {
+    String? familyId,
+  }) async => unresolved?.owner == owner && unresolved?.child == child
+      ? unresolved
+      : null;
+
+  @override
+  Future<void> retryCreation(
+    ScheduleCreation request, {
+    bool Function()? isCurrent,
+  }) async {
+    expect(isCurrent?.call(), true);
+    retriedIds.add(request.requestId);
+    unresolved = null;
+  }
+
   @override
   Future<void> approveLeave(
     String childId,
@@ -107,6 +131,8 @@ class ScreenSchedules extends Fake implements ScheduleRepository {
     String childId,
     ScheduleConfig config, {
     String? templateId,
+    String? familyId,
+    bool Function()? isCurrent,
   }) async {
     writes++;
   }
@@ -126,6 +152,7 @@ Future<ProviderContainer> mountSchedules(
     ProviderScope(
       overrides: [
         taskRepositoryProvider.overrideWithValue(FakeTaskRepository()),
+        authAccountIdProvider.overrideWithValue(MockSupabase.firstUser),
         scheduleRepositoryProvider.overrideWithValue(repository),
         remindersProvider.overrideWith((ref, child) async => []),
         activeParentFamilyProvider.overrideWith(
@@ -415,6 +442,67 @@ void main() {
     },
   );
   test(
+    'a lost creation receipt survives a database restart and only an explicit new save gets a new ID',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('schedule-creation-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/cache.sqlite');
+      final config = ScheduleConfig(
+        title: '阅读',
+        startsOn: DateTime(2026, 12, 2),
+        endsOn: DateTime(2026, 12, 8),
+        recurrence: ScheduleRecurrence.daily,
+        startTime: '12:00',
+        dueTime: '16:00',
+        longPlan: true,
+      );
+      var store = OfflineStore(NativeDatabase(file));
+      var tasks = CacheTasks(store, backend);
+      var repo = ScheduleRepository(backend.client, offline: tasks);
+      final sent = <Map<String, dynamic>>[];
+      backend.handle = (r) {
+        expect(r.url.pathSegments.last, 'create_task_schedule');
+        sent.add(MockSupabase.body(r));
+        if (sent.length == 1) throw TimeoutException('lost receipt');
+        return MockSupabase.json(r, 'returned-template');
+      };
+      await expectLater(
+        repo.save('child', config, familyId: 'family'),
+        throwsA(isA<TimeoutException>()),
+      );
+      tasks.dispose();
+      await store.close();
+      store = OfflineStore(NativeDatabase(file));
+      addTearDown(store.close);
+      tasks = CacheTasks(store, backend);
+      addTearDown(tasks.dispose);
+      repo = ScheduleRepository(backend.client, offline: tasks);
+      const owner = MockSupabase.firstUser;
+      expect(await repo.pendingCreation(owner, 'sibling'), isNull);
+      await expectLater(
+        repo.pendingCreation(MockSupabase.secondUser, 'child'),
+        throwsStateError,
+      );
+      final saved = (await repo.pendingCreation(owner, 'child'))!;
+      expect(
+        await repo.pendingCreation(owner, 'child', familyId: 'other-family'),
+        isNull,
+      );
+      await expectLater(
+        repo.save('child', config, familyId: 'family'),
+        throwsStateError,
+      );
+      expect(sent.length, 1);
+      await repo.retryCreation(saved);
+      expect(sent[1], sent[0]);
+      expect(await repo.pendingCreation(owner, 'child'), isNull);
+      await repo.save('child', config, familyId: 'family');
+      expect(sent[2]['request_id'], isNot(saved.requestId));
+      await expectLater(repo.retryCreation(saved), throwsStateError);
+      expect(sent.length, 3);
+    },
+  );
+  test(
     'all schedule mutations invalidate persisted lists even when the response is lost',
     () async {
       final store = OfflineStore(NativeDatabase.memory());
@@ -654,6 +742,50 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(Card).evaluate().length, lessThan(15));
       expect(find.text('阅读计划 999'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'a parent can recover the original plan from the normal page without starting another form',
+    (tester) async {
+      final repo = ScreenSchedules()
+        ..unresolved = const ScheduleCreation(
+          MockSupabase.firstUser,
+          'child',
+          'old-receipt',
+          {'title': '读书七天', 'long_plan': true},
+        );
+      final container = await mountSchedules(tester, repo, parent: true);
+      expect(find.text('待核对的长期计划'), findsOneWidget);
+      expect(find.text('读书七天'), findsOneWidget);
+      expect(find.text('配置任务'), findsNothing);
+      container.read(parentFamilyIdProvider.notifier).state = null;
+      await tester.pumpAndSettle();
+      expect(find.text('读书七天'), findsNothing);
+      expect(find.text('重试原申请'), findsNothing);
+      container.read(parentFamilyIdProvider.notifier).state = 'family';
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重试原申请'));
+      await tester.pumpAndSettle();
+      expect(repo.retriedIds, ['old-receipt']);
+      expect(find.text('配置任务'), findsOneWidget);
+      expect(find.text('读书七天'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'an open schedule editor hides its form when the selected child changes',
+    (tester) async {
+      final repo = ScreenSchedules();
+      final container = await mountSchedules(tester, repo, parent: true);
+      await tester.tap(find.text('配置任务'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ScheduleEditor), findsOneWidget);
+      container.read(selectedChildIdProvider.notifier).state = 'sibling';
+      await tester.pumpAndSettle();
+      expect(find.byType(ScheduleEditor), findsNothing);
+      expect(find.text('家长授权或当前孩子已变化，请返回计划页。'), findsOneWidget);
+      expect(repo.writes, 0);
       await tester.pumpWidget(const SizedBox());
     },
   );

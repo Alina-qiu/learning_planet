@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../application/auth_providers.dart';
 import '../application/family_providers.dart';
+import '../application/parent_child_access.dart';
 import '../data/onboarding_repository.dart';
+import '../domain/family.dart' show ParentPinVerification;
 import '../../tasks/application/task_providers.dart';
 import '../../tasks/data/schedule_repository.dart';
 import '../../tasks/domain/schedule_config.dart';
@@ -11,6 +14,7 @@ import '../../growth/data/growth_repository.dart';
 import '../../growth/presentation/growth_screen.dart';
 import '../../economy/data/economy_repository.dart';
 import 'parent_mode_prompt.dart';
+import 'app_sign_out.dart';
 import '../../reports/presentation/configuration_time_scope.dart';
 
 const starterRewards = {
@@ -71,56 +75,116 @@ class _GettingStartedScreenState extends ConsumerState<GettingStartedScreen> {
     }
   }
 
-  Future<bool> _parent() async {
-    if (ref.read(activeParentFamilyProvider) != widget.familyId) {
-      await enterParentMode(context, ref, widget.familyId);
+  Future<void> _parentEdit<T>(
+    Widget editor,
+    Future<void> Function(OnboardingRepository, T) save,
+  ) => _run((repository) async {
+    final navigator = Navigator.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final route = ModalRoute.of(context);
+    final target = (family: widget.familyId, child: widget.childId);
+    final owner = ref.read(authAccountIdProvider);
+    final revision = ref.read(parentAuthorizationRevisionProvider);
+    final selected = ref.read(selectedChildIdProvider);
+    if (owner == null || ref.read(signingOutProvider)) return;
+    bool sameGuide() =>
+        mounted &&
+        route?.isActive == true &&
+        !ref.read(signingOutProvider) &&
+        ref.read(authAccountIdProvider) == owner &&
+        ref.read(parentAuthorizationRevisionProvider) == revision &&
+        ref.read(selectedChildIdProvider) == selected;
+    ParentPinVerification? granted;
+    try {
+      if (ref.read(activeParentFamilyProvider) != target.family) {
+        await enterParentMode(
+          context,
+          ref,
+          target.family,
+          isCurrent: sameGuide,
+          onAuthorized: (result) => granted = result,
+        );
+        if (granted == null) return;
+      }
+      if (!sameGuide() || route?.isCurrent != true) return;
+      final access = ref.read(parentChildAccessProvider(target));
+      if (access?.homeChild != target.child ||
+          !hasParentChildAccess(ref, target, access)) {
+        return;
+      }
+      final config = await navigator.push<T>(
+        MaterialPageRoute(
+          builder: (_) => Consumer(
+            builder: (_, editorRef, _) =>
+                editorRef.watch(parentChildAccessProvider(target)) == access
+                ? editor
+                : Scaffold(
+                    appBar: AppBar(),
+                    body: const Center(child: Text('家长授权或当前孩子已变化，请返回指引。')),
+                  ),
+          ),
+        ),
+      );
+      if (config == null || !sameGuide() || route?.isCurrent != true) return;
+      if (!hasParentChildAccess(ref, target, access)) {
+        throw StateError('家长授权已变化，请重新验证');
+      }
+      await save(repository, config);
+    } finally {
+      // The guide itself may have been removed while its editor was open.
+      final grant = granted;
+      if (grant != null &&
+          navigator.mounted &&
+          !container.read(signingOutProvider) &&
+          container.read(authAccountIdProvider) == owner &&
+          container.read(parentAuthorizationRevisionProvider) == revision &&
+          container.read(parentFamilyIdProvider) == target.family &&
+          container.read(parentAuthorizedUntilProvider) ==
+              grant.authorizedUntil) {
+        await exitParentMode(
+          navigator.context,
+          revoke: (family) async {
+            final until = grant.serverAuthorizedUntil;
+            if (until != null) {
+              await family.releaseParentAuthorization(
+                familyId: target.family,
+                serverAuthorizedUntil: until,
+              );
+            }
+          },
+        );
+      }
     }
-    return mounted && ref.read(activeParentFamilyProvider) == widget.familyId;
+  });
+
+  Future<void> _rules(Map<String, dynamic> data) =>
+      _parentEdit<StarterRulesConfig>(
+        _timed(ConfigurationKind.rules, StarterRulesEditor(data: data)),
+        (repository, config) => repository.configure(
+          widget.childId,
+          config.preset,
+          config.limit,
+          config.rewards,
+        ),
+      );
+
+  Future<void> _firstTask(Map<String, dynamic> data) {
+    final child = data['child'] as Map;
+    final preset =
+        taskRewardPresets[child['starter_task_preset']] ??
+        taskRewardPresets['study20']!;
+    return _parentEdit<ScheduleConfig>(
+      _timed(
+        ConfigurationKind.task,
+        ScheduleEditor(
+          today: DateTime.parse(data['today'] as String),
+          defaults: preset.defaults,
+        ),
+      ),
+      (repository, config) => repository.firstTask(widget.childId, config),
+    );
   }
 
-  Future<void> _rules(Map<String, dynamic> data) => _run((repository) async {
-    if (!await _parent() || !mounted) return;
-    final config = await Navigator.of(context).push<StarterRulesConfig>(
-      MaterialPageRoute(
-        builder: (_) =>
-            _timed(ConfigurationKind.rules, StarterRulesEditor(data: data)),
-      ),
-    );
-    if (config == null || !mounted) return;
-    if (ref.read(activeParentFamilyProvider) != widget.familyId) {
-      throw StateError('家长授权已到期，请重新验证');
-    }
-    await repository.configure(
-      widget.childId,
-      config.preset,
-      config.limit,
-      config.rewards,
-    );
-  });
-  Future<void> _firstTask(Map<String, dynamic> data) =>
-      _run((repository) async {
-        if (!await _parent() || !mounted) return;
-        final child = data['child'] as Map;
-        final preset =
-            taskRewardPresets[child['starter_task_preset']] ??
-            taskRewardPresets['study20']!;
-        final config = await Navigator.of(context).push<ScheduleConfig>(
-          MaterialPageRoute(
-            builder: (_) => _timed(
-              ConfigurationKind.task,
-              ScheduleEditor(
-                today: DateTime.parse(data['today'] as String),
-                defaults: preset.defaults,
-              ),
-            ),
-          ),
-        );
-        if (config == null || !mounted) return;
-        if (ref.read(activeParentFamilyProvider) != widget.familyId) {
-          throw StateError('家长授权已到期，请重新验证');
-        }
-        await repository.firstTask(widget.childId, config);
-      });
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(

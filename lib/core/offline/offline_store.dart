@@ -431,6 +431,7 @@ class OfflineStore extends GeneratedDatabase {
         key.startsWith('creation:') ||
         key.startsWith('ai-request:') ||
         key.startsWith('child-worksheet:') ||
+        key.startsWith('schedule-creation:') ||
         key.startsWith('economy-command:') ||
         key.startsWith('economy-view:') ||
         key.startsWith('task-note:') ||

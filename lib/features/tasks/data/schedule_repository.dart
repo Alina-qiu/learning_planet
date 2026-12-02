@@ -8,6 +8,7 @@ import '../../../core/offline/network_failure.dart';
 import '../domain/task_reminders.dart';
 import '../domain/schedule_snapshot.dart';
 import 'schedule_snapshots.dart';
+import 'schedule_creation.dart';
 
 final scheduleRepositoryProvider = Provider<ScheduleRepository>((ref) {
   final tasks = ref.watch(taskRepositoryProvider);
@@ -37,6 +38,16 @@ final remindersProvider = FutureProvider.autoDispose
           ref.watch(scheduleRepositoryProvider).loadReminders(childId),
     );
 
+final pendingScheduleCreationProvider = FutureProvider.autoDispose
+    .family<ScheduleCreation?, ({String owner, String family, String child})>((
+      ref,
+      scope,
+    ) {
+      return ref
+          .watch(scheduleRepositoryProvider)
+          .pendingCreation(scope.owner, scope.child, familyId: scope.family);
+    });
+
 class ScheduleRepository {
   ScheduleRepository(
     this.client, {
@@ -51,6 +62,15 @@ class ScheduleRepository {
   final SupabaseClient client;
   final ScheduleSnapshots snapshots;
   final OfflineTaskRepository? offline;
+  late final _creations = offline == null
+      ? null
+      : ScheduleCreationStore(offline!.store, snapshots.accountId);
+
+  Future<ScheduleCreation?> pendingCreation(
+    String owner,
+    String child, {
+    String? familyId,
+  }) async => _creations?.pending(owner, child, familyId: familyId);
   final Future<void> Function(String childId)? beforeReminderChange;
   final Future<void> Function(String childId, ReminderTaskFilter keep)?
   retainTaskReminders;
@@ -159,16 +179,76 @@ class ScheduleRepository {
     String childId,
     ScheduleConfig config, {
     String? templateId,
-  }) => _changeTemplate(childId, templateId, () async {
-    await client.rpc<dynamic>(
-      'save_task_schedule',
-      params: {
-        'target_child_id': childId,
-        'config': config.toJson(),
-        'target_template_id': templateId,
-      },
+    String? familyId,
+    bool Function()? isCurrent,
+  }) async {
+    if (templateId == null) {
+      final store = _creations, owner = snapshots.accountId();
+      if (store == null || owner == null) throw StateError('本机记录暂不可用，请重新打开计划');
+      final request = await store.prepare(
+        owner,
+        childId,
+        familyId,
+        config.toJson(),
+      );
+      await retryCreation(request, isCurrent: isCurrent);
+      return;
+    }
+    await _changeTemplate(
+      childId,
+      templateId,
+      () => client.rpc<void>(
+        'save_task_schedule',
+        params: {
+          'target_child_id': childId,
+          'config': config.toJson(),
+          'target_template_id': templateId,
+        },
+      ),
     );
-  });
+  }
+
+  Future<void> retryCreation(
+    ScheduleCreation request, {
+    bool Function()? isCurrent,
+  }) async {
+    final store = _creations;
+    if (store == null) throw StateError('本机记录暂不可用，请重新打开计划');
+    await snapshots.change(request.child, () async {
+      final latest = await store.pending(request.owner, request.child);
+      if (latest?.requestId != request.requestId ||
+          isCurrent?.call() == false) {
+        throw StateError('创建申请或家长授权已变化，请重新打开计划');
+      }
+      try {
+        final result = await client
+            .rpc<String>(
+              'create_task_schedule',
+              params: {
+                'target_child_id': request.child,
+                'config': latest!.config,
+                'request_id': request.requestId,
+              },
+            )
+            .timeout(const Duration(seconds: 15));
+        if (result.isEmpty) throw StateError('未收到任务模板编号');
+      } on PostgrestException catch (error) {
+        // A definite input rejection rolls back creation. A lost response or
+        // expired PIN still needs to be reconciled with the original UUID.
+        if (const {
+          '22023',
+          '22P02',
+          '23514',
+          'P0001',
+          'PT410',
+        }.contains(error.code)) {
+          await store.finish(request);
+        }
+        rethrow;
+      }
+    });
+    await store.finish(request);
+  }
 
   // The server leaves already generated task instances at their original times.
   Future<void> _changeTemplate(

@@ -43,6 +43,7 @@ import { familyMemberRemovalCases } from './test_family_member_removal_cases.mjs
 import { economyCommandCases } from './test_economy_command_cases.mjs';
 import { familyOverviewCases } from './test_family_overview_cases.mjs';
 import { scheduleSnapshotCases } from './test_schedule_snapshot_cases.mjs';
+import { scheduleCreationCases } from './test_schedule_creation_cases.mjs';
 import { taskNoteCases } from './test_task_note_cases.mjs';
 import { growthSnapshotCases } from './test_growth_snapshot_cases.mjs';
 import { economyPageCases } from './test_economy_page_cases.mjs';
@@ -1266,6 +1267,7 @@ try {
   await reviewConfidenceCases({client,scalar,login,denied,check,otherUid});
   await familyTimezoneCases({client,scalar,login,denied,check,otherUid});
   await worksheetVersionCases({client,scalar,login,denied,check,otherUid});
+  await scheduleCreationCases({client,scalar,login,check});
   await walletAdjustmentDetailsCases({client,scalar,login,denied,check});
   await redemptionLedgerDetailsCases({client,scalar,login,denied,check});
   await reviewRewardStatementCases({client,scalar,login,denied,check});

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../application/family_providers.dart';
+import '../data/family_repository.dart';
 import '../domain/family.dart' show ParentPinVerification;
 import '../application/auth_providers.dart';
 
@@ -14,12 +15,53 @@ Future<void> enterParentMode(
   ValueChanged<ParentPinVerification>? onAuthorized,
 }) async {
   if (ref.read(signingOutProvider)) return;
+  final navigator = Navigator.of(context);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final repository = ref.read(familyRepositoryProvider);
+  final owner = ref.read(authAccountIdProvider);
+  String? sessionId() {
+    if (repository is! SupabaseFamilyRepository) return null;
+    final token = repository.currentSession?.accessToken;
+    return token == null
+        ? null
+        : decodeJwt(token).payload.claims['session_id'] as String?;
+  }
+
+  final session = sessionId();
+  bool sameSession() =>
+      navigator.mounted &&
+      !container.read(signingOutProvider) &&
+      container.read(authAccountIdProvider) == owner &&
+      sessionId() == session;
   final revision = ref.read(parentAuthorizationRevisionProvider);
+  final previousFamily = ref.read(parentFamilyIdProvider);
+  final previousDeadline = ref.read(parentAuthorizedUntilProvider);
   bool current() =>
       context.mounted &&
       (isCurrent?.call() ?? true) &&
-      !ref.read(signingOutProvider) &&
+      sameSession() &&
+      ref.read(parentFamilyIdProvider) == previousFamily &&
+      ref.read(parentAuthorizedUntilProvider) == previousDeadline &&
       ref.read(parentAuthorizationRevisionProvider) == revision;
+  Future<void> releaseDiscarded(ParentPinVerification grant) async {
+    final until = grant.serverAuthorizedUntil;
+    if (!grant.verified || until == null || owner == null || !sameSession()) {
+      return;
+    }
+    // A receipt for a dismissed prompt may arrive after a newer PIN. The RPC
+    // matches the server expiry as well as the original user, session and family.
+    try {
+      await repository
+          .releaseParentAuthorization(
+            familyId: familyId,
+            serverAuthorizedUntil: until,
+          )
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Never grant local access on an unconfirmed or outdated verification.
+    }
+  }
+
   var enteredPin = '';
   final pin = await showDialog<String>(
     context: context,
@@ -56,15 +98,20 @@ Future<void> enterParentMode(
   if (pin == null || pin.isEmpty || !current()) return;
 
   try {
-    final result = await ref
-        .read(familyRepositoryProvider)
-        .verifyParentPin(familyId: familyId, pin: pin);
-    if (!context.mounted || !current()) return;
+    final result = await repository.verifyParentPin(
+      familyId: familyId,
+      pin: pin,
+    );
+    if (!context.mounted || !current()) {
+      await releaseDiscarded(result);
+      return;
+    }
     if (result.verified) {
       if (!(result.authorizedUntil?.isAfter(
             ref.read(parentAuthorizationNowProvider)(),
           ) ??
           false)) {
+        await releaseDiscarded(result);
         throw StateError('家长授权未生效或已过期，请重新验证');
       }
       ref.read(parentAuthorizedUntilProvider.notifier).state =
@@ -111,15 +158,20 @@ Future<void> enterParentMode(
             .read(familyRepositoryProvider)
             .setParentPin(familyId: familyId, pin: pin);
         if (!current()) return;
-        final verified = await ref
-            .read(familyRepositoryProvider)
-            .verifyParentPin(familyId: familyId, pin: pin);
-        if (!current()) return;
+        final verified = await repository.verifyParentPin(
+          familyId: familyId,
+          pin: pin,
+        );
+        if (!current()) {
+          await releaseDiscarded(verified);
+          return;
+        }
         if (!verified.verified ||
             !(verified.authorizedUntil?.isAfter(
                   ref.read(parentAuthorizationNowProvider)(),
                 ) ??
                 false)) {
+          await releaseDiscarded(verified);
           throw StateError('服务端未授予家长授权');
         }
         ref.read(parentAuthorizedUntilProvider.notifier).state =

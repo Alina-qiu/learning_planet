@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import '../../../core/offline/network_failure.dart';
 import '../../auth_family/application/family_providers.dart';
+import '../../auth_family/application/auth_providers.dart';
 import '../application/task_providers.dart';
 import '../data/schedule_repository.dart';
+import '../data/schedule_creation.dart';
 import '../domain/schedule_config.dart';
 import '../domain/task_priority.dart';
 import '../domain/task_growth_category.dart';
@@ -54,6 +57,7 @@ class _ScheduleManagementScreenState
     Future<void> Function() operation, {
     bool parent = true,
     bool reminderChange = false,
+    bool creating = false,
   }) async {
     if (_busy) return;
     if (parent && !_authorized) {
@@ -78,7 +82,9 @@ class _ScheduleManagementScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              reminderChange && isNetworkFailure(error)
+              creating
+                  ? _creationError(error)
+                  : reminderChange && isNetworkFailure(error)
                   ? '标记结果尚未确认，请联网后刷新提醒核对。'
                   : '操作失败：$error',
             ),
@@ -95,42 +101,124 @@ class _ScheduleManagementScreenState
     }
   }
 
+  String _creationError(Object error) {
+    if (error is PostgrestException) {
+      if (error.code == '42501') return '请返回首页重新验证家长 PIN，再核对原申请。';
+      if (error.code == 'PT410') return '原模板已删除，可以重新配置任务。';
+      if (const {'22023', '22P02', '23514', 'P0001'}.contains(error.code)) {
+        return '服务端未接受这份配置，请检查日期、重复规则和奖励后重新创建。';
+      }
+    }
+    if (error is StateError) return error.message;
+    return '暂时无法确认创建结果。联网后点「重试原申请」，会沿用同一编号。';
+  }
+
   Future<void> _edit([Map<String, dynamic>? row]) async {
+    final child = widget.childId, family = widget.familyId;
+    final owner = ref.read(authAccountIdProvider);
+    final selected = ref.read(selectedChildIdProvider);
+    bool current() =>
+        mounted &&
+        widget.childId == child &&
+        widget.familyId == family &&
+        ref.read(authAccountIdProvider) == owner &&
+        ref.read(selectedChildIdProvider) == selected &&
+        _authorized;
     await _run(() async {
       final repository = ref.read(scheduleRepositoryProvider);
-      final today = await repository.today(widget.childId);
+      final today = await repository.today(child);
       if (!mounted) return;
-      if (!_authorized) throw StateError('家长授权已到期');
+      if (!current()) throw StateError('孩子已切换或家长授权已到期，请重新打开计划');
+      final revision = _operationParentRevision;
+      final preset =
+          ref
+              .read(familiesProvider)
+              .valueOrNull
+              ?.expand((family) => family.children)
+              .where((profile) => profile.id == child)
+              .firstOrNull
+              ?.starterTaskPreset ??
+          'study20';
       final config = await Navigator.of(context).push<ScheduleConfig>(
         MaterialPageRoute(
           builder: (_) => _timed(
             ConfigurationKind.task,
-            (context) => ScheduleEditor(
-              today: today,
-              initial: row,
-              defaults:
-                  taskRewardPresets[ref
-                              .read(familiesProvider)
-                              .valueOrNull
-                              ?.expand((family) => family.children)
-                              .where((child) => child.id == widget.childId)
-                              .firstOrNull
-                              ?.starterTaskPreset ??
-                          'study20']!
-                      .defaults,
+            (_) => Consumer(
+              builder: (_, editorRef, _) {
+                if (editorRef.watch(activeParentFamilyProvider) != family ||
+                    editorRef.watch(authAccountIdProvider) != owner ||
+                    editorRef.watch(selectedChildIdProvider) != selected ||
+                    editorRef.watch(parentAuthorizationRevisionProvider) !=
+                        revision) {
+                  return Scaffold(
+                    appBar: AppBar(),
+                    body: const Center(child: Text('家长授权或当前孩子已变化，请返回计划页。')),
+                  );
+                }
+                return ScheduleEditor(
+                  today: today,
+                  initial: row,
+                  defaults: taskRewardPresets[preset]!.defaults,
+                );
+              },
             ),
           ),
         ),
       );
       if (config == null || !mounted) return;
-      if (!_authorized) throw StateError('家长授权已到期');
-      await repository.save(
-        widget.childId,
-        config,
-        templateId: row?['id'] as String?,
-      );
-    });
+      if (!current()) throw StateError('孩子已切换或家长授权已到期，请重新打开计划');
+      try {
+        await repository.save(
+          child,
+          config,
+          templateId: row?['id'] as String?,
+          familyId: family,
+          isCurrent: current,
+        );
+      } finally {
+        if (mounted && owner != null && row == null) {
+          ref.invalidate(
+            pendingScheduleCreationProvider((
+              owner: owner,
+              family: family,
+              child: child,
+            )),
+          );
+        }
+      }
+    }, creating: row == null);
   }
+
+  Future<void> _resumeCreation(ScheduleCreation request) => _run(() async {
+    final family = widget.familyId;
+    bool current() =>
+        mounted &&
+        widget.familyId == family &&
+        widget.childId == request.child &&
+        ref.read(authAccountIdProvider) == request.owner &&
+        _authorized;
+    if (!current()) return;
+    try {
+      await ref
+          .read(scheduleRepositoryProvider)
+          .retryCreation(request, isCurrent: current);
+      if (current()) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已确认创建结果')));
+      }
+    } finally {
+      if (mounted) {
+        ref.invalidate(
+          pendingScheduleCreationProvider((
+            owner: request.owner,
+            family: family,
+            child: request.child,
+          )),
+        );
+      }
+    }
+  }, creating: true);
 
   Set<DateTime> _plannedDates(Map<String, dynamic> row, DateTime today) {
     final start = parseScheduleDate(row['starts_on'] as String);
@@ -258,6 +346,16 @@ class _ScheduleManagementScreenState
   @override
   Widget build(BuildContext _) {
     final authorized = ref.watch(activeParentFamilyProvider) == widget.familyId;
+    final owner = authorized ? ref.watch(authAccountIdProvider) : null;
+    final pendingKey = (
+      owner: owner ?? '',
+      family: widget.familyId,
+      child: widget.childId,
+    );
+    final pendingState = owner == null
+        ? null
+        : ref.watch(pendingScheduleCreationProvider(pendingKey));
+    final pending = pendingState?.asData?.value;
     final schedules = ref.watch(schedulesProvider(widget.childId));
     final snapshot = schedules.valueOrNull;
     final editable =
@@ -294,7 +392,11 @@ class _ScheduleManagementScreenState
             ],
           ),
         ),
-        floatingActionButton: editable
+        floatingActionButton:
+            editable &&
+                pending == null &&
+                pendingState?.isLoading != true &&
+                pendingState?.hasError != true
             ? FloatingActionButton.extended(
                 onPressed: _busy ? null : _edit,
                 icon: const Icon(Icons.add),
@@ -304,6 +406,23 @@ class _ScheduleManagementScreenState
         body: Column(
           children: [
             if (_busy) const LinearProgressIndicator(),
+            if (pending != null)
+              ListTile(
+                title: Text(
+                  '待核对的${pending.config['long_plan'] == true ? '长期计划' : '任务模板'}',
+                ),
+                subtitle: Text(pending.config['title'] as String),
+                trailing: TextButton(
+                  onPressed: _busy ? null : () => _resumeCreation(pending),
+                  child: const Text('重试原申请'),
+                ),
+              )
+            else if (pendingState?.hasError == true)
+              TextButton(
+                onPressed: () =>
+                    ref.invalidate(pendingScheduleCreationProvider(pendingKey)),
+                child: const Text('重新读取待核对的创建申请'),
+              ),
             if (ref.watch(notificationErrorProvider) case final error?)
               Padding(padding: const EdgeInsets.all(8), child: Text(error)),
             if (!authorized && snapshot?.offline != true)
