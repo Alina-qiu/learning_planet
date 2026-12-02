@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import pg from 'pg';
+import {seedSettledPlanTimer,verifySettledPlanPause} from './fixtures/settled_plan_pause.mjs';
 
 export async function taskTimeCorrectionCases({client,scalar,login,denied,check,otherUid}) {
   const user=randomUUID(),member=randomUUID();
@@ -107,5 +108,9 @@ export async function taskTimeCorrectionCases({client,scalar,login,denied,check,
       assert.equal(await scalar('select public.has_parent_authorization($1)',[family]),true);
       await denied(sql,[task,randomUUID(),3,300,'Expired during transaction']);
     } finally {await client.query('rollback');}
+  });
+  await check('a running task can pause after plan settlement, replay once and accept a parent time correction without awards',async()=>{
+    const context={client,scalar,login};
+    await verifySettledPlanPause(context,await seedSettledPlanTimer(context));
   });
 }

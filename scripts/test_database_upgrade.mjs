@@ -8,6 +8,7 @@ import {RENDERER_VERSION} from '../supabase/functions/_shared/worksheet_pdf.mjs'
 import {freePort} from './fixtures/http_test_tools.mjs';
 import {daytimeReviewZone, generateDuringReviewChange} from './fixtures/review_generation.mjs';
 import {seedLegacyScheduleWindows, verifyLegacyScheduleWindows} from './test_schedule_time_window_cases.mjs';
+import {seedSettledPlanTimer,verifySettledPlanPause} from './fixtures/settled_plan_pause.mjs';
 
 const output = 'build/database_upgrade', runId = randomUUID();
 await mkdir(output, {recursive: true});
@@ -283,6 +284,14 @@ async function seedOpenAiClaim() {
 }
 
 const checkpoints = new Map([
+  ['202612030113_report_retest_attempts.sql', ['113: a running final-day task rejects its valid recorded pause after settlement', async () => {
+    data.settledTimer=await seedSettledPlanTimer({client,scalar,login});
+    const old=await scalar('select public.apply_task_command($1)',[data.settledTimer.pause]);
+    assert.equal(old.outcome,'conflict');
+    assert.equal(old.reason,'长期计划已经结算，请联系家长处理');
+    assert.equal(old.task.status,'in_progress');
+    assert.ok(old.task.active_started_at);
+  }]],
   ['202612030112_expired_family_invitation.sql', ['112: old accuracy includes two first corrections and a separate legacy answer without a stage', async () => {
     const {user,family,child,task} = data.reviewStatement;
     await login(user);
@@ -521,6 +530,10 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('115: the same previously rejected pause stops the original timer at the recorded time, preserving final settlement',async()=>{
+    await verifySettledPlanPause({client,scalar,login},data.settledTimer);
+    await clearIdentity();
+  });
   await check('113: existing first corrections and unknown legacy attempts leave the retest cohort without changing answer or reward history', async () => {
     const {user,family,child} = data.reviewStatement;
     await login(user);
