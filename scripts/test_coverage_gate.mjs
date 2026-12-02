@@ -17,6 +17,14 @@ try{
   let report=await check();assert.equal(report.percent,50);assert.equal(report.passed,false);
   await save('SF:lib/core/example.dart\nDA:1,1\nDA:2,0\nend_of_record\nSF:lib\\core\\example.dart\nDA:1,0\nDA:2,2\nend_of_record\n');
   report=await check();assert.equal(report.total,2);assert.equal(report.percent,100);assert.equal(report.passed,true);
+  const limits=join(root,'lib/core/limits.dart');
+  await writeFile(limits,'// Shared API limits.\nconst limit = 500;\nconst int nextLimit = 2000;\n');
+  report=await check();assert.deepEqual(report.constantOnly,['lib/core/limits.dart']);
+  assert.equal(report.total,2);assert.equal(report.passed,true);
+  await writeFile(limits,'const limit = 500;\nint get configuredLimit => limit;\n');
+  report=await check();assert.deepEqual(report.missing,['lib/core/limits.dart']);
+  assert.deepEqual(report.constantOnly,[]);assert.equal(report.passed,false);
+  await unlink(limits);
   await writeFile(join(root,'lib/core/missing.dart'),'int untested() => 0;\n');
   report=await check();assert.deepEqual(report.missing,['lib/core/missing.dart']);assert.equal(report.passed,false);
   const missing=resolve(root,'lib/core/missing.dart');assert.ok(missing.startsWith(root+sep));await rm(missing);
@@ -34,7 +42,7 @@ try{
   await copyFile(fileURLToPath(new URL('./check_coverage.mjs',import.meta.url)),join(root,'scripts/check_coverage.mjs'));
   const cli=spawnSync(process.execPath,[join(alias,'scripts/check_coverage.mjs')],{cwd:alias,encoding:'utf8',windowsHide:true});
   assert.equal(cli.status,1,cli.stderr);assert.match(cli.stdout,/Coverage gate failed/);
-  console.log('Coverage gate checks passed: threshold, Windows paths, duplicate-source union, missing files, stale coverage, invalid LCOV, directory aliases and CLI failure exit.');
+  console.log('Coverage gate checks passed: threshold, Windows paths, duplicate-source union, literal constants, missing files, stale coverage, invalid LCOV, directory aliases and CLI failure exit.');
 }finally{
   if(linked)await unlink(alias);
   const target=resolve(root);if(!target.startsWith(tempRoot+sep)||!target.slice(tempRoot.length+1).startsWith('learning-planet-coverage-'))throw new Error('Unsafe test cleanup path');
