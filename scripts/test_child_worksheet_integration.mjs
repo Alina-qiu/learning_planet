@@ -12,7 +12,7 @@ import {realApiClient} from './fixtures/real_api_client.mjs';
 import {startLocalEdge} from './fixtures/local_edge.mjs';
 import {signedJwt} from './fixtures/http_test_tools.mjs';
 
-await withAuthBackend(async (config,{database,secret})=>{
+await withAuthBackend(async (config,{database,secret,storage})=>{
   const sql=database.client;
   await sql.query('grant service_role to http_authenticator');
   const {rpc,account,family,api}=realApiClient(config);
@@ -103,12 +103,43 @@ await withAuthBackend(async (config,{database,secret})=>{
     assert.ok([400,403,404].includes(direct.status));
     await sql.query("update public.worksheet_jobs set expires_at=now()-interval '1 second' where id=$1",[id]);
     await deny(user.token,{...body,mode:'child_download'});
-    await sql.query("update public.worksheet_jobs set expires_at=now()+interval '1 day' where id=$1",[id]);
-    await sql.query('update public.wrong_questions set deleting=true where id=$1',[word]);
-    await deny(user.token,{...body,mode:'child_download'});
-    await deny(user.token,body);
     const forbidden=await api('/rest/v1/rpc/read_child_worksheet',user.token,{method:'POST',body:target});
     assert.equal(forbidden.data.code,'42501');
-    console.log('PASS child PDF: two concurrent requests froze one ordered answer-free snapshot, one render, two binary MIME types and identical verified PDF bytes. Child reads scoped to creator, target and child-copy origin, with deletion and server expiry enforced.');
+    console.log('PASS child PDF: two concurrent requests froze one ordered answer-free snapshot, one render, two binary MIME types and identical verified PDF bytes. Child reads scoped to creator, target and child-copy origin.');
+
+    const submit = (token, contents) => api('/rest/v1/rpc/request_child_worksheet',token,{method:'POST',body:contents});
+    assert.equal((await submit(user.token,request)).status,410);
+    const cleanup = await startLocalEdge('cleanup',{url:config.url,anon:config.anon,service});
+    try {
+      assert.equal((await cleanup.post(service,{mode:'drain'})).status,202);
+      let tombstone;
+      for (let n=0;n<300;n++) {
+        tombstone=(await sql.query('select status,child_copy,config,question_ids,sha256 from public.worksheet_jobs where id=$1',[id])).rows[0];
+        if (tombstone.status==='deleted') break;
+        await delay(100);
+      }
+      assert.deepEqual(tombstone,{status:'deleted',child_copy:true,config:{},question_ids:[],sha256:null});
+      assert.equal((await sql.query('select question_id from public.worksheet_items where worksheet_id=$1',[id])).rowCount,0);
+      const files=await storage.inspectObjects();
+      assert.equal(files.length,2);
+      for(const retained of [adult,adultSolutions]) assert.ok(files.some(file=>file.key.includes(retained)));
+      assert.equal((await submit(user.token,request)).status,410);
+      await deny(user.token,{...body,mode:'child_download'});
+      assert.equal((await sql.query('select id from public.worksheet_jobs')).rowCount,3);
+      console.log('PASS expired child PDF: trusted retention erased the S3 object and question snapshots, preserved both adult files, and rejected the original idempotency key with HTTP 410 before and after deletion.');
+    } finally {await cleanup.stop();}
+
+    const sourceId=randomUUID();
+    const sourceRequest={...request,question_ids:[word],request_id:sourceId};
+    assert.equal(await rpc('request_child_worksheet',user.token,sourceRequest),sourceId);
+    await sql.query('update public.wrong_questions set deleting=true where id=$1',[word]);
+    const sourceBody={...body,worksheet_id:sourceId};
+    await deny(user.token,{...sourceBody,mode:'child_download'});
+    await deny(user.token,sourceBody);
+    const missing = await submit(user.token,{...sourceRequest,request_id:randomUUID()});
+    assert.equal(missing.status,410);
+    assert.equal(missing.data.code,'PT410');
+    assert.equal((await sql.query('select id from public.worksheet_jobs')).rowCount,4);
+    console.log('PASS removed source: existing child copy cannot be claimed or downloaded, and a new selection is rejected with HTTP 410 without creating a job.');
   } finally {await edge.stop();}
 },{createStorage:args=>createStorageBackend({...args,minimumObjects:1})});

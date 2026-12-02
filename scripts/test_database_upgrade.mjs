@@ -261,7 +261,7 @@ const aiInput = {text:'2 + 3 = ?', subject:'math'};
 const legacyClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6)';
 const availableClaim = 'select public.claim_ai_analysis($1,$2,$3,$4,$5,$6,$7)';
 const aiArgs = id => [pendingOwner, session, data.pendingChild, id, aiInput, 0];
-async function asAiWorker() {
+async function asServiceRole() {
   await clearIdentity();
   await scalar(`select set_config('request.jwt.claims','{"role":"service_role"}',false)`);
   await client.query('set role service_role');
@@ -275,13 +275,55 @@ async function seedOpenAiClaim() {
   await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
   await scalar('select public.update_ai_settings($1,0,$2)', [data.pendingFamily,
     {enabled:true, monthly_limit:2, budget_cents:100, retention_days:7}]);
-  await asAiWorker();
+  await asServiceRole();
   data.oldClaim = await scalar(legacyClaim, aiArgs(randomUUID()));
   assert.deepEqual([data.oldClaim.status, data.oldClaim.provider, data.oldClaim.model],
     ['claimed', 'openai', 'historical-model']);
 }
 
 const checkpoints = new Map([
+  ['202612020108_child_practice_worksheets.sql', ['108: an authorized child PDF cleanup rolls back at the old worksheet constraint after file verification', async () => {
+    const {user, family, child} = data.reviewStatement;
+    await login(user);
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    const question = await scalar('select public.save_review_question($1,$2)', [child,
+      {kind:'question', subject:'math', prompt:'Historical child PDF', answers:['4']}]);
+    await scalar('select public.revoke_parent_authorization($1)', [family]);
+    const id = randomUUID(), cleanup = randomUUID();
+    assert.equal(await scalar('select public.request_child_worksheet($1,$2,$3)', [child,[question],id]), id);
+    await asServiceRole();
+    const render = await scalar('select public.claim_child_worksheet_job($1,$2,$3)', [child,id,user]);
+    assert.equal(render.status, 'claimed');
+    await clearIdentity();
+    await client.query("insert into storage.objects(bucket_id,name) values('worksheets',$1)", [render.pdf_path]);
+    await asServiceRole();
+    const version = await scalar('select renderer_version from public.worksheet_jobs where id=$1',[id]);
+    await scalar('select public.finish_worksheet($1,$2,$3)', [id,render.lease_token,
+      {pages:1, byte_size:4096, sha256:'c'.repeat(64), renderer_version:version}]);
+    await login(user);
+    assert.equal((await scalar('select public.read_child_worksheet($1,$2)', [child,id])).status, 'ready');
+    await scalar("select public.verify_parent_pin($1,'2468')", [family]);
+    assert.equal(await scalar("select public.request_worksheet_cleanup($1,$2,'永久删除')", [id,cleanup]), cleanup);
+    await asServiceRole();
+    const lease = await scalar('select public.claim_cleanup_job($1,8)', [cleanup]);
+    assert.equal(lease.status, 'claimed');
+    assert.deepEqual(lease.manifest, [{bucket:'worksheets',path:render.pdf_path}]);
+    await clearIdentity();
+    const removed = await client.query("delete from storage.objects where bucket_id='worksheets' and name=$1", [render.pdf_path]);
+    assert.equal(removed.rowCount, 1);
+    await asServiceRole();
+    const progress = await scalar("select public.confirm_cleanup_batch('cleanup',$1,$2,0,$3)", [cleanup,lease.lease_token,JSON.stringify(lease.manifest)]);
+    assert.equal(progress.file_offset, 1);
+    await assert.rejects(client.query('select public.finish_cleanup_job($1,$2)', [cleanup,lease.lease_token]),
+      {code:'23514',constraint:'worksheet_child_config'});
+    const state = (await client.query('select status,lease_token,verified_files from public.cleanup_jobs where id=$1', [cleanup])).rows[0];
+    assert.deepEqual(state, {status:'running',lease_token:lease.lease_token,verified_files:1});
+    assert.deepEqual((await client.query('select status,question_ids,pdf_path from public.worksheet_jobs where id=$1',[id])).rows,
+      [{status:'deleting',question_ids:[question],pdf_path:render.pdf_path}]);
+    assert.equal(await scalar('select count(*)::int from public.worksheet_items where worksheet_id=$1',[id]), 1);
+    assert.equal(await scalar("select count(*)::int from public.audit_logs where action='cleanup.completed' and target_id=$1",[cleanup]), 0);
+    data.childPdfCleanup = {user, child, question, id, cleanup, token:lease.lease_token, path:render.pdf_path};
+  }]],
   ['202612020103_review_reward_statement.sql', ['103: a parent preview and an accepted cleanup job predate confirmation binding', async () => {
     const {user, family, child} = data.reviewStatement;
     await login(user);
@@ -461,6 +503,27 @@ try {
   });
   assert.equal(report.checkpoints.length, checkpoints.size);
   report.serverVersion = database.serverVersion;
+  await check('109: original child PDF cleanup finishes on its existing lease; the empty tombstone fences the lost create receipt', async () => {
+    const {user, child, question, id, cleanup, token, path} = data.childPdfCleanup;
+    await login(user);
+    const replay = () => client.query('select public.request_child_worksheet($1,$2,$3)', [child,[question],id]);
+    await assert.rejects(replay(), {code:'PT410'});
+    await asServiceRole();
+    await scalar('select public.finish_cleanup_job($1,$2)', [cleanup,token]);
+    assert.deepEqual(await scalar('select public.claim_cleanup_job($1,8)', [cleanup]), {id:cleanup,status:'completed'});
+    assert.deepEqual((await client.query('select status,child_copy,config,question_ids,pdf_path,pages,byte_size,sha256 from public.worksheet_jobs where id=$1', [id])).rows,
+      [{status:'deleted',child_copy:true,config:{},question_ids:[],pdf_path:path,pages:null,byte_size:null,sha256:null}]);
+    await login(user);
+    await assert.rejects(replay(), {code:'PT410'});
+    await assert.rejects(client.query('select public.read_child_worksheet($1,$2)', [child,id]), {code:'42501'});
+    await asServiceRole();
+    await assert.rejects(client.query('select public.claim_child_worksheet_job($1,$2,$3)', [child,id,user]), {code:'42501'});
+    assert.equal(await scalar('select count(*)::int from public.worksheet_items where worksheet_id=$1', [id]), 0);
+    assert.equal(await scalar("select count(*)::int from public.audit_logs where action='worksheet.child_request' and target_id=$1", [id]), 1);
+    assert.equal(await scalar("select count(*)::int from public.audit_logs where action='cleanup.completed' and target_id=$1", [cleanup]), 1);
+    await clearIdentity();
+    assert.equal(await scalar("select count(*)::int from storage.objects where bucket_id='worksheets' and name=$1", [path]), 0);
+  });
   await check('an unconfirmed old preview can be refreshed and a previously accepted deletion keeps its original job', async () => {
     const {user,family,child,queuedJob,queuedQuestion,selected} = data.cleanupConfirmation;
     await login(user);
@@ -545,7 +608,7 @@ try {
     await clearIdentity();
     assert.deepEqual(await scalar('select to_jsonb(c) from public.ai_gateway_config c'), data.aiConfig);
     await client.query("update public.ai_gateway_config set provider='deepseek',model='new-model',reserve_cents=57");
-    await asAiWorker();
+    await asServiceRole();
     const oldArgs = aiArgs(data.oldClaim.request_id);
     assert.equal((await scalar(legacyClaim, oldArgs)).status, 'running');
     const newArgs = aiArgs(randomUUID());
@@ -639,7 +702,7 @@ try {
     await scalar("select public.verify_parent_pin($1,'2468')", [data.pendingFamily]);
     assert.deepEqual(await scalar('select public.get_original_image_retention($1)', [data.pendingFamily]),
       {family_id:data.pendingFamily,can_edit:true,retention_days:null,version:0});
-    await asAiWorker();
+    await asServiceRole();
     assert.equal(await scalar('select public.enqueue_expired_original_images()'),0);
     await clearIdentity();
     const {id,original,processed} = data.legacyPhoto;

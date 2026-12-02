@@ -124,6 +124,72 @@ export async function worksheetVersionCases({client,scalar,login,denied,check,ot
     await admin("update public.worksheet_jobs set expires_at=now()-interval '1 second' where id=$1",[id]);
     await denied('select public.read_child_worksheet($1,$2)',[child,id]);
   });
+  await check('all active child worksheet states enforce question-only configuration; only a scrubbed deleted tombstone is permitted',async()=>{
+    const id=randomUUID();
+    await scalar('select public.request_child_worksheet($1,$2,$3)',[child,[question],id]);
+    const violation={code:'23514',constraint:'worksheet_child_config'};
+    for(const state of ['queued','running','ready','failed','deleting']) {
+      await assert.rejects(admin("update public.worksheet_jobs set status=$2,config='{}',question_ids='{}' where id=$1",[id,state]),violation);
+      await assert.rejects(admin("update public.worksheet_jobs set status=$2,config=config||'{\"include_answers\":true}'::jsonb where id=$1",[id,state]),violation);
+    }
+    assert.equal((await row(id)).status,'queued');
+    const cleanup=randomUUID();
+    assert.equal(await scalar("select public.request_worksheet_cleanup($1,$2,'永久删除')",[id,cleanup]),cleanup);
+    await trusted();
+    const lease=await scalar('select public.claim_cleanup_job($1,8)',[cleanup]);
+    assert.equal(lease.status,'claimed');
+    await scalar("select public.confirm_cleanup_batch('cleanup',$1,$2,0,$3)",[cleanup,lease.lease_token,JSON.stringify(lease.manifest)]);
+    await scalar('select public.finish_cleanup_job($1,$2)',[cleanup,lease.lease_token]);
+    await auth();
+    const deleted=await row(id);
+    assert.deepEqual([deleted.status,deleted.config,deleted.question_ids,deleted.sha256,deleted.byte_size,deleted.pages],['deleted',{},[],null,null,null]);
+    for(const field of ["config='{\"child_copy\":true}'","question_ids=array[gen_random_uuid()]","sha256=repeat('a',64)","byte_size=1","pages=1"]) {
+      await assert.rejects(admin(`update public.worksheet_jobs set ${field} where id=$1`,[id]),violation);
+    }
+    assert.deepEqual(await row(id),deleted);
+  });
+  await check('same-key replay for deleting, deleted and expired child PDFs is terminal, isolated by family, with no replacement job',async()=>{
+    const request='select public.request_child_worksheet($1,$2,$3)';
+    const id=randomUUID(), expired=randomUUID(), cleanup=randomUUID(), missing=randomUUID();
+    const args=key=>[child,[question],key];
+    assert.equal(await scalar(request,args(id)),id);
+    assert.equal(await scalar(request,args(expired)),expired);
+    await admin("update public.worksheet_jobs set expires_at=now()-interval '1 second' where id=$1",[expired]);
+    await scalar("select public.request_worksheet_cleanup($1,$2,'永久删除')",[id,cleanup]);
+    await scalar('select public.revoke_parent_authorization($1)',[family]);
+    await assert.rejects(client.query(request,args(id)),{code:'PT410'});
+    await assert.rejects(client.query(request,args(expired)),{code:'PT410'});
+    await assert.rejects(client.query(request,[child,[randomUUID()],missing]),{code:'PT410'});
+
+    const foreign=randomUUID();
+    await admin('insert into auth.users values($1,$2)',[foreign,'other-pdf-family@example.test']);
+    await login(foreign);
+    const otherFamily=await scalar("select public.onboard_family('Another family','Asia/Shanghai','Sibling',1::smallint)");
+    const otherChild=await scalar('select id from public.children where family_id=$1',[otherFamily]);
+    await scalar("select public.set_parent_pin($1,'2468')",[otherFamily]);
+    await scalar("select public.verify_parent_pin($1,'2468')",[otherFamily]);
+    const otherQuestion=await scalar('select public.save_review_question($1,$2)',[otherChild,
+      {kind:'question',subject:'math',prompt:'Another family question',answers:['1']}]);
+    await scalar('select public.revoke_parent_authorization($1)',[otherFamily]);
+    await assert.rejects(client.query(request,args(expired)),{code:'42501'});
+    await assert.rejects(client.query('select public.read_child_worksheet($1,$2)',[otherChild,id]),{code:'42501'});
+    await assert.rejects(client.query(request,[otherChild,[otherQuestion],expired]),{code:'P0001'});
+
+    await trusted();
+    const lease=await scalar('select public.claim_cleanup_job($1,8)',[cleanup]);
+    await scalar("select public.confirm_cleanup_batch('cleanup',$1,$2,0,$3)",[cleanup,lease.lease_token,JSON.stringify(lease.manifest)]);
+    await scalar('select public.finish_cleanup_job($1,$2)',[cleanup,lease.lease_token]);
+    await auth();
+    await assert.rejects(client.query(request,args(id)),{code:'PT410'});
+    await assert.rejects(client.query('select public.read_child_worksheet($1,$2)',[child,id]),{code:'42501'});
+    await trusted();
+    await assert.rejects(client.query('select public.claim_child_worksheet_job($1,$2,$3)',[child,id,user]),{code:'42501'});
+    assert.deepEqual((await client.query('select id,status,attempts from public.worksheet_jobs where id=any($1::uuid[]) order by status',[[id,expired,missing]])).rows,
+      [{id,status:'deleted',attempts:0},{id:expired,status:'queued',attempts:0}]);
+    assert.equal(await scalar('select count(*)::int from public.worksheet_items where worksheet_id=$1',[id]),0);
+    assert.equal(await scalar("select count(*)::int from public.audit_logs where action='worksheet.child_request' and target_id=any($1::text[])",[[id,expired,missing]]),2);
+    await auth();await scalar("select public.verify_parent_pin($1,'2468')",[family]);
+  });
   await check('child and parent worksheets share the daily cap while replaying an existing child request consumes no slot',async()=>{
     const total=Number(await scalar('select count(*) from public.worksheet_jobs where owner_id=$1',[user]));
     assert.ok(total>0 && total<50);
