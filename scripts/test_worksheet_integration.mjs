@@ -41,6 +41,7 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
   await rpc('save_review_question', owner.token, {target_child_id:scope.child,target_question_id:mathId,
     config:{...math,prompt:'修改后的题干，不应出现在已冻结的试卷中。',answers:['99']}});
   let blockUpload=true, loseFinishReply=true, blockedUploads=0, lostFinishReplies=0, stateReads=0;
+  let loseDeleteReply = false, lostDeleteReplies = 0, worksheetDeleteRequests = 0, manualCleanupDispatches = 0;
   let renderer, cleanup;
   const gatewayPort=Number(new URL(url).port);
   const proxy=createServer((incoming,outgoing)=>{
@@ -48,6 +49,7 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
       forwardHttp(incoming,outgoing,renderer.port,'/functions/v1');return;
     }
     if (incoming.url.startsWith('/functions/v1/permanent-cleanup') && cleanup) {
+      manualCleanupDispatches++;
       forwardHttp(incoming,outgoing,cleanup.port,'/functions/v1');return;
     }
     if(blockUpload && incoming.method==='POST' && incoming.url.startsWith('/storage/v1/object/worksheets/')) {
@@ -55,7 +57,11 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
       outgoing.end(JSON.stringify({statusCode:'503',error:'Unavailable',message:'Injected upload failure'}));return;
     }
     if(incoming.url.startsWith('/rest/v1/worksheet_jobs?') && incoming.headers.authorization===`Bearer ${service}`) stateReads++;
-    if(loseFinishReply && incoming.url==='/rest/v1/rpc/finish_worksheet') {
+    const dropFinish = loseFinishReply && incoming.url === '/rest/v1/rpc/finish_worksheet';
+    const isDeleteRequest = incoming.url === '/rest/v1/rpc/request_worksheet_cleanup';
+    if (isDeleteRequest) worksheetDeleteRequests++;
+    const dropDelete = loseDeleteReply && isDeleteRequest;
+    if(dropFinish || dropDelete) {
       const chunks=[];incoming.on('data',chunk=>chunks.push(chunk));
       incoming.on('end',()=>{
         const body=Buffer.concat(chunks), payload=JSON.parse(body.toString());
@@ -65,10 +71,12 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
           response.on('end',()=>{
             if(![200,204].includes(response.statusCode)) {
               const result=JSON.parse(Buffer.concat(responseChunks).toString());
-              console.error('Worksheet finish rejected:',{status:response.statusCode,code:result.code,message:result.message});
+              console.error('Worksheet RPC rejected:',{status:response.statusCode,code:result.code,message:result.message});
             }
-            if([200,204].includes(response.statusCode) && !payload.result.error_code) {
-              loseFinishReply=false;lostFinishReplies++;outgoing.writeHead(503,{'Content-Type':'application/json'});
+            if([200,204].includes(response.statusCode) && (dropDelete || !payload.result.error_code)) {
+              if (dropDelete) { loseDeleteReply = false; lostDeleteReplies++; }
+              else { loseFinishReply = false; lostFinishReplies++; }
+              outgoing.writeHead(503,{'Content-Type':'application/json'});
               outgoing.end(JSON.stringify({code:'ACK_LOST',message:'Injected lost commit reply'}));
             } else {outgoing.writeHead(response.statusCode,response.headers);outgoing.end(Buffer.concat(responseChunks));}
           });
@@ -145,16 +153,22 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
       const result=await api(`/storage/v1/object/sign/worksheets/${path}`,owner.token,{method:'POST',body:{expiresIn:300}});
       assert.equal(result.status,200);return `${url}/storage/v1${result.data.signedURL}`;
     }
+    async function downloadedStatus(link) {
+      const response = await fetch(link);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (response.ok) assert.equal(bytes.subarray(0,5).toString(), '%PDF-');
+      return response.status;
+    }
     const retryUrl=await signed(retry.pdf_path),mixedUrl=await signed(mixed.pdf_path);
-    assert.equal((await fetch(retryUrl)).status,200);
+    assert.equal(await downloadedStatus(retryUrl),200);
     // Advance this synthetic file's expiry; production's 30-day retention is unchanged.
     await sql.query("update public.worksheet_jobs set expires_at=now()-interval '1 second' where id=$1",[retryId]);
     assert.ok([400,403,404].includes((await api(`/storage/v1/object/authenticated/worksheets/${retry.pdf_path}`,owner.token)).status));
     assert.equal((await cleanup.post(service,{mode:'drain'})).status,202);
     await waitState(retryId,'deleted');
-    assert.ok([400,404].includes((await fetch(retryUrl)).status));
+    assert.ok([400,404].includes(await downloadedStatus(retryUrl)));
     const retained=await storage.inspectObjects();assert.equal(retained.length,1);assert.ok(retained[0].key.includes(mixedId));
-    assert.equal((await fetch(mixedUrl)).status,200);
+    assert.equal(await downloadedStatus(mixedUrl),200);
     passed('expired PDF access is denied and trusted retention drain deletes only that file from S3');
 
     const target = {target_child_id:scope.child, operation:'questions', ids:[mathId]};
@@ -174,7 +188,7 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
     assert.equal((await row(mixedId)).status,'ready');
     assert.equal((await row(extraId)).status,'ready');
     assert.deepEqual(await cleanupJobs(), jobsBeforePreview);
-    for (const url of [mixedUrl,extraUrl]) assert.equal((await fetch(url)).status,200);
+    for (const link of [mixedUrl,extraUrl]) assert.equal(await downloadedStatus(link),200);
     passed('a newly generated mixed PDF invalidates the deletion preview and both signed downloads remain available');
 
     const confirmed = await rpc('preview_question_cleanup',owner.token,target);
@@ -186,10 +200,34 @@ await withAuthBackend(async (config, {database, secret, storage}) => {
     assert.equal(accepted.data,deleteJob);
     assert.equal((await row(mixedId)).status,'deleting');
     assert.equal((await renderer.post(owner.token,{worksheet_id:mixedId})).status,403);
+    const standalone = randomUUID(), standaloneTitle = '仅清理这份练习卷';
+    await enqueue(standalone, [bank], {title:standaloneTitle});
+    assert.equal((await renderer.post(owner.token,{worksheet_id:standalone})).status,202);
+    const standaloneUrl = await signed((await waitState(standalone, 'ready')).pdf_path);
+    assert.equal(await downloadedStatus(standaloneUrl), 200);
+    const colleague = await account();
+    await rpc('invite_family_parent',owner.token,{target_family_id:scope.id,parent_email:colleague.email});
+    assert.equal(await rpc('accept_family_invitations',colleague.token),1);
+    assert.equal((await rpc('verify_parent_pin',colleague.token,{target_family_id:scope.id,candidate_pin:'2468'}))[0].verified,true);
+    const dispatchedBefore = manualCleanupDispatches;
+    loseDeleteReply = true;
+    await runFlutter('scripts/fixtures/worksheet_delete_recovery_test.dart', {
+      url:clientUrl, anon, family:scope.id, child:scope.child, owner:owner.session, colleague:colleague.session,
+      other:other.session, standalone, standaloneTitle, batchWorksheet:mixedId,
+    }, 'LP_WORKSHEET_CONFIG');
+    assert.equal(lostDeleteReplies,1);
+    assert.equal(worksheetDeleteRequests,1);
+    assert.equal(manualCleanupDispatches-dispatchedBefore,1);
+    const manualJobs = (await sql.query('select scope,worksheet_ids,status,attempts from public.cleanup_jobs where $1=any(worksheet_ids)',[standalone])).rows;
+    assert.deepEqual(manualJobs,[{scope:'worksheets',worksheet_ids:[standalone],status:'completed',attempts:1}]);
+    assert.ok([400,404].includes(await downloadedStatus(standaloneUrl)));
+    assert.equal((await sql.query('select status from public.cleanup_jobs where id=$1',[deleteJob])).rows[0].status,'queued');
+    for (const link of [mixedUrl,extraUrl]) assert.equal(await downloadedStatus(link),200);
+    passed('closing and reopening worksheet history after a lost deletion acknowledgement completes only the original single-PDF job');
     assert.equal((await cleanup.post(owner.token,{job_id:deleteJob})).status,202);
     await waitState(mixedId,'deleted');
     await waitState(extraId,'deleted');
-    for (const url of [mixedUrl,extraUrl]) assert.ok([400,404].includes((await fetch(url)).status));
+    for (const link of [mixedUrl,extraUrl]) assert.ok([400,404].includes(await downloadedStatus(link)));
     const replay = await submitCleanup(deleteJob,confirmed.preview_digest);
     assert.equal(replay.status,200);
     assert.equal(replay.data,deleteJob);
