@@ -427,36 +427,35 @@ final class WorksheetShareTests: XCTestCase {
   }
 
   @MainActor
-  private final class PrintOptionsObserver: NSObject, UIPrintInteractionControllerDelegate {
-    var appeared = false, dismissed = false
-    func printInteractionControllerDidPresentPrinterOptions(_ controller: UIPrintInteractionController) { appeared = true }
-    func printInteractionControllerDidDismissPrinterOptions(_ controller: UIPrintInteractionController) { dismissed = true }
-  }
-
-  @MainActor
   func testPrintPreviewCancellationReleasesOriginalPDF() async throws {
-    let (_, control) = try await fixture()
-    let observer = PrintOptionsObserver()
+    let (host, control) = try await fixture()
     let printer = UIPrintInteractionController.shared
     let previousDelegate = printer.delegate
-    printer.delegate = observer
-    defer { printer.delegate = previousDelegate }
+    let previousPaperSelection = printer.showsPaperSelectionForLoadedPapers
     let pdf = samplePDF()
     let call = OutputCall("print", pdf, using: control)
     defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
-    _ = try await waitFor("UIKit must actually present its printing options") { observer.appeared ? true : nil }
+    let preview: UIViewController = try await waitFor("UIKit must actually present its printing options") {
+      guard let panel = host.presentedViewController, panel.viewIfLoaded?.window != nil,
+            !panel.isBeingPresented, panel.transitionCoordinator == nil else { return nil }
+      return panel
+    }
     XCTAssertEqual(printer.printingItem as? Data, pdf)
     XCTAssertEqual(printer.printInfo?.jobName, call.filename)
+    XCTAssertTrue(printer.showsPaperSelectionForLoadedPapers)
+    XCTAssertNotNil(printer.delegate)
     XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(call.id.uuidString).path))
     try await cancel(UUID(), using: control)
-    XCTAssertTrue(call.replies.isEmpty && !observer.dismissed)
+    XCTAssertTrue(call.replies.isEmpty && host.presentedViewController === preview && !preview.isBeingDismissed)
     try await cancel(call.id, using: control)
     _ = try await waitFor("UIKit must dismiss the print panel and resolve the Flutter request") {
-      observer.dismissed && !call.replies.isEmpty ? true : nil
+      preview.viewIfLoaded?.window == nil && !call.replies.isEmpty ? true : nil
     }
     XCTAssertEqual(call.replies.count, 1)
     XCTAssertEqual(call.replies.first as? Bool, false)
     XCTAssertNil(printer.printingItem)
+    XCTAssertTrue(printer.delegate === previousDelegate)
+    XCTAssertEqual(printer.showsPaperSelectionForLoadedPapers, previousPaperSelection)
   }
 }
 #endif

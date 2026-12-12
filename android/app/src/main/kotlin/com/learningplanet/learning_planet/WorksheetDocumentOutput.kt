@@ -153,7 +153,9 @@ class WorksheetDocumentActivity : Activity() {
             } else {
                 val printer = getSystemService(Context.PRINT_SERVICE) as? PrintManager
                     ?: throw IllegalStateException("系统没有可用的打印服务")
-                job = printer.print(operation.filename, adapter(operation), null)
+                val attributes = PrintAttributes.Builder()
+                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
+                job = printer.print(operation.filename, adapter(operation), attributes)
                 if (job == null) operation.finish(false, "系统未能创建打印作业")
             }
         } catch (e: RuntimeException) { operation.finish(false, e.localizedMessage ?: "无法打开系统导出") }

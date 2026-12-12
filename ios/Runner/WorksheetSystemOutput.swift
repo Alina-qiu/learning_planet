@@ -6,10 +6,10 @@ import UIKit
 /// Owns one pending system panel, its Flutter reply, and its private source.
 /// File providers, share recipients and print services own accepted copies.
 @MainActor
-final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, UIPrintInteractionControllerDelegate {
   private enum Panel {
     case sheet(UIViewController)
-    case printer(UIPrintInteractionController)
+    case printer(UIPrintInteractionController, previousDelegate: UIPrintInteractionControllerDelegate?, previouslyShowedPaperSelection: Bool)
   }
 
   private struct Request {
@@ -85,13 +85,17 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
         result(FlutterError(code: "print_unavailable", message: "当前无法打印这份练习卷", details: nil)); return
       }
       let printer = UIPrintInteractionController.shared
+      let panel = Panel.printer(printer, previousDelegate: printer.delegate,
+                                previouslyShowedPaperSelection: printer.showsPaperSelectionForLoadedPapers)
+      guard begin(id, panel, deadline, result) else { return }
       let info = UIPrintInfo.printInfo()
       info.jobName = "worksheet-" + job.uuidString.lowercased() + ".pdf"
       info.outputType = .general
       printer.printInfo = info
+      printer.delegate = self
+      printer.showsPaperSelectionForLoadedPapers = true
       // UIKit renders the existing A4 PDF directly. No print file is written.
       printer.printingItem = payload.data
-      guard begin(id, .printer(printer), deadline, result) else { return }
       let finished: UIPrintInteractionController.CompletionHandler = { [weak self] _, completed, error in
         DispatchQueue.main.async { self?.finish(id, completed: completed, error: error) }
       }
@@ -165,7 +169,7 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
       if sheet.isBeingPresented, let transition = sheet.transitionCoordinator,
          transition.animate(alongsideTransition: nil, completion: { _ in dismiss() }) { return }
       dismiss()
-    case .printer(let printer):
+    case .printer(let printer, _, _):
       printer.dismiss(animated: false)
       finish(id, completed: false)
     }
@@ -188,12 +192,22 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
     if let id = sheetRequest(presentationController.presentedViewController) { finish(id, completed: false) }
   }
 
+  func printInteractionController(_ controller: UIPrintInteractionController, choosePaper paperList: [UIPrintPaper]) -> UIPrintPaper {
+    let pointsPerMillimeter: CGFloat = 72 / 25.4
+    let a4 = CGSize(width: 210 * pointsPerMillimeter, height: 297 * pointsPerMillimeter)
+    return UIPrintPaper.bestPaper(forPageSize: a4, withPapersFrom: paperList)
+  }
+
   private func finish(_ id: UUID, completed: Bool, error: Error? = nil) {
     guard let request = active, request.id == id else { return }
     active = nil
     expiry?.invalidate()
     expiry = nil
-    if case .printer(let printer) = request.panel { printer.printingItem = nil }
+    if case .printer(let printer, let previousDelegate, let previouslyShowedPaperSelection) = request.panel {
+      printer.printingItem = nil
+      printer.delegate = previousDelegate
+      printer.showsPaperSelectionForLoadedPapers = previouslyShowedPaperSelection
+    }
     do {
       try files.finish(id)
       if request.cancelled || request.deadline.map({ now >= $0 }) == true {
