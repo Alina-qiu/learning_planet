@@ -82,19 +82,25 @@ class FakeWorksheet implements WorksheetRepository {
   }
 }
 
-class CancellableOutput extends FakeOutput
-    implements CancellableWorksheetShare {
+class CancellableOutput extends FakeOutput {
   final started = Completer<String>();
   final done = Completer<bool>();
   String? cancelled;
   @override
-  Future<bool> shareRequest(Uint8List bytes, String filename, String request) {
+  Future<bool> run(
+    WorksheetExportAction action,
+    Uint8List bytes,
+    String filename,
+    String request, {
+    Duration? remaining,
+  }) {
+    exports.add(action.name);
     started.complete(request);
     return done.future;
   }
 
   @override
-  Future<void> cancelShare(String request) async {
+  Future<void> cancel(String request) async {
     cancelled = request;
     done.complete(false);
   }
@@ -104,25 +110,20 @@ class FakeOutput implements WorksheetOutput {
   final exports = <String>[];
   final inputs = <Uint8List>[];
   @override
-  Future<bool> save(Uint8List bytes, String filename) async {
-    exports.add('save');
+  Future<bool> run(
+    WorksheetExportAction action,
+    Uint8List bytes,
+    String filename,
+    String request, {
+    Duration? remaining,
+  }) async {
+    exports.add(action.name);
     inputs.add(bytes);
     return true;
   }
 
   @override
-  Future<bool> print(Uint8List bytes, String filename) async {
-    exports.add('print');
-    inputs.add(bytes);
-    return true;
-  }
-
-  @override
-  Future<bool> share(Uint8List bytes, String filename) async {
-    exports.add('share');
-    inputs.add(bytes);
-    return true;
-  }
+  Future<void> cancel(String request) async {}
 }
 
 class SlowWorksheetHistory extends FakeWorksheet {
@@ -403,41 +404,49 @@ void main() {
       );
     },
   );
-  for (final expired in [false, true]) {
-    testWidgets('sheet closes on ${expired ? 'PIN expiry' : 'logout'}', (
-      tester,
-    ) async {
-      final repo = FakeWorksheet(), output = CancellableOutput();
-      const target = WorksheetPdfScreen(
-        id: 'job',
-        familyId: 'family',
-        childId: 'sibling',
+  for (final action in {
+    '下载保存': 'save',
+    '打印': 'print',
+    '分享文件': 'share',
+  }.entries) {
+    for (final expired in [false, true]) {
+      testWidgets(
+        '${action.value} closes on ${expired ? 'PIN expiry' : 'logout'}',
+        (tester) async {
+          final repo = FakeWorksheet(), output = CancellableOutput();
+          const target = WorksheetPdfScreen(
+            id: 'job',
+            familyId: 'family',
+            childId: 'sibling',
+          );
+          await mount(tester, repo, output: output, screen: target);
+          await tester.tap(find.text(action.key));
+          await tester.pump();
+          expect(output.exports, [action.value]);
+          expect(output.started.isCompleted, true);
+          final request = await output.started.future;
+          final scope = ProviderScope.containerOf(
+            tester.element(find.byType(WorksheetPdfScreen)),
+          );
+          if (expired) {
+            final until = scope.read(parentAuthorizedUntilProvider)!;
+            final now = scope.read(parentAuthorizationNowProvider)();
+            await tester.pump(
+              until.difference(now) + const Duration(milliseconds: 5),
+            );
+          } else {
+            scope.read(signingOutProvider.notifier).state = true;
+            await tester.pump();
+          }
+          expect(output.cancelled, request);
+          expect(find.text('已交给系统处理原始 PDF'), findsNothing);
+        },
       );
-      await mount(tester, repo, output: output, screen: target);
-      await tester.tap(find.text('分享文件'));
-      await tester.pump();
-      expect(output.started.isCompleted, true);
-      final request = await output.started.future;
-      final scope = ProviderScope.containerOf(
-        tester.element(find.byType(WorksheetPdfScreen)),
-      );
-      if (expired) {
-        final until = scope.read(parentAuthorizedUntilProvider)!;
-        final now = scope.read(parentAuthorizationNowProvider)();
-        await tester.pump(
-          until.difference(now) + const Duration(milliseconds: 5),
-        );
-      } else {
-        scope.read(signingOutProvider.notifier).state = true;
-        await tester.pump();
-      }
-      expect(output.cancelled, request);
-      expect(find.text('已交给系统处理原始 PDF'), findsNothing);
-    });
+    }
   }
 
   testWidgets(
-    'native iOS sheet reports completion or cancellation and passes the exact bytes',
+    'mobile PDF exports bind identical bytes and the deadline to the active request',
     (tester) async {
       const channel = MethodChannel('learning_planet/worksheet_share');
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -445,7 +454,7 @@ void main() {
       var completed = true;
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call);
-        return call.method == 'share' ? completed : null;
+        return call.method == 'cancel' ? null : completed;
       });
       addTearDown(() {
         messenger.setMockMethodCallHandler(channel, null);
@@ -453,23 +462,53 @@ void main() {
       final output = NativeWorksheetOutput();
       const name = 'worksheet-84b2f418-341e-43e9-966b-f365cfb78220.pdf';
       final bytes = Uint8List.fromList([1, 2, 3]);
-      expect(await output.share(bytes, name), true);
-      expect(calls.single.arguments['bytes'], bytes);
+      for (final action in WorksheetExportAction.values) {
+        final request = 'request-${action.name}';
+        expect(
+          await output.run(
+            action,
+            bytes,
+            name,
+            request,
+            remaining: const Duration(seconds: 3),
+          ),
+          true,
+        );
+        expect(calls.last.method, action.name);
+        expect(calls.last.arguments, {
+          'bytes': bytes,
+          'filename': name,
+          'job': name.substring(10, name.length - 4),
+          'request': request,
+          'remainingMs': 3000,
+        });
+        await output.cancel(request);
+        expect(calls.last.method, 'cancel');
+        expect(calls.last.arguments, {'request': request});
+      }
+      final previousCalls = calls.length;
       expect(
-        calls.single.arguments['job'],
-        name.substring(10, name.length - 4),
+        await output.run(
+          WorksheetExportAction.save,
+          bytes,
+          name,
+          'expired',
+          remaining: Duration.zero,
+        ),
+        false,
       );
-      expect(calls.single.arguments['request'], isNotEmpty);
-      await output.cancelShare(calls.single.arguments['request'] as String);
-      expect(calls.last.method, 'cancel');
+      expect(calls.length, previousCalls);
       completed = false;
-      expect(await output.share(bytes, name), false);
       expect(
-        calls.last.arguments['request'],
-        isNot(calls.first.arguments['request']),
+        await output.run(WorksheetExportAction.share, bytes, name, 'child'),
+        false,
       );
+      expect(calls.last.arguments.containsKey('remainingMs'), false);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
   for (final scenario in [
     ('下载保存', 'PIN'),

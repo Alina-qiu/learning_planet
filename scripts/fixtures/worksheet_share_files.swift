@@ -9,13 +9,21 @@ import Foundation
     let files = WorksheetShareFiles(temporaryDirectory: tmp)
     let job = UUID(), first = UUID(), second = UUID()
     let bytes = Data("%PDF-1.7 fixture".utf8)
+    let filename = "worksheet-" + job.uuidString.lowercased() + ".pdf"
+    precondition(WorksheetShareFiles.jobID(filename: filename) == job)
+    for invalid in ["../" + filename, "/" + filename, filename + ".pdf", "answer.pdf", "worksheet-0000.pdf"] {
+      precondition(WorksheetShareFiles.jobID(filename: invalid) == nil)
+    }
     let old = tmp.appendingPathComponent("worksheet-\(UUID().uuidString).pdf")
     let unrelated = tmp.appendingPathComponent("other.pdf")
+    let link = tmp.appendingPathComponent("worksheet-\(UUID().uuidString).pdf")
     let unrelatedDirectory = tmp.appendingPathComponent("worksheet-\(UUID().uuidString).pdf", isDirectory: true)
     for path in [old, unrelated] { try bytes.write(to: path) }
+    try manager.createSymbolicLink(at: link, withDestinationURL: unrelated)
     try manager.createDirectory(at: unrelatedDirectory, withIntermediateDirectories: true)
     try files.recover()
     precondition(!manager.fileExists(atPath: old.path))
+    precondition(manager.fileExists(atPath: link.path))
     precondition(manager.fileExists(atPath: unrelated.path) && manager.fileExists(atPath: unrelatedDirectory.path))
     let file = try files.stage(bytes, job: job, request: first)
     let actual = try Data(contentsOf: file)

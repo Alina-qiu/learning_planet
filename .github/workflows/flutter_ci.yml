@@ -381,6 +381,7 @@ jobs:
           python3 scripts/verify_ios_bundle.py build/ios/iphonesimulator/Runner.app \
             --expected-sdk "iphonesimulator$IOS_VERSION" | tee build/ios-simulator/simulator-resources.json
       - name: Boot prepared simulator
+        id: resume_boot
         timeout-minutes: 5
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
@@ -393,8 +394,8 @@ jobs:
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: python3 scripts/run_ios_simulator_flow.py --driver "test_driver/${FIXTURE}_driver.dart"
-      - name: Verify the worksheet share sheet and cancellation
-        if: matrix.flow != 'ocr_native' && (matrix.ios == '18.5' || matrix.family == 'iPad')
+      - name: Verify worksheet saving, print preview, sharing and revocation
+        if: ${{ !cancelled() && steps.resume_boot.outcome == 'success' && matrix.flow != 'ocr_native' }}
         timeout-minutes: 15
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
@@ -404,7 +405,7 @@ jobs:
           bundle="$RUNNER_TEMP/worksheet-share.xcresult"
           xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -parallel-testing-enabled NO \
-            -only-testing:RunnerTests/WorksheetShareTests/testSystemShareCancellationAndRequestIsolation \
+            -only-testing:RunnerTests/WorksheetShareTests \
             -resultBundlePath "$bundle" FLUTTER_TARGET=scripts/fixtures/worksheet_share_host.dart \
             2>&1 | tee "$report/worksheet-share.log"
           xcrun xcresulttool get test-results summary --path "$bundle" > "$report/worksheet-share-summary.json"
@@ -412,8 +413,8 @@ jobs:
           import json
           from pathlib import Path
           result = json.loads(Path('build/ios-simulator/worksheet-share-summary.json').read_text())
-          if result.get('passedTests') != 1 or result.get('totalTestCount') != 1:
-              raise SystemExit('Expected exactly one passing worksheet share XCTest')
+          if result.get('passedTests') != 4 or result.get('totalTestCount') != 4:
+              raise SystemExit('Expected four passing worksheet system output XCTests')
           PY
       - name: Collect simulator launch diagnostics
         if: always() && steps.simulator.outputs.id != ''

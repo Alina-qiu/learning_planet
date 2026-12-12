@@ -13,6 +13,11 @@ final class WorksheetShareFiles {
     directory = temporaryDirectory.appendingPathComponent("learning-planet-worksheet-share", isDirectory: true)
   }
 
+  static func jobID(filename: String) -> UUID? {
+    guard filename.utf8.count == 50, filename.hasPrefix("worksheet-"), filename.hasSuffix(".pdf") else { return nil }
+    return UUID(uuidString: String(filename.dropFirst(10).dropLast(4)))
+  }
+
   func recover() throws {
     guard active == nil else { return }
     let manager = FileManager.default
@@ -21,12 +26,12 @@ final class WorksheetShareFiles {
       guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalid }
       try manager.removeItem(at: directory)
     }
-    // Earlier versions of printing placed the PDF directly in tmp.
-    for file in try manager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: [.isRegularFileKey]) {
-      let name = file.lastPathComponent
-      guard name.hasPrefix("worksheet-"), name.hasSuffix(".pdf"),
-        UUID(uuidString: String(name.dropFirst(10).dropLast(4))) != nil else { continue }
-      if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+    // Earlier versions placed the export source directly in tmp.
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+    for file in try manager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: Array(keys)) {
+      guard Self.jobID(filename: file.lastPathComponent) != nil else { continue }
+      let values = try file.resourceValues(forKeys: keys)
+      if values.isRegularFile == true && values.isSymbolicLink != true {
         try manager.removeItem(at: file)
       }
     }

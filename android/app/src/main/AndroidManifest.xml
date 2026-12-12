@@ -9,6 +9,17 @@
         android:label="${appLabel}"
         android:name=".LearningPlanetApplication"
         android:icon="@mipmap/ic_launcher">
+        <receiver android:name=".WorksheetShareSelection" android:exported="false" />
+        <provider
+            android:name=".WorksheetShareProvider"
+            android:authorities="${applicationId}.worksheet-share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/worksheet_share_paths" />
+        </provider>
+        <activity android:name=".WorksheetDocumentActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver android:name=".TaskAlarmReceiver" android:exported="false" />
         <receiver android:name=".TaskAlarmBootReceiver" android:exported="false">
             <intent-filter>

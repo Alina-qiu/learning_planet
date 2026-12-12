@@ -33,8 +33,7 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
   private let parentPush = ParentPush()
   private let taskPush = ParentPush(taskReminders: true)
   private let nativeDiagnostics = NativeDiagnostics()
-  private let worksheetFiles = WorksheetShareFiles()
-  private var worksheetShare: (id: UUID, sheet: UIActivityViewController, result: FlutterResult, cancelled: Bool)?
+  private let worksheetOutput = WorksheetSystemOutput()
   private lazy var taskNotifications = TaskNotificationDelegate(forward: self, taskPush: taskPush)
   #if targetEnvironment(simulator) && LP_QUIET_SIMULATOR_TEST
   override func forwardingTarget(for aSelector: Selector!) -> Any? {
@@ -66,7 +65,7 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
     // A terminated document picker can leave its staging ZIP behind. Only our
     // export filenames are eligible; unrelated temporary imports are retained.
     try? Self.purgeExportTemporaryFiles()
-    DispatchQueue.main.async { [weak self] in try? self?.worksheetFiles.recover() }
+    DispatchQueue.main.async { [weak self] in self?.worksheetOutput.recover() }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -75,7 +74,7 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
     let worksheetChannel = FlutterMethodChannel(name: "learning_planet/worksheet_share",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())
     worksheetChannel.setMethodCallHandler { [weak self] call, result in
-      self?.handleWorksheetShare(call, result: result)
+      self?.worksheetOutput.handle(call, result: result)
     }
     let diagnosticChannel = FlutterMethodChannel(name: "learning_planet/native_diagnostics",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())
@@ -125,63 +124,6 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
       } catch {
         result(FlutterError(code: "local_protection_failed", message: "本机文件保护未能启用", details: nil))
       }
-    }
-  }
-
-  private func handleWorksheetShare(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard let args = call.arguments as? [String: Any],
-      let id = (args["request"] as? String).flatMap({ UUID(uuidString: $0) }) else {
-      result(FlutterError(code: "invalid_share", message: "分享请求无效", details: nil)); return
-    }
-    if call.method == "cancel" {
-      if let active = worksheetShare, active.id == id {
-        worksheetShare?.cancelled = true
-        active.sheet.dismiss(animated: false) { [weak self] in self?.finishWorksheetShare(id, completed: false) }
-      }
-      result(nil)
-      return
-    }
-    guard call.method == "share" else { result(FlutterMethodNotImplemented); return }
-    guard let job = (args["job"] as? String).flatMap({ UUID(uuidString: $0) }),
-      let payload = args["bytes"] as? FlutterStandardTypedData,
-      let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-        .first(where: { $0.activationState == .foregroundActive }),
-      let host = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
-      host.viewIfLoaded?.window != nil, host.presentedViewController == nil, host.transitionCoordinator == nil,
-      !host.isBeingDismissed,
-      worksheetShare == nil else {
-      result(FlutterError(code: "share_unavailable", message: "暂时无法打开系统分享面板", details: nil)); return
-    }
-    do {
-      let file = try worksheetFiles.stage(payload.data, job: job, request: id)
-      let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-      if let popover = sheet.popoverPresentationController {
-        popover.sourceView = host.view
-        popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
-      }
-      worksheetShare = (id, sheet, result, false)
-      sheet.completionWithItemsHandler = { [weak self] _, completed, _, _ in
-        DispatchQueue.main.async { self?.finishWorksheetShare(id, completed: completed) }
-      }
-      host.present(sheet, animated: true)
-      DispatchQueue.main.async { [weak self, weak sheet] in
-        if sheet?.presentingViewController == nil {
-          self?.finishWorksheetShare(id, completed: false)
-        }
-      }
-    } catch {
-      result(FlutterError(code: "share_failed", message: "无法准备分享文件", details: nil))
-    }
-  }
-
-  private func finishWorksheetShare(_ id: UUID, completed: Bool) {
-    guard let active = worksheetShare, active.id == id else { return }
-    worksheetShare = nil
-    do {
-      try worksheetFiles.finish(id)
-      active.result(completed && !active.cancelled)
-    } catch {
-      active.result(FlutterError(code: "share_cleanup_failed", message: "分享临时文件清理失败", details: nil))
     }
   }
 

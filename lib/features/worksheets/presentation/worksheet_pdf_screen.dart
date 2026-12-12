@@ -12,64 +12,74 @@ import '../data/worksheet_repository.dart';
 import '../data/child_worksheet_access.dart';
 import '../data/child_worksheet_repository.dart';
 
+enum WorksheetExportAction { save, print, share }
+
 abstract interface class WorksheetOutput {
-  Future<bool> save(Uint8List bytes, String filename);
-  Future<bool> print(Uint8List bytes, String filename);
-  Future<bool> share(Uint8List bytes, String filename);
-}
-
-abstract interface class CancellableWorksheetShare {
-  Future<bool> shareRequest(Uint8List bytes, String filename, String request);
-  Future<void> cancelShare(String request);
-}
-
-class NativeWorksheetOutput
-    implements WorksheetOutput, CancellableWorksheetShare {
-  static const _shareChannel = MethodChannel('learning_planet/worksheet_share');
-  @override
-  Future<bool> save(Uint8List bytes, String filename) async =>
-      await FilePicker.saveFile(
-        fileName: filename,
-        bytes: bytes,
-        mimeType: 'application/pdf',
-        dialogTitle: '保存原始 PDF',
-      ) !=
-      null;
-  @override
-  Future<bool> print(Uint8List bytes, String filename) => Printing.layoutPdf(
-    name: filename,
-    onLayout: (_) async => bytes,
-    dynamicLayout: false,
-  );
-  @override
-  Future<bool> share(Uint8List bytes, String filename) =>
-      shareRequest(bytes, filename, const Uuid().v4());
-
-  @override
-  Future<bool> shareRequest(
+  Future<bool> run(
+    WorksheetExportAction action,
     Uint8List bytes,
     String filename,
-    String request,
-  ) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) {
-      return Printing.sharePdf(bytes: bytes, filename: filename);
+    String request, {
+    Duration? remaining,
+  });
+  Future<void> cancel(String request);
+}
+
+class NativeWorksheetOutput implements WorksheetOutput {
+  static const _channel = MethodChannel('learning_planet/worksheet_share');
+  bool get _mobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+
+  @override
+  Future<bool> run(
+    WorksheetExportAction action,
+    Uint8List bytes,
+    String filename,
+    String request, {
+    Duration? remaining,
+  }) async {
+    if (remaining != null && remaining.inMilliseconds <= 0) return false;
+    if (!_mobile) {
+      return switch (action) {
+        WorksheetExportAction.save =>
+          await FilePicker.saveFile(
+                fileName: filename,
+                bytes: bytes,
+                mimeType: 'application/pdf',
+                dialogTitle: '保存原始 PDF',
+              ) !=
+              null,
+        WorksheetExportAction.print => Printing.layoutPdf(
+          name: filename,
+          onLayout: (_) async => bytes,
+          dynamicLayout: false,
+        ),
+        WorksheetExportAction.share => Printing.sharePdf(
+          bytes: bytes,
+          filename: filename,
+        ),
+      };
     }
     final file = RegExp(
       r'^worksheet-([a-fA-F0-9-]{36})\.pdf$',
     ).firstMatch(filename);
     if (file == null) throw ArgumentError('试卷编号无效');
-    return await _shareChannel.invokeMethod<bool>('share', {
+    return await _channel.invokeMethod<bool>(action.name, {
           'request': request,
           'job': file.group(1),
+          'filename': filename,
           'bytes': bytes,
+          if (remaining != null) 'remainingMs': remaining.inMilliseconds,
         }) ??
         false;
   }
 
   @override
-  Future<void> cancelShare(String request) async {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-      await _shareChannel.invokeMethod<void>('cancel', {'request': request});
+  Future<void> cancel(String request) async {
+    if (_mobile) {
+      await _channel.invokeMethod<void>('cancel', {'request': request});
     }
   }
 }
@@ -151,46 +161,47 @@ class _PdfPreview extends ConsumerStatefulWidget {
 class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   late final ParentChildAccess? _opened;
   bool _closed = false, _busy = false;
-  ({CancellableWorksheetShare output, String request, Timer? expires})? _share;
+  ({WorksheetOutput output, String request, Timer? expires})? _pendingExport;
 
-  void _cancelShare() {
-    final share = _share;
-    _share = null;
-    if (share != null) {
-      share.expires?.cancel();
-      share.output.cancelShare(share.request).ignore();
+  void _cancelExport() {
+    final pending = _pendingExport;
+    _pendingExport = null;
+    if (pending != null) {
+      pending.expires?.cancel();
+      pending.output.cancel(pending.request).ignore();
     }
   }
 
   @override
   void dispose() {
-    _cancelShare();
+    _cancelExport();
     super.dispose();
   }
 
-  Future<bool> _sharePdf(
-    WorksheetOutput output,
+  Future<bool> _openSystemExport(
+    WorksheetExportAction action,
     Uint8List bytes,
     String filename,
   ) async {
-    if (output is! CancellableWorksheetShare) {
-      return output.share(bytes, filename);
-    }
-    final target = output as CancellableWorksheetShare;
+    final output = ref.read(worksheetOutputProvider);
     final request = const Uuid().v4();
-    final until = _opened?.until;
-    final expires = until == null
-        ? null
-        : Timer(
-            until.difference(ref.read(parentAuthorizationNowProvider)()),
-            _cancelShare,
-          );
-    _share = (output: target, request: request, expires: expires);
+    final remaining = _opened?.until.difference(
+      ref.read(parentAuthorizationNowProvider)(),
+    );
+    if (remaining != null && remaining.inMilliseconds <= 0) return false;
+    final expires = remaining == null ? null : Timer(remaining, _cancelExport);
+    _pendingExport = (output: output, request: request, expires: expires);
     try {
-      return await target.shareRequest(bytes, filename, request);
+      return await output.run(
+        action,
+        bytes,
+        filename,
+        request,
+        remaining: remaining,
+      );
     } finally {
       expires?.cancel();
-      if (_share?.request == request) _share = null;
+      if (_pendingExport?.request == request) _pendingExport = null;
     }
   }
 
@@ -210,7 +221,7 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
                 widget.childOwner
           : hasParentChildAccess(ref, widget.target, _opened));
 
-  Future<void> _export(Uint8List bytes, String action) async {
+  Future<void> _export(Uint8List bytes, WorksheetExportAction action) async {
     final route = ModalRoute.of(context);
     if (_busy || !_allowed || route?.isCurrent != true) return;
     setState(() => _busy = true);
@@ -224,13 +235,11 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
                 .download(widget.target.child, widget.id);
       if (!_allowed || route?.isCurrent != true) return;
       if (!listEqualsBytes(current, bytes)) throw StateError('文件已改变，请重新打开预览');
-      final output = ref.read(worksheetOutputProvider),
-          filename = 'worksheet-${widget.id}.pdf';
-      final success = await (action == 'save'
-          ? output.save(bytes, filename)
-          : action == 'print'
-          ? output.print(bytes, filename)
-          : _sharePdf(output, bytes, filename));
+      final success = await _openSystemExport(
+        action,
+        bytes,
+        'worksheet-${widget.id}.pdf',
+      );
       if (mounted && _allowed && route?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(success ? '已交给系统处理原始 PDF' : '已取消')),
@@ -253,7 +262,7 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
   Widget build(BuildContext context) {
     void close() {
       if (_closed) return;
-      _cancelShare();
+      _cancelExport();
       setState(() => _closed = true);
     }
 
@@ -321,21 +330,30 @@ class _PdfPreviewState extends ConsumerState<_PdfPreview> {
                             TextButton.icon(
                               onPressed: _busy
                                   ? null
-                                  : () => _export(bytes, 'save'),
+                                  : () => _export(
+                                      bytes,
+                                      WorksheetExportAction.save,
+                                    ),
                               icon: const Icon(Icons.download),
                               label: const Text('下载保存'),
                             ),
                             TextButton.icon(
                               onPressed: _busy
                                   ? null
-                                  : () => _export(bytes, 'print'),
+                                  : () => _export(
+                                      bytes,
+                                      WorksheetExportAction.print,
+                                    ),
                               icon: const Icon(Icons.print),
                               label: const Text('打印'),
                             ),
                             TextButton.icon(
                               onPressed: _busy
                                   ? null
-                                  : () => _export(bytes, 'share'),
+                                  : () => _export(
+                                      bytes,
+                                      WorksheetExportAction.share,
+                                    ),
                               icon: const Icon(Icons.share),
                               label: const Text('分享文件'),
                             ),

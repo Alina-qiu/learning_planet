@@ -263,7 +263,7 @@ final class WorksheetShareTests: XCTestCase {
   }
 
   @MainActor
-  func testSystemShareCancellationAndRequestIsolation() async throws {
+  private func fixture() async throws -> (FlutterViewController, FlutterMethodChannel) {
     let host: FlutterViewController = try await waitFor("Expected a visible foreground Flutter host", timeout: 45) {
       for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
         where scene.activationState == .foregroundActive {
@@ -286,20 +286,35 @@ final class WorksheetShareTests: XCTestCase {
       }
       return ready ? true : nil
     }
-    let job = UUID(), first = UUID(), second = UUID()
+    return (host, control)
+  }
+
+  @MainActor
+  private func samplePDF() -> Data {
     let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
-    let pdf = renderer.pdfData { page in
+    return renderer.pdfData { page in
       page.beginPage()
       ("1 + 2 = ____" as NSString).draw(at: CGPoint(x: 48, y: 48), withAttributes: nil)
     }
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("learning-planet-worksheet-share")
-    func cancel(_ id: UUID) async throws {
-      var acknowledged: Bool?
-      control.invokeMethod("cancel", arguments: id.uuidString) { acknowledged = ($0 as? Bool) == true }
-      let success = try await waitFor("Dart did not acknowledge cancellation") { acknowledged }
-      XCTAssertTrue(success)
-    }
+  }
 
+  private var directory: URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("learning-planet-worksheet-share")
+  }
+
+  @MainActor
+  private func cancel(_ id: UUID, using control: FlutterMethodChannel) async throws {
+    var acknowledged: Bool?
+    control.invokeMethod("cancel", arguments: id.uuidString) { acknowledged = ($0 as? Bool) == true }
+    let success = try await waitFor("Dart did not acknowledge cancellation") { acknowledged }
+    XCTAssertTrue(success)
+  }
+
+  @MainActor
+  func testSystemShareCancellationAndRequestIsolation() async throws {
+    let (host, control) = try await fixture()
+    let job = UUID(), first = UUID(), second = UUID()
+    let pdf = samplePDF()
     for request in [first, second] {
       let folder = directory.appendingPathComponent(request.uuidString)
       let file = folder.appendingPathComponent("worksheet-" + job.uuidString.lowercased() + ".pdf")
@@ -320,12 +335,12 @@ final class WorksheetShareTests: XCTestCase {
       XCTAssertTrue(replies.isEmpty, "Opening the sheet must not complete the Flutter request")
 
       if request == second {
-        try await cancel(first)
+        try await cancel(first, using: control)
         XCTAssertTrue(host.presentedViewController === sheet && !sheet.isBeingDismissed)
         XCTAssertEqual(try Data(contentsOf: file), pdf)
         XCTAssertTrue(replies.isEmpty)
       }
-      try await cancel(request)
+      try await cancel(request, using: control)
       _ = try await waitFor("Cancellation must dismiss the sheet and return the pending result") {
         !replies.isEmpty && host.presentedViewController == nil && host.transitionCoordinator == nil ? true : nil
       }
@@ -333,6 +348,115 @@ final class WorksheetShareTests: XCTestCase {
       XCTAssertEqual(replies[0] as? Bool, false)
       XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
+  }
+
+  @MainActor
+  private final class OutputCall {
+    let id = UUID()
+    let filename = "worksheet-" + UUID().uuidString.lowercased() + ".pdf"
+    var replies = [Any?]()
+
+    init(_ method: String, _ pdf: Data, using control: FlutterMethodChannel, remainingMs: Int? = nil) {
+      var args: [String: Any] = [
+        "filename": filename, "request": id.uuidString, "bytes": FlutterStandardTypedData(bytes: pdf),
+      ]
+      if let remainingMs { args["remainingMs"] = remainingMs }
+      control.invokeMethod(method, arguments: args) { [weak self] in self?.replies.append($0) }
+    }
+  }
+
+  @MainActor
+  private func visiblePicker(_ host: FlutterViewController) async throws -> UIDocumentPickerViewController {
+    return try await waitFor("The Files export picker should be visible") {
+      guard let picker = host.presentedViewController as? UIDocumentPickerViewController,
+            picker.viewIfLoaded?.window != nil, !picker.isBeingPresented, picker.transitionCoordinator == nil else { return nil }
+      return picker
+    }
+  }
+
+  @MainActor
+  func testFilesPickerRevocationAndExpiry() async throws {
+    let (host, control) = try await fixture()
+    let pdf = samplePDF()
+    for remaining in [nil, 5_000] as [Int?] {
+      let call = OutputCall("save", pdf, using: control, remainingMs: remaining)
+      defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
+      _ = try await visiblePicker(host)
+      let folder = directory.appendingPathComponent(call.id.uuidString)
+      let file = folder.appendingPathComponent(call.filename)
+      XCTAssertEqual(try Data(contentsOf: file), pdf)
+      XCTAssertTrue(call.replies.isEmpty)
+      if remaining == nil { try await cancel(call.id, using: control) }
+      // In the timed case the Dart host sends no cancel. The native clock must
+      // remove the file and dismiss the still-open Files picker by itself.
+      _ = try await waitFor("The closed picker should return just once and drop its source", timeout: 15) {
+        host.presentedViewController == nil && !call.replies.isEmpty ? true : nil
+      }
+      XCTAssertEqual(call.replies.count, 1)
+      XCTAssertEqual(call.replies.first as? Bool, false)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+  }
+
+  @MainActor
+  func testFilesPickerCompletedCopyKeepsDestination() async throws {
+    let (host, control) = try await fixture()
+    let pdf = samplePDF()
+    let call = OutputCall("save", pdf, using: control)
+    defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
+    let picker = try await visiblePicker(host)
+    let folder = directory.appendingPathComponent(call.id.uuidString)
+    let source = folder.appendingPathComponent(call.filename)
+    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+    defer { try? FileManager.default.removeItem(at: destination) }
+    // Files owns the copy and its remote UI. Exercise its successful delegate
+    // boundary with a distinct on-disk copy; the destination must survive
+    // both cleanup and a later revocation of the completed request.
+    try FileManager.default.copyItem(at: source, to: destination)
+    let delegate = try XCTUnwrap(picker.delegate)
+    delegate.documentPicker?(picker, didPickDocumentsAt: [destination])
+    picker.dismiss(animated: false)
+    _ = try await waitFor("The completed Files callback should return success") {
+      !call.replies.isEmpty && host.presentedViewController == nil ? true : nil
+    }
+    try await cancel(call.id, using: control)
+    XCTAssertEqual(call.replies.count, 1)
+    XCTAssertEqual(call.replies.first as? Bool, true)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    XCTAssertEqual(try Data(contentsOf: destination), pdf)
+  }
+
+  @MainActor
+  private final class PrintOptionsObserver: NSObject, UIPrintInteractionControllerDelegate {
+    var appeared = false, dismissed = false
+    func printInteractionControllerDidPresentPrinterOptions(_ controller: UIPrintInteractionController) { appeared = true }
+    func printInteractionControllerDidDismissPrinterOptions(_ controller: UIPrintInteractionController) { dismissed = true }
+  }
+
+  @MainActor
+  func testPrintPreviewCancellationReleasesOriginalPDF() async throws {
+    let (_, control) = try await fixture()
+    let observer = PrintOptionsObserver()
+    let printer = UIPrintInteractionController.shared
+    let previousDelegate = printer.delegate
+    printer.delegate = observer
+    defer { printer.delegate = previousDelegate }
+    let pdf = samplePDF()
+    let call = OutputCall("print", pdf, using: control)
+    defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
+    _ = try await waitFor("UIKit must actually present its printing options") { observer.appeared ? true : nil }
+    XCTAssertEqual(printer.printingItem as? Data, pdf)
+    XCTAssertEqual(printer.printInfo?.jobName, call.filename)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(call.id.uuidString).path))
+    try await cancel(UUID(), using: control)
+    XCTAssertTrue(call.replies.isEmpty && !observer.dismissed)
+    try await cancel(call.id, using: control)
+    _ = try await waitFor("UIKit must dismiss the print panel and resolve the Flutter request") {
+      observer.dismissed && !call.replies.isEmpty ? true : nil
+    }
+    XCTAssertEqual(call.replies.count, 1)
+    XCTAssertEqual(call.replies.first as? Bool, false)
+    XCTAssertNil(printer.printingItem)
   }
 }
 #endif

@@ -13,14 +13,21 @@ void main() {
       case 'ready':
         return true;
       case 'share':
+      case 'save':
+      case 'print':
         final args = call.arguments as Map<Object?, Object?>;
-        return output.shareRequest(
+        final remainingMs = args['remainingMs'] as int?;
+        return output.run(
+          WorksheetExportAction.values.byName(call.method),
           args['bytes'] as Uint8List,
           args['filename'] as String,
           args['request'] as String,
+          remaining: remainingMs == null
+              ? null
+              : Duration(milliseconds: remainingMs),
         );
       case 'cancel':
-        await output.cancelShare(call.arguments as String);
+        await output.cancel(call.arguments as String);
         return true;
       default:
         throw MissingPluginException();
