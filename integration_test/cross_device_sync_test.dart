@@ -236,6 +236,16 @@ class _Control {
   }
 }
 
+Future<void> enterFixtureLoginField(
+  WidgetTester tester,
+  String label,
+  String value,
+) async {
+  final field = find.widgetWithText(TextFormField, label);
+  await tester.ensureVisible(field);
+  await tester.enterText(field, value);
+}
+
 Future<void> _login(
   WidgetTester tester,
   _Control control,
@@ -248,7 +258,7 @@ Future<void> _login(
     () => find.text('登录学习星球').evaluate().isNotEmpty,
   );
   await control.stage(report, 'login_form_visible');
-  await tester.enterText(find.byType(EditableText), email);
+  await enterFixtureLoginField(tester, '家长邮箱', email);
   final send = find.text('发送验证码');
   await tester.ensureVisible(send);
   await tester.tap(send);
@@ -268,7 +278,7 @@ Future<void> _login(
         tester.widget<FilledButton>(verify).onPressed != null,
   );
   await control.stage(report, 'otp_form_ready');
-  await tester.enterText(find.byType(EditableText), code);
+  await enterFixtureLoginField(tester, '邮箱验证码', code);
   await tester.ensureVisible(verify);
   await tester.tap(verify);
   await control.stage(report, 'otp_verify_tapped');

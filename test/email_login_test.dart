@@ -12,6 +12,8 @@ import 'package:learning_planet/features/auth_family/data/auth_repository.dart';
 import 'package:learning_planet/features/auth_family/data/email_otp.dart';
 import 'package:learning_planet/features/auth_family/domain/auth_session.dart';
 import 'package:learning_planet/features/auth_family/presentation/login_screen.dart';
+import '../integration_test/cross_device_sync_test.dart'
+    show enterFixtureLoginField;
 import 'widget_test.dart' as fixture;
 
 Map<String, dynamic> session({
@@ -465,6 +467,31 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('垃圾邮件'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'paired login fills the local code beside the selectable mailbox command',
+    (tester) async {
+      final fake = await mount(tester, local: true);
+      const email = 'paired@example.test';
+      final code = '0' * 8;
+      await enterFixtureLoginField(tester, '家长邮箱', email);
+      await tester.tap(find.text('发送验证码'));
+      await tester.pumpAndSettle();
+
+      final command = find.byType(SelectableText);
+      const commandText =
+          "./scripts/local_backend.ps1 -Command mail -Email 'paired@example.test'";
+      expect(tester.widget<SelectableText>(command).data, commandText);
+      await enterFixtureLoginField(tester, '邮箱验证码', code);
+      expect(tester.widget<SelectableText>(command).data, commandText);
+      await tester.ensureVisible(find.text('验证并登录'));
+      await tester.tap(find.text('验证并登录'));
+      await tester.pumpAndSettle();
+      expect(fake.sent, [email]);
+      expect(fake.verified, [(email, code)]);
       await tester.pumpWidget(const SizedBox());
     },
   );
