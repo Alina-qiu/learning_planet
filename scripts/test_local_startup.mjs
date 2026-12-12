@@ -67,7 +67,10 @@ test('a custom trial directory is explicit to persistent start and rejects unrec
 });
 
 test('minute jobs run independently, retry a failed job and finish outstanding dispatches on stop', async t => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
   t.mock.timers.enable({apis: ['setInterval']});
+  // Node 22 emits the timer API warning on the next tick, before any job runs.
+  await settle();
   const errors = t.mock.method(console, 'error', () => {});
   const held = Promise.withResolvers();
   const calls = {busy: 0, retry: 0, healthy: 0};
@@ -78,8 +81,6 @@ test('minute jobs run independently, retry a failed job and finish outstanding d
     }],
     ['healthy', () => { calls.healthy++; }],
   ]));
-  // Flush promise continuations without advancing the one-minute timer.
-  const settle = () => new Promise(resolve => setImmediate(resolve));
   await settle();
   assert.deepEqual(calls, {busy: 1, retry: 1, healthy: 1});
   assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['Local maintenance failed:', 'retry', 'SYNTHETIC']]);
