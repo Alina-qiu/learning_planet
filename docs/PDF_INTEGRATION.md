@@ -2,7 +2,7 @@
 
 孩子可以从预览页将自己的无答案卷保存为 PDF、打印或分享。导出含答案或解析的卷时，家长授权须在操作时有效。每次打开系统面板前，App 都会重新下载并核对 PDF。切换账号、切换孩子或家长授权到期时，App 会取消仍在等待选择的导出。
 
-Android 的「下载保存」使用系统文件选择器，可给练习卷命名并选择保存位置。iPhone 使用「文件」导出副本。点「打印」后，App 将原始 PDF 交给系统，并优先选择 A4 纸。可用纸张取决于打印服务，用户可以在系统面板改选。用户已确认保存或交给其他应用的副本由接收方管理。[Android 导出实现](../android/app/src/main/kotlin/com/learningplanet/learning_planet/WorksheetDocumentOutput.kt) · [iOS 导出实现](../ios/Runner/WorksheetSystemOutput.swift)
+Android 的「下载保存」使用系统文件选择器，可给练习卷命名并选择保存位置。iPhone 使用「文件」导出副本。点「打印」后，App 将原始 PDF 交给系统，优先选择 A4 纸，并按预览第一页选择横向或纵向。可用纸张取决于打印服务，用户可以在系统面板改选。用户已确认保存或交给其他应用的副本由接收方管理。[Android 导出实现](../android/app/src/main/kotlin/com/learningplanet/learning_planet/WorksheetDocumentOutput.kt) · [iOS 导出实现](../ios/Runner/WorksheetSystemOutput.swift)
 
 在「生成历史」删除练习卷后，即使切走页面、重新启动或第一次确认回执丢失，仍可以回来查看原清理任务。家长可重试自己发起的单卷清理。若由另一名家长发起，页面会提示由对方重试。如果卷子已随整道错题进入批量清理，可以到错题本查看原任务。等待生成进程释放文件时，页面会继续显示排队进度。
 

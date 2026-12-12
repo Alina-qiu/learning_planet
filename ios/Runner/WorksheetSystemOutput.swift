@@ -1,4 +1,5 @@
 import CoreFoundation
+import CoreGraphics
 import Darwin
 import Flutter
 import UIKit
@@ -81,7 +82,8 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
     }
     let anchor = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
     if call.method == "print" {
-      guard UIPrintInteractionController.isPrintingAvailable, UIPrintInteractionController.canPrint(payload.data) else {
+      guard UIPrintInteractionController.isPrintingAvailable, UIPrintInteractionController.canPrint(payload.data),
+            let orientation = Self.printOrientation(for: payload.data) else {
         result(FlutterError(code: "print_unavailable", message: "当前无法打印这份练习卷", details: nil)); return
       }
       let printer = UIPrintInteractionController.shared
@@ -91,6 +93,7 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
       let info = UIPrintInfo.printInfo()
       info.jobName = "worksheet-" + job.uuidString.lowercased() + ".pdf"
       info.outputType = .general
+      info.orientation = orientation
       printer.printInfo = info
       printer.delegate = self
       printer.showsPaperSelectionForLoadedPapers = true
@@ -196,6 +199,16 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
     let pointsPerMillimeter: CGFloat = 72 / 25.4
     let a4 = CGSize(width: 210 * pointsPerMillimeter, height: 297 * pointsPerMillimeter)
     return UIPrintPaper.bestPaper(forPageSize: a4, withPapersFrom: paperList)
+  }
+
+  static func printOrientation(for data: Data) -> UIPrintInfo.Orientation? {
+    guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider),
+          let page = pdf.page(at: 1) else { return nil }
+    let size = page.getBoxRect(.cropBox).standardized.size
+    let quarterTurn = abs(page.rotationAngle % 180) == 90
+    let width = quarterTurn ? size.height : size.width
+    let height = quarterTurn ? size.width : size.height
+    return width > height ? .landscape : .portrait
   }
 
   private func finish(_ id: UUID, completed: Bool, error: Error? = nil) {

@@ -247,8 +247,10 @@ class RunnerTests: XCTestCase {
 
 #if targetEnvironment(simulator)
 import Flutter
+import PDFKit
 import UIKit
 import XCTest
+@testable import Runner
 
 final class WorksheetShareTests: XCTestCase {
   // Let UIKit advance scene activation and presentation transitions on the main run loop.
@@ -290,8 +292,9 @@ final class WorksheetShareTests: XCTestCase {
   }
 
   @MainActor
-  private func samplePDF() -> Data {
-    let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+  private func samplePDF(landscape: Bool = false) -> Data {
+    let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: landscape ? 842 : 595,
+                                                       height: landscape ? 595 : 842))
     return renderer.pdfData { page in
       page.beginPage()
       ("1 + 2 = ____" as NSString).draw(at: CGPoint(x: 48, y: 48), withAttributes: nil)
@@ -432,7 +435,13 @@ final class WorksheetShareTests: XCTestCase {
     let printer = UIPrintInteractionController.shared
     let previousDelegate = printer.delegate
     let previousPaperSelection = printer.showsPaperSelectionForLoadedPapers
-    let pdf = samplePDF()
+    let portrait = samplePDF()
+    XCTAssertEqual(WorksheetSystemOutput.printOrientation(for: portrait), .portrait)
+    XCTAssertEqual(WorksheetSystemOutput.printOrientation(for: samplePDF(landscape: true)), .landscape)
+    let document = try XCTUnwrap(PDFDocument(data: portrait))
+    let page = try XCTUnwrap(document.page(at: 0))
+    page.rotation = 90
+    let pdf = try XCTUnwrap(document.dataRepresentation())
     let call = OutputCall("print", pdf, using: control)
     defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
     let preview: UIViewController = try await waitFor("UIKit must actually present its printing options") {
@@ -442,6 +451,7 @@ final class WorksheetShareTests: XCTestCase {
     }
     XCTAssertEqual(printer.printingItem as? Data, pdf)
     XCTAssertEqual(printer.printInfo?.jobName, call.filename)
+    XCTAssertEqual(printer.printInfo?.orientation, .landscape)
     XCTAssertTrue(printer.showsPaperSelectionForLoadedPapers)
     XCTAssertNotNil(printer.delegate)
     XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent(call.id.uuidString).path))

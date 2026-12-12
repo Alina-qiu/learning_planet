@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -21,7 +22,9 @@ import android.print.PrintManager
 import android.provider.OpenableColumns
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -153,12 +156,46 @@ class WorksheetDocumentActivity : Activity() {
             } else {
                 val printer = getSystemService(Context.PRINT_SERVICE) as? PrintManager
                     ?: throw IllegalStateException("系统没有可用的打印服务")
-                val attributes = PrintAttributes.Builder()
-                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
-                job = printer.print(operation.filename, adapter(operation), attributes)
-                if (job == null) operation.finish(false, "系统未能创建打印作业")
+                preparePrint(operation, printer)
             }
         } catch (e: RuntimeException) { operation.finish(false, e.localizedMessage ?: "无法打开系统导出") }
+    }
+
+    private fun preparePrint(operation: WorksheetDocumentOutput.Request, printer: PrintManager) {
+        thread(name = "worksheet-print-layout") {
+            val layout = runCatching { initialPaper(operation.bytes) }
+            main.post {
+                if (request !== operation || isFinishing || isDestroyed) return@post
+                if (!operation.grant.isOpen()) { operation.cancel(); return@post }
+                try {
+                    val paper = layout.getOrThrow()
+                    val attributes = PrintAttributes.Builder().setMediaSize(paper).build()
+                    job = printer.print(operation.filename, adapter(operation), attributes)
+                    if (job == null) operation.finish(false, "系统未能创建打印作业")
+                } catch (_: Exception) {
+                    operation.finish(false, "无法读取试卷或打开系统打印")
+                }
+            }
+        }
+    }
+
+    private fun initialPaper(bytes: ByteArray): PrintAttributes.MediaSize {
+        // PdfRenderer needs a seekable descriptor. Unlink the empty file before
+        // writing so a process exit cannot leave a named copy of an answer sheet.
+        val file = File.createTempFile("worksheet-layout-", ".tmp", cacheDir)
+        return RandomAccessFile(file, "rw").use { source ->
+            if (!file.delete()) throw IOException("无法准备临时文件")
+            source.write(bytes)
+            source.seek(0)
+            ParcelFileDescriptor.dup(source.fd).use { descriptor ->
+                PdfRenderer(descriptor).use { document ->
+                    document.openPage(0).use { page ->
+                        val a4 = PrintAttributes.MediaSize.ISO_A4
+                        if (page.width > page.height) a4.asLandscape() else a4
+                    }
+                }
+            }
+        }
     }
 
     @Deprecated("System document picker callback")

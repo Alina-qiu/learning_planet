@@ -1,18 +1,18 @@
 # Android 本机联调
 
-在电脑启动本机服务后，可在 Android 模拟器或连接电脑的 Android 手机上打开“学习星球·本机”。工作区已有[本机联调 APK](../build/pilot-home-20261203/android/app-local-debug.apk)，包名为 `com.learningplanet.learning_planet.local`。[联调 APK 的 SHA-256](../build/pilot-home-20261203/android/app-local-debug.apk.sha256) · [Android 构建说明](ANDROID_BUILD.md)
+在电脑启动本机服务后，可在 Android 模拟器或连接电脑的 Android 手机上打开“学习星球·本机”。工作区已有[本机联调 APK](../build/worksheet-device-export-20261212/android-orientation/app-local-debug.apk)，包名为 `com.learningplanet.learning_planet.local`。[联调 APK 的 SHA-256](../build/worksheet-device-export-20261212/android-orientation/app-local-debug.apk.sha256) · [Android 构建说明](ANDROID_BUILD.md)
 
 想分几天试用同一个家庭，每次启动都使用 `-KeepData`。家庭、任务、账本和私有文件会保存在本项目的 `.learning-planet-trial` 目录。只做一次性演示时，可以省略此参数，每次得到独立的空环境。两种模式都使用测试邮箱、虚构昵称和示例图片。两户家庭分开记录试用结果时，可使用文末的[四周记录表](#四周家庭试用记录)。
 
-这台电脑的 D 盘曾因剩余空间过低而无法保存 PDF，对象存储返回 `XMinioStorageFull`。**首次试用可直接把数据放在 C 盘**。在项目目录用 PowerShell 7 执行下方命令，参数指向一个尚未使用的专用子目录。照片、PDF 和数据库会写入这个目录，后续每次启动都使用同一路径。已有试用家庭请沿用原目录，切换路径会打开另一套试用数据。
+在原项目目录用 PowerShell 7 执行下方命令，即可把照片、PDF 和数据库保存在该项目的试用目录中。已有家庭如果首次启动时指定了 `-TrialDirectory`，请沿用当时的路径。
 
 ```powershell
-& ./scripts/local_backend.ps1 -KeepData -TrialDirectory (Join-Path $env:LOCALAPPDATA 'learning-planet-family-trial')
+& ./scripts/local_backend.ps1 -KeepData
 ```
 
 ## 1. 启动电脑上的服务
 
-当前电脑服务使用迁移 116。已有家庭先在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。升级后在「家庭概览与待处理事项」选中孩子，再点待审批或待履约，核对申请名称与冻结金额，即可处理原有申请。孩子可以从「错题本与拼音复习」自行导出无答案练习卷。整个流程可保持 AI 关闭。[本版安装包与核验记录](../build/pilot-home-20261203/DELIVERY.md)
+当前电脑服务使用迁移 116。已有家庭先在同一项目目录执行 `./scripts/local_backend.ps1 -Command stop`，待服务退出后用原来的 `-KeepData` 命令重新启动。上次如果指定了 `-TrialDirectory`，请继续使用相同路径。升级后在「家庭概览与待处理事项」选中孩子，再点待审批或待履约，核对申请名称与冻结金额，即可处理原有申请。孩子可以从「错题本与拼音复习」自行导出无答案练习卷。整个流程可保持 AI 关闭。[组卷与导出](PDF_INTEGRATION.md)
 
 在项目目录打开 PowerShell 7。这台电脑的配套工具位于 `D:\learning-planet-tools`。首次试用先缓存 Deno 服务的依赖，再启动本机服务。
 
@@ -43,7 +43,7 @@ $env:ANDROID_AVD_HOME = 'D:/learning-planet-tools/avd'
 $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 & $adb devices -l
 & $adb -s emulator-5580 reverse tcp:54321 tcp:54321
-& $adb -s emulator-5580 install -r ./build/pilot-home-20261203/android/app-local-debug.apk
+& $adb -s emulator-5580 install -r ./build/worksheet-device-export-20261212/android-orientation/app-local-debug.apk
 ```
 
 看到 `Success` 后，在设备上打开“学习星球·本机”。USB 断开或设备重启后，可重新执行上面的 `reverse` 命令。
@@ -94,7 +94,7 @@ $adb = 'D:/learning-planet-tools/android-sdk/platform-tools/adb.exe'
 5. 用原账号打开家庭，核对一张错题原图、最近一项完成任务和孩子的余额。已同步的内容可继续使用。手机上尚未同步的数据仍在原设备。
 
 ```powershell
-& ./scripts/local_backend.ps1 -Command verify-copy -TrialDirectory 'C:\家庭试用' -CopyDirectory 'E:\家庭试用备份'
+& ./scripts/local_backend.ps1 -Command verify-copy -TrialDirectory '.\.learning-planet-trial' -CopyDirectory 'E:\家庭试用备份'
 ```
 
 本机演练核对了原登录会话、续期登录、家长 PIN、两份图片文件的实际字节和另一家庭的访问权限。恢复后重放同一条任务完成记录，金币和 XP 各仍只有一笔。[恢复用例](../scripts/test_persistent_storage.mjs)
