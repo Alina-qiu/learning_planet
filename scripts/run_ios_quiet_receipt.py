@@ -172,7 +172,9 @@ LOG_TERMS = re.compile(r"\b(pushlaunch|push|remote[ -]?notification|notification
                        r"receiv(?:ed|ing)|deliver(?:y|ed|ing)?|dispatch(?:ed)?|launch(?:ed)?|waking|wake|"
                        r"drop(?:ped)?|deny|denied|reject(?:ed)?|defer(?:red)?|throttl(?:ed|ing)|budget|"
                        r"eligib(?:le|ility)|ineligible|allow(?:ed)?|disabled|enabled|entitlement|priority|"
-                       r"suspend(?:ed)?|expired|registration|assertion|failed|error|no|not)\b", re.IGNORECASE)
+                       r"suspend(?:ed)?|expired|registration|registered|assertion|failed|error|no|not|"
+                       r"alert|badge|sound|content-available|silent|handler|authorization|permission|"
+                       r"presentation|visible|unavailable|unsupported)\b", re.IGNORECASE)
 
 
 def log_records(raw, start, end):
@@ -321,6 +323,10 @@ def run(device, report, source):
     coverage = "native receipt policy and Notification Center" if source == "native" else "simulated system delivery to background app"
     write("scenario", {"source": source, "transport": transport, "coverage": coverage, "externalAPNs": False})
     method = "testNativeDelegateReceipt" if source == "native" else "testBackgroundQuietReceipt"
+    # A new simulator can spend tens of seconds opening Settings for the first
+    # time. Start it before XCTest launches Runner and before the receipt clock.
+    open_settings = simulator + ["launch", device, "com.apple.Preferences"]
+    subprocess.run(open_settings, check=True, timeout=60)
     with tempfile.TemporaryDirectory(prefix="ac09-xcode-") as derived, log.open("wb") as output:
         proc = subprocess.Popen([
             "xcodebuild", "test", "-workspace", "ios/Runner.xcworkspace", "-scheme", "Runner",
@@ -360,8 +366,8 @@ def run(device, report, source):
                     if result["run"] == ready["run"]:
                         return result
                 return None
-            subprocess.run(simulator + ["launch", device, "com.apple.Preferences"], check=True, timeout=35)
-            bg = await_result(lambda: event("background"), 20, "didEnterBackground")
+            subprocess.run(open_settings, check=True, timeout=60)
+            bg = await_result(lambda: event("background"), 60, "didEnterBackground")
             if bg["state"] != 2:
                 raise ValueError("Runner did not enter the background")
             write("background", bg)

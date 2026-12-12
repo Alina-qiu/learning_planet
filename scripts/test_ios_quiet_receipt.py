@@ -153,13 +153,18 @@ class QuietReceiptHostTests(unittest.TestCase):
         def emit(name, **fields):
             row = {"run": ready["run"], "source": "system", **fields}
             (directory / (name + ".json")).write_text(json.dumps(row), encoding="utf8")
-        emit("background", state=2)
         emit("registration", callback="registered", registered=True)
         emit("host-fetch", count=1, state=2)
         emit("complete", delivered=[ids["allowed"]], seen=[ids["allowed"]],
              quietSuppressed=True, scopeRejected=True, expiredRejected=True)
+        settings_launches = []
         def simulator(cmd, **kwargs):
+            if cmd[-1] == "com.apple.Preferences":
+                settings_launches.append(cmd)
+                if len(settings_launches) == 2:
+                    emit("background", state=2)
             if "push" in cmd:
+                self.assertEqual(len(settings_launches), 2)
                 data = json.loads(kwargs["input"])
                 case = next(k for k in ids if ids[k] == data["message_id"])
                 entry = {"state": 2, "message": ids[case]}
