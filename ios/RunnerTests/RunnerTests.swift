@@ -269,8 +269,8 @@ final class WorksheetShareTests: XCTestCase {
     let host: FlutterViewController = try await waitFor("Expected a visible foreground Flutter host", timeout: 45) {
       for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
         where scene.activationState == .foregroundActive {
-        if let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController as? FlutterViewController,
-           root.viewIfLoaded?.window != nil, root.presentedViewController == nil, root.transitionCoordinator == nil {
+        for case let root as FlutterViewController in scene.windows.compactMap(\.rootViewController)
+          where root.viewIfLoaded?.window != nil && root.presentedViewController == nil && root.transitionCoordinator == nil {
           return root
         }
       }
@@ -287,6 +287,12 @@ final class WorksheetShareTests: XCTestCase {
         }
       }
       return ready ? true : nil
+    }
+    addTeardownBlock { @MainActor in
+      if let panel = host.presentedViewController, !panel.isBeingDismissed { host.dismiss(animated: false) }
+      _ = try await self.waitFor("The system panel must close before the next XCTest") {
+        host.presentedViewController == nil ? true : nil
+      }
     }
     return (host, control)
   }
@@ -410,12 +416,19 @@ final class WorksheetShareTests: XCTestCase {
     let picker = try await visiblePicker(host)
     let folder = directory.appendingPathComponent(call.id.uuidString)
     let source = folder.appendingPathComponent(call.filename)
-    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
-    defer { try? FileManager.default.removeItem(at: destination) }
+    XCTAssertTrue(call.replies.isEmpty, "The live picker must still own the pending save")
+    let bytes = try XCTUnwrap(try? Data(contentsOf: source), "Missing staged PDF while the Files picker is visible")
+    XCTAssertEqual(bytes, pdf)
+    let manager = FileManager.default
+    let documents = try manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    let output = documents.appendingPathComponent("WorksheetTest-" + call.id.uuidString, isDirectory: true)
+    try manager.createDirectory(at: output, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: output) }
+    let destination = output.appendingPathComponent(call.filename)
     // Files owns the copy and its remote UI. Exercise its successful delegate
     // boundary with a distinct on-disk copy; the destination must survive
     // both cleanup and a later revocation of the completed request.
-    try FileManager.default.copyItem(at: source, to: destination)
+    try bytes.write(to: destination, options: .withoutOverwriting)
     let delegate = try XCTUnwrap(picker.delegate)
     delegate.documentPicker?(picker, didPickDocumentsAt: [destination])
     picker.dismiss(animated: false)

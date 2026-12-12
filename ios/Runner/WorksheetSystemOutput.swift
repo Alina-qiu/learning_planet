@@ -9,7 +9,7 @@ import UIKit
 @MainActor
 final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, UIPrintInteractionControllerDelegate {
   private enum Panel {
-    case sheet(UIViewController)
+    case sheet(UIViewController, presenter: UIViewController)
     case printer(UIPrintInteractionController, previousDelegate: UIPrintInteractionControllerDelegate?, previouslyShowedPaperSelection: Bool)
   }
 
@@ -75,7 +75,7 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
     guard active == nil,
           let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive }),
-          let host = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+          let host = scene.windows.lazy.filter({ !$0.isHidden }).compactMap({ $0.rootViewController as? FlutterViewController }).first,
           host.viewIfLoaded?.window != nil, host.presentedViewController == nil,
           host.transitionCoordinator == nil, !host.isBeingDismissed else {
       result(FlutterError(code: "output_unavailable", message: "暂时无法打开系统面板", details: nil)); return
@@ -124,11 +124,24 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
       }
       sheet.popoverPresentationController?.sourceView = host.view
       sheet.popoverPresentationController?.sourceRect = anchor
-      guard begin(id, .sheet(sheet), deadline, result) else { return }
-      host.present(sheet, animated: true)
+      guard begin(id, .sheet(sheet, presenter: host), deadline, result) else { return }
+      host.present(sheet, animated: true) { [weak self, weak sheet, weak host] in
+        guard let self, let sheet, let host else { return }
+        if self.sheetRequest(sheet) != id {
+          // A cancelled request can finish while UIKit is still attaching its controller.
+          self.dismiss(sheet, from: host) {}
+        } else if !self.attached(sheet, to: host) {
+          self.finish(id, completed: false)
+        }
+      }
       if sheet is UIDocumentPickerViewController { sheet.presentationController?.delegate = self }
-      DispatchQueue.main.async { [weak self, weak sheet] in
-        if sheet?.presentingViewController == nil { self?.finish(id, completed: false) }
+      // UIKit can also reject a presentation without calling completion. Only end a stalled
+      // open after the normal presentation window, with neither an attachment nor a transition.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak host, weak sheet] in
+        guard let self, let sheet, let host, self.sheetRequest(sheet) == id,
+              !self.attached(sheet, to: host), host.transitionCoordinator == nil,
+              sheet.transitionCoordinator == nil else { return }
+        self.finish(id, completed: false)
       }
     } catch {
       result(FlutterError(code: "output_failed", message: "无法准备练习卷文件", details: nil))
@@ -164,10 +177,9 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
     guard let request = active, request.id == id, !request.cancelled else { return }
     active?.cancelled = true
     switch request.panel {
-    case .sheet(let sheet):
-      let dismiss = { [weak self] in
-        if sheet.presentingViewController == nil { self?.finish(id, completed: false); return }
-        sheet.dismiss(animated: false) { self?.finish(id, completed: false) }
+    case .sheet(let sheet, let host):
+      let dismiss: () -> Void = { [weak self] in
+        self?.dismiss(sheet, from: host) { self?.finish(id, completed: false) }
       }
       if sheet.isBeingPresented, let transition = sheet.transitionCoordinator,
          transition.animate(alongsideTransition: nil, completion: { _ in dismiss() }) { return }
@@ -179,8 +191,18 @@ final class WorksheetSystemOutput: NSObject, UIDocumentPickerDelegate, UIAdaptiv
   }
 
   private func sheetRequest(_ sheet: UIViewController) -> UUID? {
-    guard let active, case .sheet(let current) = active.panel, current === sheet else { return nil }
+    guard let active, case .sheet(let current, _) = active.panel, current === sheet else { return nil }
     return active.id
+  }
+
+  private func attached(_ sheet: UIViewController, to host: UIViewController) -> Bool {
+    host.presentedViewController === sheet || sheet.presentingViewController != nil || sheet.isBeingPresented || sheet.viewIfLoaded?.window != nil
+  }
+
+  private func dismiss(_ sheet: UIViewController, from host: UIViewController, completion: @escaping () -> Void) {
+    if host.presentedViewController === sheet { host.dismiss(animated: false, completion: completion) }
+    else if sheet.presentingViewController != nil { sheet.dismiss(animated: false, completion: completion) }
+    else { completion() }
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
