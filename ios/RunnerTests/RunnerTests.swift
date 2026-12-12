@@ -250,6 +250,7 @@ class RunnerTests: XCTestCase {
 
 #if targetEnvironment(simulator)
 import Flutter
+import ObjectiveC
 import PDFKit
 import UIKit
 import XCTest
@@ -458,6 +459,24 @@ final class WorksheetShareTests: XCTestCase {
     let page = try XCTUnwrap(document.page(at: 0))
     page.rotation = 90
     let pdf = try XCTUnwrap(document.dataRepresentation())
+    // Inspect the actual public UIKit setter at handoff; a presented system
+    // sheet can internalize the item and stop exposing it as Data via its getter.
+    let setter = #selector(setter: UIPrintInteractionController.printingItem)
+    let method = try XCTUnwrap(class_getInstanceMethod(type(of: printer), setter))
+    let implementation = method_getImplementation(method)
+    typealias SetItem = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+    let setItem = unsafeBitCast(implementation, to: SetItem.self)
+    var receivedOriginal = false
+    let record: @convention(block) (AnyObject, AnyObject?) -> Void = { target, item in
+      if Thread.isMainThread, target === printer, (item as? Data) == pdf { receivedOriginal = true }
+      setItem(target, setter, item)
+    }
+    let observed = imp_implementationWithBlock(record)
+    method_setImplementation(method, observed)
+    defer {
+      method_setImplementation(method, implementation)
+      imp_removeBlock(observed)
+    }
     let call = OutputCall("print", pdf, using: control)
     defer { if call.replies.isEmpty { control.invokeMethod("cancel", arguments: call.id.uuidString) } }
     let preview: UIViewController = try await waitFor("UIKit must actually present its printing options") {
@@ -465,7 +484,7 @@ final class WorksheetShareTests: XCTestCase {
             !panel.isBeingPresented, panel.transitionCoordinator == nil else { return nil }
       return panel
     }
-    XCTAssertEqual(printer.printingItem as? Data, pdf)
+    XCTAssertTrue(receivedOriginal, "UIKit must receive the exact original PDF")
     XCTAssertEqual(printer.printInfo?.jobName, call.filename)
     XCTAssertEqual(printer.printInfo?.orientation, .landscape)
     XCTAssertTrue(printer.showsPaperSelectionForLoadedPapers)
