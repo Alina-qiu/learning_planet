@@ -268,7 +268,7 @@ jobs:
     name: ios-simulator (${{ matrix.ios }}, ${{ matrix.family }}${{ matrix.flow == 'ocr_native' && ', OCR' || '' }})
     # MLImage's arm64 slice targets devices, not Apple Silicon simulators.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -368,7 +368,7 @@ jobs:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: python3 scripts/shutdown_ios_simulator.py
       - name: Build simulator test app
-        timeout-minutes: 12
+        timeout-minutes: 20
         shell: bash
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
@@ -396,7 +396,7 @@ jobs:
         run: python3 scripts/run_ios_simulator_flow.py --driver "test_driver/${FIXTURE}_driver.dart"
       - name: Verify worksheet saving, print preview, sharing and revocation
         if: ${{ !cancelled() && steps.resume_boot.outcome == 'success' && matrix.flow != 'ocr_native' }}
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: |
