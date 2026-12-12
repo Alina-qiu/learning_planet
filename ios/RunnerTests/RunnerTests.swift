@@ -88,6 +88,8 @@ final class RunnerTests: XCTestCase {
     let originalTypes = String(cString: try XCTUnwrap(method_getTypeEncoding(original)))
     let app = UIApplication.shared
     let appDelegate = try XCTUnwrap(app.delegate as? AppDelegate)
+    let remoteBeforeDidFinish = try XCTUnwrap(appDelegate.remoteReceiptSupportedBeforeDidFinish)
+    XCTAssertTrue(remoteBeforeDidFinish)
     let remoteSupported = appDelegate.responds(to: selector)
     XCTAssertTrue(remoteSupported)
     let fetch = NSSelectorFromString("application:performFetchWithCompletionHandler:")
@@ -174,7 +176,8 @@ final class RunnerTests: XCTestCase {
       "registrationRequested": source == "system", "registered": app.isRegisteredForRemoteNotifications,
       "registrationCallback": source == "system" ? lifecycle.registrationStatus : "notRequested",
       "backgroundRefreshStatus": app.backgroundRefreshStatus.rawValue,
-      "remoteSelectorSupported": remoteSupported, "fetchSelectorSupported": appDelegate.responds(to: fetch),
+      "remoteSelectorSupported": remoteSupported, "remoteSelectorSupportedBeforeDidFinish": remoteBeforeDidFinish,
+      "fetchSelectorSupported": appDelegate.responds(to: fetch),
       "pid": ProcessInfo.processInfo.processIdentifier, "authorization": settings.authorizationStatus.rawValue,
       "selector": NSStringFromSelector(selector), "encoding": originalTypes])
 

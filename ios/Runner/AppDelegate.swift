@@ -36,6 +36,8 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
   private let worksheetOutput = WorksheetSystemOutput()
   private lazy var taskNotifications = TaskNotificationDelegate(forward: self, taskPush: taskPush)
   #if targetEnvironment(simulator) && LP_QUIET_SIMULATOR_TEST
+  private(set) var remoteReceiptSupportedBeforeDidFinish: Bool?
+
   override func forwardingTarget(for aSelector: Selector!) -> Any? {
     let target = super.forwardingTarget(for: aSelector)
     if target != nil, let selector = aSelector {
@@ -48,18 +50,25 @@ final class SimulatorReceiptObserver: NSObject, FlutterApplicationLifeCycleDeleg
     return target
   }
   #endif
-  override func application(
-    _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-  ) -> Bool {
-    // Register before any Flutter engine is needed. Flutter forwards this
-    // optional UIApplication callback dynamically through lifecycle delegates.
-    // Swift imports addApplicationLifeCycleDelegate: as add(_:).
+  override init() {
+    super.init()
+    // Flutter advertises the optional remote-notification selector only after
+    // a matching lifecycle delegate is registered. UIKit can query it at launch.
     #if targetEnvironment(simulator) && LP_QUIET_SIMULATOR_TEST
     add(SimulatorReceiptObserver.shared)
     #endif
     add(parentPush)
     add(taskPush)
+    #if targetEnvironment(simulator) && LP_QUIET_SIMULATOR_TEST
+    remoteReceiptSupportedBeforeDidFinish = responds(to: NSSelectorFromString(
+      "application:didReceiveRemoteNotification:fetchCompletionHandler:"))
+    #endif
+  }
+
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
     nativeDiagnostics.start()
     UNUserNotificationCenter.current().delegate = taskNotifications
     // A terminated document picker can leave its staging ZIP behind. Only our
